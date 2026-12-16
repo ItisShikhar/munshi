@@ -532,5 +532,10 @@
   "Choose microphone": "マイクを選択",
   "Couldn’t open microphone. Choose another input.": "マイクを開けませんでした。別の入力を選択してください。",
   "Double-tap {key}": "{key} を2回押す",
-  "Hold {key}": "{key} を長押し"
+  "Hold {key}": "{key} を長押し",
+  "Select screen area": "画面の範囲を選択",
+  "Remove selected area": "選択範囲を削除",
+  "Drag to select an area. Press Esc to cancel.": "ドラッグして範囲を選択します。Escでキャンセル。",
+  "Could not capture that area. Select an area inside one app window.": "範囲をキャプチャできませんでした。1つのアプリ内の範囲を選択してください。",
+  "Messages with a selected area stay in the queue.": "選択範囲を含むメッセージはキューに残ります。"
 }

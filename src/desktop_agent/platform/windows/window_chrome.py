@@ -4,6 +4,27 @@ import ctypes
 from ctypes import wintypes
 
 
+def capture_caption_pointer(window_id: int) -> bool:
+    """Keep the button's release on this window after a non-client press."""
+    try:
+        user32 = ctypes.windll.user32
+        user32.SetCapture.argtypes = (wintypes.HWND,)
+        user32.SetCapture.restype = wintypes.HWND
+        user32.GetCapture.argtypes = ()
+        user32.GetCapture.restype = wintypes.HWND
+        user32.SetCapture(wintypes.HWND(window_id))
+        return user32.GetCapture() == window_id
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+
+
+def release_caption_pointer() -> None:
+    try:
+        ctypes.windll.user32.ReleaseCapture()
+    except (AttributeError, OSError, TypeError, ValueError):
+        pass
+
+
 def track_nonclient_mouse_leave(window_id: int) -> None:
     """Request a leave event for custom caption-button hover feedback."""
 

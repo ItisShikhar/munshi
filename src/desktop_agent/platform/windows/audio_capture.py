@@ -39,6 +39,13 @@ class AudioCaptureWorker(QThread):
         self._device = device
         self._cancel_requested = threading.Event()
         self._finish_requested = threading.Event()
+        self._selection_active = threading.Event()
+
+    def set_selection_active(self, active: bool) -> None:
+        if active:
+            self._selection_active.set()
+        else:
+            self._selection_active.clear()
 
     def cancel(self) -> None:
         """Ask capture to stop at the next audio block boundary."""
@@ -105,7 +112,7 @@ class AudioCaptureWorker(QThread):
             while not self._cancel_requested.is_set() and not self._finish_requested.is_set():
                 now = time.monotonic()
                 elapsed = now - started_at
-                if elapsed >= self._MAX_REQUEST_SECONDS:
+                if elapsed >= 60.0 or (elapsed >= self._MAX_REQUEST_SECONDS and not self._selection_active.is_set()):
                     break
 
                 block, overflowed = stream.read(self._BLOCK_FRAMES)
@@ -130,7 +137,8 @@ class AudioCaptureWorker(QThread):
                         audio_blocks.extend(pre_roll)
                         speech_frames += block.shape[0]
                     elif elapsed >= self._INITIAL_SILENCE_SECONDS:
-                        return None
+                        if not self._selection_active.is_set():
+                            return None
                     continue
 
                 audio_blocks.append(block.copy())
@@ -139,7 +147,7 @@ class AudioCaptureWorker(QThread):
                     silence_started_at = None
                 elif silence_started_at is None:
                     silence_started_at = now
-                elif now - silence_started_at >= self._END_OF_SPEECH_SILENCE_SECONDS:
+                elif now - silence_started_at >= self._END_OF_SPEECH_SILENCE_SECONDS and not self._selection_active.is_set():
                     break
 
         if self._cancel_requested.is_set():

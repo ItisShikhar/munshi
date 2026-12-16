@@ -547,5 +547,10 @@
   "Choose microphone": "माइक्रोफ़ोन चुनें",
   "Couldn’t open microphone. Choose another input.": "माइक्रोफ़ोन नहीं खुल सका। दूसरा इनपुट चुनें।",
   "Double-tap {key}": "{key} को दो बार दबाएं",
-  "Hold {key}": "{key} को दबाए रखें"
+  "Hold {key}": "{key} को दबाए रखें",
+  "Select screen area": "स्क्रीन का क्षेत्र चुनें",
+  "Remove selected area": "चुना हुआ क्षेत्र हटाएँ",
+  "Drag to select an area. Press Esc to cancel.": "क्षेत्र चुनने के लिए खींचें। रद्द करने के लिए Esc दबाएँ।",
+  "Could not capture that area. Select an area inside one app window.": "यह क्षेत्र कैप्चर नहीं हुआ। एक ऐप विंडो के अंदर का क्षेत्र चुनें।",
+  "Messages with a selected area stay in the queue.": "चुने हुए क्षेत्र वाले संदेश कतार में रहते हैं।"
 }

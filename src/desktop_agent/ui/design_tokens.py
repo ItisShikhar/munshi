@@ -181,6 +181,7 @@ class SettingsMetrics:
 
 @dataclass(frozen=True)
 class WindowMetrics:
+    opacity: float = 0.98
     content_horizontal: int = 16
     content_vertical: int = 12
     content_gap: int = 12
@@ -227,6 +228,7 @@ class WindowMetrics:
     message_text_horizontal: int = 2
     user_message_vertical: int = 12
     user_message_horizontal: int = 14
+    user_message_wrap_allowance: int = 8
     menu_bar_vertical: int = 3
     menu_bar_horizontal: int = 12
     menu_separator_vertical: int = 5

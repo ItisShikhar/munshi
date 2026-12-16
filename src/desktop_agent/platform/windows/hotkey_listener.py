@@ -11,6 +11,10 @@ class DoubleLeftCtrlHotkey(QObject):
 
     activated = Signal()
     cancelled = Signal()
+    control_pressed = Signal()
+    control_released = Signal()
+    control_chord = Signal()
+    escape_pressed = Signal()
     _key_pressed = Signal(object)
     _key_released = Signal(object)
 
@@ -51,7 +55,7 @@ class DoubleLeftCtrlHotkey(QObject):
             listener.join(timeout=1.0)
 
     def _on_press(self, key: keyboard.Key | keyboard.KeyCode | None) -> None:
-        self._key_pressed.emit(keyboard.Key.ctrl_l if key == keyboard.Key.ctrl_l else None)
+        self._key_pressed.emit(key if key in (keyboard.Key.ctrl_l, keyboard.Key.esc) else None)
 
     def _on_release(self, key: keyboard.Key | keyboard.KeyCode | None) -> None:
         if key == keyboard.Key.ctrl_l:
@@ -59,11 +63,14 @@ class DoubleLeftCtrlHotkey(QObject):
 
     @Slot(object)
     def _process_press(self, key: object) -> None:
+        if key == keyboard.Key.esc:
+            self.escape_pressed.emit()
         if key != keyboard.Key.ctrl_l:
             if self._left_ctrl_down:
                 self._chord_used = True
                 self._hold_timer.stop()
                 self._last_left_ctrl_release = None
+                self.control_chord.emit()
             return
         if self._left_ctrl_down:
             return
@@ -86,6 +93,7 @@ class DoubleLeftCtrlHotkey(QObject):
             self._chord_used = True
         elif mode == "hold-left-ctrl":
             self._hold_timer.start()
+        self.control_pressed.emit()
 
     @Slot()
     def _activate_hold(self) -> None:
@@ -107,3 +115,11 @@ class DoubleLeftCtrlHotkey(QObject):
         self._last_left_ctrl_release = (
             None if self._hold_triggered or self._chord_used else time.monotonic()
         )
+        self.control_released.emit()
+
+    @Slot()
+    def mark_pointer_gesture(self) -> None:
+        if self._left_ctrl_down:
+            self._chord_used = True
+            self._last_left_ctrl_release = None
+            self._hold_timer.stop()

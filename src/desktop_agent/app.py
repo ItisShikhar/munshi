@@ -457,6 +457,17 @@ def main() -> int:
         )
         hotkey.activated.connect(request_controller.handle_activation)
         hotkey.cancelled.connect(request_controller.handle_cancel_activation)
+        if hasattr(hotkey, "control_pressed"):
+            from desktop_agent.ui.voice_region_selector import VoiceRegionSelector
+
+            voice_region_selector = VoiceRegionSelector(pointer_input)
+            request_controller.set_voice_region_selector(voice_region_selector)
+            hotkey.control_pressed.connect(request_controller.begin_voice_region)
+            hotkey.control_released.connect(request_controller.finish_voice_region)
+            hotkey.control_chord.connect(voice_region_selector.cancel_gesture)
+            hotkey.escape_pressed.connect(voice_region_selector.cancel_draft)
+            voice_region_selector.drag_started.connect(hotkey.mark_pointer_gesture)
+            application.aboutToQuit.connect(voice_region_selector.cancel)
         try:
             hotkey.start()
             hotkey_started = True

@@ -30,6 +30,7 @@ from PySide6.QtGui import (
     QAction,
     QActionGroup,
     QColor,
+    QCursor,
     QDesktopServices,
     QGuiApplication,
     QHelpEvent,
@@ -239,7 +240,22 @@ class _UserMessage(QWidget):
             (self._bubble.fontMetrics().horizontalAdvance(line) for line in self._content.splitlines()),
             default=0,
         )
-        width = min(self.maximumWidth(), max(1, longest_line + 2 * WINDOW.user_message_horizontal))
+        width = min(
+            self.maximumWidth(),
+            max(1, longest_line + 2 * WINDOW.user_message_horizontal + WINDOW.user_message_wrap_allowance),
+        )
+        # QLabel's styled text layout can need more width than its font metrics
+        # report. Preserve the line count it has at the maximum bubble width.
+        target_height = self._bubble.heightForWidth(self.maximumWidth())
+        if target_height >= 0 and self._bubble.heightForWidth(width) > target_height:
+            low, high = width, self.maximumWidth()
+            while low < high:
+                middle = (low + high) // 2
+                if self._bubble.heightForWidth(middle) > target_height:
+                    low = middle + 1
+                else:
+                    high = middle
+            width = low
         return QSize(width, hint.height())
 
     def minimumSizeHint(self) -> QSize:
@@ -1370,6 +1386,7 @@ class ResponseWindow(QDialog):
     queued_request_edited = Signal(str, str)
     stop_requested = Signal()
     microphone_requested = Signal()
+    screen_area_requested = Signal()
     finish_recording_requested = Signal()
     approval_mode_selected = Signal(str)
     language_selected = Signal(str)
@@ -1404,6 +1421,8 @@ class ResponseWindow(QDialog):
         self._ui_zoom = 1.0
         self.setObjectName("munshiWindow")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        if sys.platform == "win32":
+            self.setWindowOpacity(WINDOW.opacity)
         self.setWindowTitle(PRODUCT_NAME)
         self.setWindowIcon(application_icon())
         self.setWindowFlags(
@@ -1579,6 +1598,13 @@ class ResponseWindow(QDialog):
         request_row.addWidget(self.approval_mode_button, 0, Qt.AlignmentFlag.AlignVCenter)
         request_row.addWidget(self.voice_waveform, 0, Qt.AlignmentFlag.AlignVCenter)
         request_row.addStretch(1)
+        self.screen_area_button = QPushButton()
+        self.screen_area_button.setObjectName("screenAreaButton")
+        self.screen_area_button.setText(translate("Select screen area"))
+        self.screen_area_button.setAccessibleName(translate("Select screen area"))
+        self.screen_area_button.clicked.connect(self.screen_area_requested.emit)
+        self._tooltip_controller.register(self.screen_area_button, translate("Select screen area"))
+        request_row.addWidget(self.screen_area_button)
         self.microphone_button = QPushButton()
         self.microphone_button.setObjectName("microphoneButton")
         self.microphone_button.setAccessibleName(translate("Start voice request"))
@@ -1781,6 +1807,8 @@ class ResponseWindow(QDialog):
             QPushButton#microphoneButton {{ background: transparent; border: none;
                 border-radius: {button_radius}px; padding: {icon_padding}px; }}
             QPushButton#microphoneButton:hover {{ background: {composer_control_hover}; }}
+            QPushButton#screenAreaButton {{ background: transparent; border: none; color: {muted}; padding: {WINDOW.approval_row_vertical}px {WINDOW.approval_row_horizontal}px; border-radius: {CORNERS.squircle}px; }}
+            QPushButton#screenAreaButton:hover {{ background: {composer_control_hover}; color: {text}; }}
             QPushButton#approvalModeButton {{ background: transparent; border: none;
                 color: {muted}; padding: {WINDOW.approval_row_vertical}px {WINDOW.approval_row_horizontal}px; border-radius: {CORNERS.squircle}px; }}
             QPushButton#approvalModeButton:hover {{ background: {composer_control_hover}; color: {text}; }}
@@ -1887,7 +1915,6 @@ class ResponseWindow(QDialog):
         self.setProperty("lightAppearance", not dark)
         if sys.platform == "win32" and self.isVisible():
             from desktop_agent.platform.windows.window_backdrop import set_title_bar_appearance
-
             set_title_bar_appearance(int(self.winId()), dark=dark, caption_color=background)
         self._refresh_wordmark()
         for button, icon_name in (
@@ -2361,18 +2388,35 @@ class ResponseWindow(QDialog):
         button.style().polish(button)
         button.update()
 
+    def _handle_native_maximize_mouse(self, message: int, hit: int) -> bool:
+        """Handle caption clicks while leaving Windows Snap hover intact."""
+        from desktop_agent.platform.windows.window_chrome import (
+            capture_caption_pointer, release_caption_pointer,
+        )
+
+        button = self._title_bar.controls[1][0]
+        if message == 0x00A1 and hit == 9:  # WM_NCLBUTTONDOWN, HTMAXBUTTON
+            if not capture_caption_pointer(int(self.winId())):
+                return False
+            button.setDown(True)
+            return True
+        if message in (0x00A2, 0x0202) and button.isDown():
+            # Capture can turn the release into a client-area WM_LBUTTONUP.
+            inside = button.rect().contains(button.mapFromGlobal(QCursor.pos()))
+            button.setDown(False)
+            release_caption_pointer()
+            if inside:
+                self._toggle_maximize()
+            return True
+        if message in (0x001F, 0x0215) and button.isDown():  # cancel or capture lost
+            button.setDown(False)
+        return False
+
     def nativeEvent(self, event_type, message):
         if sys.platform == "win32":
             try:
                 msg = ctypes.cast(int(message), ctypes.POINTER(wintypes.MSG)).contents
                 if self._native_snap_enabled and msg.message == 0x0083:  # WM_NCCALCSIZE
-                    from desktop_agent.platform.windows.window_chrome import maximized_work_area
-
-                    if msg.lParam:
-                        work = maximized_work_area(int(self.winId()))
-                        if work:
-                            rect = ctypes.cast(msg.lParam, ctypes.POINTER(wintypes.RECT)).contents
-                            rect.left, rect.top, rect.right, rect.bottom = work
                     return True, 0
                 if self._native_snap_enabled and msg.message in (0x00A0, 0x02A2):
                     # The maximize button receives non-client mouse messages so
@@ -2387,17 +2431,9 @@ class ResponseWindow(QDialog):
                         track_nonclient_mouse_leave(int(self.winId()))
                 if (
                     self._native_snap_enabled
-                    and msg.message in (0x00A1, 0x00A2)
-                    and msg.wParam == 9
+                    and msg.message in (0x00A1, 0x00A2, 0x0202, 0x001F, 0x0215)
+                    and self._handle_native_maximize_mouse(msg.message, msg.wParam)
                 ):
-                    button = self._title_bar.controls[1][0]
-                    if msg.message == 0x00A1:  # WM_NCLBUTTONDOWN
-                        button.setDown(True)
-                    else:  # WM_NCLBUTTONUP
-                        was_down = button.isDown()
-                        button.setDown(False)
-                        if was_down:
-                            self._toggle_maximize()
                     return True, 0
                 if msg.message == 0x0084:  # WM_NCHITTEST
                     rect = wintypes.RECT()
@@ -2690,12 +2726,31 @@ class ResponseWindow(QDialog):
         self.composer_stack.set_recording(showing_waveform)
         self.voice_waveform.setVisible(showing_waveform)
         self.approval_mode_button.setVisible(not showing_waveform)
+        self.screen_area_button.setVisible(not showing_waveform)
         self.request_input.setVisible(not showing_waveform)
         self._composer_action_row.setStretch(1, 1 if showing_waveform else 0)
         self._composer_action_row.setStretch(2, 0 if showing_waveform else 1)
         self.composer_stack.composer.layout().invalidate()
         self._refresh_microphone_button()
         self.set_pending_requests(self._pending_requests)
+
+    def set_screen_area_selected(self, selected: bool) -> None:
+        self._screen_area_selected = selected
+        label = translate("Remove selected area") if selected else translate("Select screen area")
+        self.screen_area_button.setText(label)
+        self.screen_area_button.setAccessibleName(label)
+        self._tooltip_controller.register(self.screen_area_button, label)
+
+    def show_screen_area_error(self) -> None:
+        self._in_app_toast.show_message(
+            translate("Could not capture that area. Select an area inside one app window."),
+            dark=self._dark,
+        )
+
+    def show_selected_area_queue_notice(self) -> None:
+        self._in_app_toast.show_message(
+            translate("Messages with a selected area stay in the queue."), dark=self._dark
+        )
 
     def set_pending_requests(self, requests) -> None:
         self._pending_requests = list(requests)
@@ -2974,8 +3029,8 @@ class ResponseWindow(QDialog):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(workspace_surfaces(getattr(self, "_dark", True))[0]))
-        radius = 0 if self.isMaximized() or self.isFullScreen() else 9
-        painter.drawRoundedRect(QRectF(self.rect()), radius, radius)
+        radius = 0 if self.isMaximized() or self.isFullScreen() else CORNERS.window
+        painter.drawPath(_continuous_rect(QRectF(self.rect()), radius))
 
     def set_busy_guard(self, guard) -> None:
         self._busy_guard = guard
@@ -3438,9 +3493,10 @@ class ResponseWindow(QDialog):
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             label.setWordWrap(True)
-            label.setMaximumWidth(
-                min(680, max(150, self.fontMetrics().horizontalAdvance(content) + 40))
-            )
+            if role != "user":
+                label.setMaximumWidth(
+                    min(680, max(150, self.fontMetrics().horizontalAdvance(content) + 40))
+                )
             if role == "user":
                 row_layout.addWidget(_UserMessage(self, label, content, timestamp))
             else:
@@ -3546,7 +3602,7 @@ class ResponseWindow(QDialog):
             if len(text) > MAX_REQUEST_CHARACTERS:
                 self.show_notice("Message too long", translate("Enter {count:,} characters or fewer.", count=MAX_REQUEST_CHARACTERS))
                 return
-            if self._task_active and self._busy_behavior_provider() == "steer":
+            if self._task_active and self._busy_behavior_provider() == "steer" and not getattr(self, "_screen_area_selected", False):
                 self.steer_text_submitted.emit(text)
             elif not self._task_active and not self._stopping and not self._pending_requests:
                 self.immediate_text_submitted.emit(text)

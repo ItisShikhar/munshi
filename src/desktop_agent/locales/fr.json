@@ -532,5 +532,10 @@
   "Choose microphone": "Choisir un microphone",
   "Couldn’t open microphone. Choose another input.": "Impossible d’ouvrir le microphone. Choisissez une autre entrée.",
   "Double-tap {key}": "Appuyer deux fois sur {key}",
-  "Hold {key}": "Maintenir {key}"
+  "Hold {key}": "Maintenir {key}",
+  "Select screen area": "Sélectionner une zone",
+  "Remove selected area": "Retirer la zone sélectionnée",
+  "Drag to select an area. Press Esc to cancel.": "Faites glisser pour sélectionner une zone. Échap pour annuler.",
+  "Could not capture that area. Select an area inside one app window.": "Impossible de capturer cette zone. Sélectionnez une zone dans une fenêtre.",
+  "Messages with a selected area stay in the queue.": "Les messages avec une zone sélectionnée restent dans la file."
 }

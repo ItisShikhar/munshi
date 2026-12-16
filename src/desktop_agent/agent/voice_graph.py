@@ -33,6 +33,8 @@ def build_voice_request_graph(
     pointer_animation_enabled: bool,
     use_native_cursor: bool,
     pointer_window: PointerWindowContext | None = None,
+    selected_region: tuple[int, int, int, int] | None = None,
+    selected_evidence=None,
     screenshot_foreground_retry_count: int = 9,
     cancel_requested=None,
     conversation_history=(),
@@ -164,6 +166,8 @@ def build_voice_request_graph(
                     api_key,
                     model_id,
                     **({"pointer_window": pointer_window} if pointer_window is not None else {}),
+                    **({"selected_region": selected_region} if selected_region is not None else {}),
+                    **({"selected_evidence": selected_evidence} if selected_evidence is not None else {}),
                 )
                 check_cancelled()
                 if steering_inbox is None or not steering_inbox.pending():

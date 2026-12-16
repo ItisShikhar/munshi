@@ -5,6 +5,7 @@ from typing import Literal
 
 from desktop_agent.domain.audio_device import AudioInputDevice
 from desktop_agent.domain.providers import Provider
+from desktop_agent.domain.screen_capture import CapturedScreen
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,6 +27,8 @@ class VoiceRequestProfile:
     screenshot_foreground_retry_count: int = 5
     foreground_identity: tuple[int, int] | None = None
     pointer_window: PointerWindowContext | None = None
+    selected_region: tuple[int, int, int, int] | None = None
+    selected_evidence: tuple[dict[str, object], tuple[CapturedScreen, ...]] | None = None
 
 
 @dataclass(frozen=True, slots=True)

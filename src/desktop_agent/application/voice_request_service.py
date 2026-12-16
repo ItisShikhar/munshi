@@ -45,6 +45,19 @@ class VoiceRequestService:
         self._conversation_history = conversation_history
         self._steering_inbox = steering_inbox
 
+    def capture_selection_window(self, rectangle):
+        x1, y1, x2, y2 = rectangle
+        capture = getattr(self._desktop_action_handler, "capture_window_at", None)
+        return capture(((x1 + x2) // 2, (y1 + y2) // 2)) if callable(capture) else None
+
+    def capture_selection(self, rectangle):
+        window = self.capture_selection_window(rectangle)
+        capture = getattr(self._desktop_action_handler, "capture_selection_evidence", None)
+        if window is None or not callable(capture):
+            return None, None
+        context, images = capture(window, rectangle)
+        return (window, (context, images)) if context is not None and images else (None, None)
+
     def prepare(self) -> VoiceRequestProfile:
         """Validate provider, key, and model capabilities before a request starts."""
         settings = self._settings_repository.load()
@@ -234,6 +247,8 @@ class VoiceRequestService:
                 desktop_action_handler=self._desktop_action_handler,
                 expected_foreground_identity=profile.foreground_identity,
                 pointer_window=profile.pointer_window,
+                **({"selected_region": profile.selected_region} if profile.selected_region is not None else {}),
+                **({"selected_evidence": profile.selected_evidence} if profile.selected_evidence is not None else {}),
                 pointer_animation_enabled=profile.pointer_animation_enabled,
                 use_native_cursor=profile.use_native_cursor,
                 screenshot_foreground_retry_count=profile.screenshot_foreground_retry_count,

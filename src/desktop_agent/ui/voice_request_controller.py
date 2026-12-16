@@ -85,12 +85,14 @@ class _TextProcessWorker(QThread):
         text: str,
         request_id: str,
         target_hint: VoiceRequestProfile | None = None,
+        selection=None,
     ) -> None:
         super().__init__()
         self._service = service
         self._text = text
         self._request_id = request_id
         self._target_hint = target_hint
+        self._selection = selection
 
     def run(self) -> None:
         try:
@@ -101,6 +103,9 @@ class _TextProcessWorker(QThread):
                     foreground_identity=self._target_hint.foreground_identity,
                     pointer_window=self._target_hint.pointer_window,
                 )
+            if self._selection is not None:
+                rectangle, window, evidence = self._selection
+                profile = replace(profile, selected_region=rectangle, pointer_window=window, selected_evidence=evidence)
             self.profile_ready.emit(profile)
             self.completed.emit(
                 self._service.process_text(
@@ -158,6 +163,14 @@ class VoiceRequestController(QObject):
         self._finishing_recording = False
         self._process_worker: _ProcessWorker | _TextProcessWorker | None = None
         self._active_profile: VoiceRequestProfile | None = None
+        self._voice_region_selector = None
+        self._selected_region = None
+        self._selected_region_window = None
+        self._draft_selection = None
+        self._queued_selections = {}
+        self._selecting_draft = False
+        self._draft_was_maximized = False
+        self._draft_capture_failed = False
         self._active_request_id: str | None = None
         self._queued_text_requests: list[tuple[str, str]] = []
         self._auto_run_queue = False
@@ -175,6 +188,7 @@ class VoiceRequestController(QObject):
         response_window.stop_requested.connect(self.handle_cancel_activation)
         response_window.microphone_requested.connect(self.handle_microphone_request)
         response_window.finish_recording_requested.connect(self.handle_finish_recording)
+        response_window.screen_area_requested.connect(self._select_draft_region)
 
     def is_busy(self) -> bool:
         """Tell the Settings window whether closing would destroy active work."""
@@ -212,6 +226,69 @@ class VoiceRequestController(QObject):
     def handle_microphone_request(self) -> None:
         """Start voice capture without consuming a paused queued text request."""
         self.handle_activation(voice_only=True)
+
+    def set_voice_region_selector(self, selector) -> None:
+        self._voice_region_selector = selector
+        selector.selected.connect(self._set_voice_region)
+        selector.drag_started.connect(self._clear_voice_region)
+        selector.completed.connect(self._selection_completed)
+
+    def _select_draft_region(self) -> None:
+        if self._draft_selection is not None:
+            self._draft_selection = None
+            self._response_window.set_screen_area_selected(False)
+            return
+        if self._voice_region_selector is None or self._selecting_draft:
+            return
+        self._selecting_draft = True
+        self._draft_capture_failed = False
+        self._draft_was_maximized = self._response_window.isMaximized()
+        self._response_window.showMinimized()
+        QTimer.singleShot(200, lambda: self._voice_region_selector.begin(finish_on_release=True))
+
+    def _selection_completed(self) -> None:
+        if not self._selecting_draft:
+            return
+        self._selecting_draft = False
+        self._voice_region_selector.cancel()
+        if self._draft_was_maximized:
+            self._response_window.showMaximized()
+        else:
+            self._response_window.showNormal()
+        self._response_window.raise_()
+        self._response_window.activateWindow()
+        self._response_window.set_screen_area_selected(self._draft_selection is not None)
+        if self._draft_capture_failed:
+            self._response_window.show_screen_area_error()
+
+    def _clear_voice_region(self) -> None:
+        self._selected_region = None
+        self._selected_region_window = None
+
+    def _set_voice_region(self, rectangle) -> None:
+        if self._selecting_draft:
+            window, evidence = self._service.capture_selection(tuple(rectangle))
+            if window is not None and evidence is not None:
+                self._draft_selection = (tuple(rectangle), window, evidence)
+            else:
+                self._draft_capture_failed = True
+            return
+        if self._state is InteractionState.LISTENING:
+            self._selected_region = tuple(rectangle)
+            self._selected_region_window = self._service.capture_selection_window(self._selected_region)
+            self._record_diagnostic("voice_region_selected", bounds=self._selected_region)
+
+    def begin_voice_region(self) -> None:
+        if self._state is InteractionState.LISTENING and not self._finishing_recording and self._voice_region_selector is not None:
+            if self._capture_worker is not None:
+                self._capture_worker.set_selection_active(True)
+            self._voice_region_selector.begin()
+
+    def finish_voice_region(self) -> None:
+        if self._voice_region_selector is not None:
+            self._voice_region_selector.finish()
+        if self._capture_worker is not None:
+            self._capture_worker.set_selection_active(False)
 
     @Slot()
     def handle_finish_recording(self) -> None:
@@ -265,10 +342,12 @@ class VoiceRequestController(QObject):
             self._auto_run_queue = True
             self._last_activation_at = now
             self._sync_request_ui()
-            if not self._start_text_request(request_text):
+            if not self._start_text_request(request_text, selection=self._queued_selections.get(item[0])):
                 self._queued_text_requests.insert(0, item)
                 self._auto_run_queue = False
                 self._sync_request_ui()
+            else:
+                self._queued_selections.pop(item[0], None)
             return
 
         if self._settings_window.microphone_test_is_running():
@@ -298,6 +377,7 @@ class VoiceRequestController(QObject):
                 pointer_y=pointer_y,
             )
         self._last_activation_at = now
+        self._selected_region = None
         self._state = InteractionState.PREPARING
         self._sync_request_ui()
         self._settings_window.set_text_request_enabled(False)
@@ -322,7 +402,12 @@ class VoiceRequestController(QObject):
                 "Message too long", translate("Enter {count:,} characters or fewer.", count=MAX_REQUEST_CHARACTERS)
             )
             return
-        self._queued_text_requests.append((uuid4().hex, request_text))
+        item_id = uuid4().hex
+        self._queued_text_requests.append((item_id, request_text))
+        if self._draft_selection is not None:
+            self._queued_selections[item_id] = self._draft_selection
+            self._draft_selection = None
+            self._response_window.set_screen_area_selected(False)
         self._auto_run_queue = True
         self._sync_request_ui()
         if self._state is InteractionState.IDLE:
@@ -330,8 +415,12 @@ class VoiceRequestController(QObject):
                 self._cancel_event.clear()
             item = self._queued_text_requests.pop(0)
             self._sync_request_ui()
-            if not self._start_text_request(item[1]):
+            if not self._start_text_request(item[1], selection=self._queued_selections.get(item[0])):
+                self._queued_text_requests.insert(0, item)
                 self._auto_run_queue = False
+                self._sync_request_ui()
+            else:
+                self._queued_selections.pop(item[0], None)
 
     @Slot(str)
     def handle_immediate_text_request(self, text: str) -> None:
@@ -342,7 +431,8 @@ class VoiceRequestController(QObject):
         """Discard a queued request before it reaches the model or desktop planner."""
         if not self._queued_text_requests:
             return
-        self._queued_text_requests.pop(0)
+        request_id, _ = self._queued_text_requests.pop(0)
+        self._queued_selections.pop(request_id, None)
         self._sync_request_ui()
 
     def _sync_request_ui(self) -> None:
@@ -364,6 +454,7 @@ class VoiceRequestController(QObject):
         )
 
     def _delete_queued_request(self, request_id: str) -> None:
+        self._queued_selections.pop(request_id, None)
         self._queued_text_requests = [
             item for item in self._queued_text_requests if item[0] != request_id
         ]
@@ -387,6 +478,9 @@ class VoiceRequestController(QObject):
             self.handle_text_request(text)
 
     def _steer_queued_request(self, request_id: str) -> None:
+        if request_id in self._queued_selections:
+            self._response_window.show_selected_area_queue_notice()
+            return
         selected = next(
             (item for item in self._queued_text_requests if item[0] == request_id), None
         )
@@ -401,7 +495,7 @@ class VoiceRequestController(QObject):
     def _remember_profile(self, profile: VoiceRequestProfile) -> None:
         self._active_profile = profile
 
-    def _start_text_request(self, request_text: str, target_hint=None) -> bool:
+    def _start_text_request(self, request_text: str, target_hint=None, selection=None) -> bool:
         """Start the same request graph from a saved transcript, without audio capture."""
         try:
             request_id = self._diagnostics.begin_request()
@@ -419,7 +513,7 @@ class VoiceRequestController(QObject):
         self._settings_window.set_text_request_enabled(False)
         self._record_diagnostic("text_request_submitted", character_count=len(request_text))
         self._cursor_session.activate()
-        worker = _TextProcessWorker(self._service, request_text, request_id, target_hint)
+        worker = _TextProcessWorker(self._service, request_text, request_id, target_hint, selection)
         self._process_worker = worker
         worker.profile_ready.connect(self._remember_profile)
         worker.completed.connect(self._on_request_completed)
@@ -519,10 +613,15 @@ class VoiceRequestController(QObject):
     def _on_audio_captured(self, audio_wav: bytes) -> None:
         if self._state is not InteractionState.LISTENING:
             return
+        if self._voice_region_selector is not None:
+            self._voice_region_selector.finish()
+            self._voice_region_selector.cancel()
         profile = self._active_profile
         if profile is None:
             self._finish_cycle()
             return
+        if self._selected_region is not None:
+            profile = replace(profile, selected_region=self._selected_region, pointer_window=self._selected_region_window)
         self._state = InteractionState.PROCESSING
         self._response_window.dismiss_voice_capture()
         self._finishing_recording = False
@@ -635,6 +734,10 @@ class VoiceRequestController(QObject):
 
     def _finish_cycle(self) -> None:
         """End the persistent cursor session only after the request flow has resolved."""
+        if self._voice_region_selector is not None:
+            self._voice_region_selector.cancel()
+        self._selected_region = None
+        self._selected_region_window = None
         self._response_window.finish_activity(self._active_request_id)
         self._response_window.dismiss_voice_capture()
         self._finishing_recording = False
@@ -664,10 +767,13 @@ class VoiceRequestController(QObject):
                 item = self._queued_text_requests.pop(0)
                 _, text = item
                 self._sync_request_ui()
-                if not self._start_text_request(text, self._active_profile):
+                selection = self._queued_selections.get(item[0])
+                if not self._start_text_request(text, self._active_profile, selection):
                     self._queued_text_requests.insert(0, item)
                     self._auto_run_queue = False
                     self._sync_request_ui()
+                else:
+                    self._queued_selections.pop(item[0], None)
 
     def _release_prepare_worker(self, worker: _PrepareWorker) -> None:
         if self._prepare_worker is worker:

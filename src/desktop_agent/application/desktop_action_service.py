@@ -286,6 +286,12 @@ class DesktopActionService:
         """Remember the app under the pointer at request submission."""
         try:
             point = self._pointer.position()
+            return self._pointer_window_at(point)
+        except Exception:
+            return None
+
+    def _pointer_window_at(self, point: tuple[int, int]) -> PointerWindowContext | None:
+        try:
             hits = self._observer.window_identities_at_screen_point(point)
             if not hits or hits[0][1] == os.getpid():
                 return None
@@ -299,10 +305,17 @@ class DesktopActionService:
         except Exception:
             return None
 
+    def capture_window_at(self, point: tuple[int, int]) -> PointerWindowContext | None:
+        return self._pointer_window_at(point)
+
+    def capture_selection_evidence(self, pointer_window, rectangle):
+        return self._hovered_window_evidence(pointer_window, None, rectangle)
+
     def _hovered_window_evidence(
         self,
         pointer_window: PointerWindowContext,
         session: WindowToolSession | None,
+        selected_region: tuple[int, int, int, int] | None = None,
     ) -> tuple[dict[str, object] | None, tuple[CapturedScreen, ...]]:
         """Encode the window and a readable crop from the same native frame."""
         try:
@@ -316,12 +329,16 @@ class DesktopActionService:
                 x, y = pointer_window.point
                 if not (left <= x < right and top <= y < bottom):
                     return None, ()
-                region = (
-                    max(left, x - 160),
-                    max(top, y - 160),
-                    min(right, x + 160),
-                    min(bottom, y + 160),
-                )
+                if selected_region is not None:
+                    x1, y1, x2, y2 = selected_region
+                    if not (left <= x1 < x2 <= right and top <= y1 < y2 <= bottom):
+                        return None, ()
+                    region = selected_region
+                else:
+                    region = (
+                        max(left, x - 160), max(top, y - 160),
+                        min(right, x + 160), min(bottom, y + 160),
+                    )
                 x1, y1, x2, y2 = region
                 with image.crop((x1 - left, y1 - top, x2 - left, y2 - top)) as crop:
                     detail = self._screen_capture.encode_native_image(crop, region)
@@ -338,12 +355,18 @@ class DesktopActionService:
                 "pointer_desktop": pointer_window.point,
                 "window_bounds": bounds,
             }
+            if selected_region is not None:
+                context["user_selected_region_desktop"] = selected_region
+                context["selection_instruction"] = (
+                    "The second image is the exact area the user marked. "
+                    "Use it as the subject of their request."
+                )
             if session is not None:
                 context["window_id"] = session.register(identity)
                 session.hovered_identity = identity
             return context, (
-                replace(full, label="Window under the user's pointer"),
-                replace(detail, label="Detail around the user's pointer"),
+                replace(full, label="Window containing the user's selection" if selected_region else "Window under the user's pointer"),
+                replace(detail, label="Exact area selected by the user" if selected_region else "Detail around the user's pointer"),
             )
         except Exception:
             return None, ()
@@ -717,6 +740,8 @@ class DesktopActionService:
         model_id: str,
         *,
         pointer_window: PointerWindowContext | None = None,
+        selected_region: tuple[int, int, int, int] | None = None,
+        selected_evidence=None,
     ) -> RequestPlan | None:
         """Plan from current context without preemptively launching an app."""
         context_started = time.perf_counter()
@@ -762,8 +787,25 @@ class DesktopActionService:
             re.search(r"\b(?:this|that|here|these|those)\b", transcript, re.I)
         )
         initial_screens = ()
-        if referring_to_screen and pointer_window is not None:
-            hovered, initial_screens = self._hovered_window_evidence(pointer_window, session)
+        if selected_evidence is not None and pointer_window is not None:
+            hovered, initial_screens = selected_evidence
+            hovered = dict(hovered)
+            if session is not None:
+                hovered["window_id"] = session.register(pointer_window.identity)
+                session.hovered_identity = pointer_window.identity
+            environment["hovered_window"] = hovered
+        elif selected_region is not None:
+            x1, y1, x2, y2 = selected_region
+            current_window = self._pointer_window_at(((x1 + x2) // 2, (y1 + y2) // 2))
+            if pointer_window is None or current_window is None or current_window.identity != pointer_window.identity:
+                raise ValueError("The selected area is no longer available. Please select it again.")
+        if selected_evidence is None and (referring_to_screen or selected_region is not None) and pointer_window is not None:
+            if selected_region is None:
+                hovered, initial_screens = self._hovered_window_evidence(pointer_window, session)
+            else:
+                hovered, initial_screens = self._hovered_window_evidence(pointer_window, session, selected_region)
+            if selected_region is not None and not initial_screens:
+                raise ValueError("The selected area could not be captured. Please select it again.")
             if hovered is not None:
                 environment["hovered_window"] = hovered
         environment_context = json.dumps(

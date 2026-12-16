@@ -547,5 +547,10 @@
   "Choose microphone": "Choose microphone",
   "Couldn’t open microphone. Choose another input.": "Couldn’t open microphone. Choose another input.",
   "Double-tap {key}": "Double-tap {key}",
-  "Hold {key}": "Hold {key}"
+  "Hold {key}": "Hold {key}",
+  "Select screen area": "Select screen area",
+  "Remove selected area": "Remove selected area",
+  "Drag to select an area. Press Esc to cancel.": "Drag to select an area. Press Esc to cancel.",
+  "Could not capture that area. Select an area inside one app window.": "Could not capture that area. Select an area inside one app window.",
+  "Messages with a selected area stay in the queue.": "Messages with a selected area stay in the queue."
 }
