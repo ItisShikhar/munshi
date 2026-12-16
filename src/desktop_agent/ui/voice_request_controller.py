@@ -254,6 +254,8 @@ class VoiceRequestController(QObject):
         if now - self._last_activation_at < self._COOLDOWN_MILLISECONDS / 1000:
             return
 
+        self._voice_shortcut_from_tray = not voice_only and self._response_window._hidden_to_tray
+
         if self._cancel_event is not None:
             self._cancel_event.clear()
 
@@ -484,7 +486,8 @@ class VoiceRequestController(QObject):
             if combo.itemData(i) is None or isinstance(combo.itemData(i), int)
         ]
         self._response_window.show_microphone_error(message, devices, combo.currentData(), self._select_microphone)
-        self.microphone_error.emit(message)
+        if getattr(self, "_voice_shortcut_from_tray", False):
+            self.microphone_error.emit(message)
         self._finish_cycle()
 
     def _select_microphone(self, device_index) -> None:
@@ -565,24 +568,11 @@ class VoiceRequestController(QObject):
     def _on_no_speech(self) -> None:
         self._response_window.dismiss_voice_capture()
         self._record_diagnostic("no_speech_detected")
-        diagnostic_path = self._current_diagnostics_directory()
-        self._response_window.show_notice(
-            "No speech detected",
-            "Munshi did not detect speech, so it did not send audio or capture a screenshot. "
-            "Check the selected microphone and try again.",
-            diagnostic_path,
-        )
         self._finish_cycle()
 
     def _on_recording_cancelled(self) -> None:
         self._response_window.dismiss_voice_capture()
         self._record_diagnostic("request_cancelled", stage="microphone")
-        diagnostic_path = self._current_diagnostics_directory()
-        self._response_window.show_notice(
-            "Request cancelled",
-            "The recording was discarded. Use your activation gesture to try again.",
-            diagnostic_path,
-        )
         self._finish_cycle()
 
     def _show_processing_cancelled(self) -> None:

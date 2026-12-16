@@ -927,6 +927,17 @@ class _DiagnosticsMenu(QMenu):
         painter.end()
 
 
+class _MicrophoneListSurface(QWidget):
+    """Paint a rounded background behind the scrollable microphone options."""
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        dark = getattr(self.window().parentWidget(), "_dark", True)
+        painter.fillPath(_continuous_rect(QRectF(self.rect()), CORNERS.squircle), QColor(theme_for(dark).panel))
+        painter.end()
+
+
 class _TooltipController(QObject):
     """Display compact tooltips with an optional keyboard shortcut."""
 
@@ -1733,6 +1744,9 @@ class ResponseWindow(QDialog):
                 padding: {SPACING.related}px {SPACING.compact}px; }}
             QPushButton#diagnosticsMenuAction:hover {{ background: {hover}; }}
             QPushButton#diagnosticsMenuAction:disabled {{ color: {muted}; }}
+            QPushButton#microphonePickerOption {{ background: transparent; border: none; padding: 0;
+                border-radius: {CORNERS.menu_item}px; }}
+            QPushButton#microphonePickerOption:hover {{ background: {hover}; }}
             QLabel#diagnosticsUnavailable {{ color: {muted}; padding: {SPACING.related}px {SPACING.compact}px; }}
             QMenu#responseDiagnosticsMenu {{ background: transparent; border: none; padding: {SPACING.micro}px; }}
             QMenu#responseDiagnosticsMenu::item {{ padding: 0; }}
@@ -2436,23 +2450,65 @@ class ResponseWindow(QDialog):
         content = QWidget()
         layout = QVBoxLayout(content)
         layout.setContentsMargins(SPACING.compact, SPACING.compact, SPACING.compact, SPACING.compact)
+        layout.setSpacing(SPACING.related)
         title = QLabel(translate("Microphone unavailable"))
-        title.setWordWrap(True)
-        title.setMaximumWidth(320)
+        title.setStyleSheet(f"color: {feature_color('danger', self._dark)}; background: transparent; font-weight: {TYPE.semibold}; padding: 0;")
         layout.addWidget(title)
-        detail = QLabel(translate(message))
+        detail = QLabel(translate("Couldn’t open microphone. Choose another input."))
         detail.setWordWrap(True)
-        detail.setMaximumWidth(320)
-        detail.setObjectName("diagnosticsUnavailable")
+        detail.setStyleSheet(f"color: {theme_for(self._dark).muted}; background: transparent; padding: 0;")
         layout.addWidget(detail)
         layout.addWidget(QLabel(translate("Choose microphone")))
+        list_surface = _MicrophoneListSurface()
+        list_layout = QVBoxLayout(list_surface)
+        list_layout.setContentsMargins(SPACING.related, SPACING.related, SPACING.related, SPACING.related)
+        list_layout.setSpacing(0)
+        scroll = QScrollArea()
+        scroll.setObjectName("microphonePickerScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setMaximumHeight(round(CONTROL_SIZE.microphone_picker_list_height * self._ui_zoom))
+        scroll.setStyleSheet("QScrollArea#microphonePickerScroll, QScrollArea#microphonePickerScroll > QWidget { background: transparent; border: none; }")
+        scroll_body = QWidget()
+        scroll_body.setObjectName("microphonePickerListBody")
+        scroll_body.setStyleSheet("QWidget#microphonePickerListBody { background: transparent; }")
+        scroll_layout = QVBoxLayout(scroll_body)
+        scroll_layout.setContentsMargins(0, 0, 0, 0)
+        scroll_layout.setSpacing(SPACING.micro)
+        theme = theme_for(self._dark)
+        content_width = min(round(360 * self._ui_zoom), max(200, self.composer_stack.width()))
+        text_width = max(100, content_width - 2 * SPACING.compact - 2 * SPACING.related - 50)
         for label, device_index in devices:
-            button = QPushButton(label)
-            button.setObjectName("diagnosticsMenuAction")
-            button.setCheckable(True)
-            button.setChecked(device_index == selected)
+            button = QPushButton()
+            button.setObjectName("microphonePickerOption")
+            text_height = button.fontMetrics().boundingRect(
+                QRect(0, 0, text_width, 1000), Qt.TextFlag.TextWordWrap, label
+            ).height()
+            button.setFixedHeight(max(
+                round(CONTROL_SIZE.microphone_picker_row_height * self._ui_zoom),
+                text_height + 2 * SPACING.related + 6,
+            ))
+            button.setAccessibleName(label)
+            button.setToolTip(label)
+            button_layout = QHBoxLayout(button)
+            button_layout.setContentsMargins(SPACING.compact, SPACING.related, SPACING.compact, SPACING.related)
+            button_layout.setSpacing(SPACING.compact)
+            name = QLabel(label)
+            name.setWordWrap(True)
+            name.setStyleSheet(f"background: transparent; color: {theme.text if device_index == selected else theme.muted};")
+            button_layout.addWidget(name, 1)
+            if device_index == selected:
+                tick = QLabel()
+                tick.setPixmap(self._lucide_icon("check").pixmap(16, 16))
+                button_layout.addWidget(tick)
             button.clicked.connect(lambda _checked=False, value=device_index: (on_select(value), menu.close()))
-            layout.addWidget(button)
+            scroll_layout.addWidget(button)
+        scroll_layout.addStretch(1)
+        scroll.setWidget(scroll_body)
+        list_layout.addWidget(scroll)
+        layout.addWidget(list_surface)
+        content.setFixedWidth(content_width)
         action = QWidgetAction(menu)
         action.setDefaultWidget(content)
         menu.addAction(action)
@@ -2460,7 +2516,8 @@ class ResponseWindow(QDialog):
         anchor = self.microphone_button.mapToGlobal(QPoint(0, 0))
         screen = QGuiApplication.screenAt(anchor) or self.screen()
         bounds = screen.availableGeometry()
-        x = max(bounds.left(), min(anchor.x(), bounds.right() - menu.sizeHint().width() + 1))
+        composer_right = self.composer_stack.mapToGlobal(QPoint(self.composer_stack.width(), 0)).x()
+        x = max(bounds.left(), min(composer_right - menu.sizeHint().width(), bounds.right() - menu.sizeHint().width() + 1))
         y = max(bounds.top(), anchor.y() - menu.sizeHint().height() - 6)
         menu.popup(QPoint(x, y))
 

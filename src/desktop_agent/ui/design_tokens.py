@@ -79,6 +79,8 @@ class Corners:
 
 @dataclass(frozen=True)
 class ControlSize:
+    microphone_picker_row_height: int = 32
+    microphone_picker_list_height: int = 220
     settings_dropdown_icon: int = 14
     compact_icon_padding: int = 5
     composer_button: int = 32
