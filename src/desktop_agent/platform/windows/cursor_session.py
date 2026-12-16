@@ -1,8 +1,6 @@
 """Manage the system cursor and companion during a request."""
 
 import logging
-import os
-from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal, Slot
 from PySide6.QtGui import QGuiApplication
@@ -30,16 +28,10 @@ class CursorSession(QObject):
         self.session_active_changed.emit(True)
         if self._cursor_style == "glow" and not self._system_cursor.install():
             logging.getLogger(__name__).warning("Could not install the active cursor")
-        if os.name == "nt" and self._sound_enabled_provider():
-            try:
-                import winsound
+        if self._sound_enabled_provider():
+            from desktop_agent.platform.windows.sounds import play_feedback_sound
 
-                sound = Path(__file__).resolve().parents[2] / "assets" / "sounds" / "activation.wav"
-                winsound.PlaySound(
-                    str(sound), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT
-                )
-            except OSError:
-                logging.getLogger(__name__).warning("Could not play the activation sound")
+            play_feedback_sound("activation")
 
     @Slot(str)
     def set_cursor_style(self, style: str) -> None:

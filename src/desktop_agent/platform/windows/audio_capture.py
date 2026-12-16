@@ -49,12 +49,6 @@ class AudioCaptureWorker(QThread):
         self._finish_requested.set()
 
     def run(self) -> None:
-        # Temporary UI preview: remove after reviewing microphone error recovery.
-        self.failed.emit(
-            "This microphone does not support the requested sample rate. "
-            "Choose another microphone and try again."
-        )
-        return
         try:
             recording = self._record_utterance()
         except SelectedAudioDeviceUnavailable:

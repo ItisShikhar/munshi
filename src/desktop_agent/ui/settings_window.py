@@ -279,6 +279,15 @@ class _DurationSlider(QWidget):
         self.valueChanged.emit(seconds)
 
 
+class _IconModelControls(QWidget):
+    width_changed = Signal()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self.width_changed.emit()
+
+
 class _ResponsiveSettingsRow(QWidget):
     """Stack controls at narrow widths and reserve room for wrapped copy."""
 
@@ -317,7 +326,7 @@ class _ResponsiveSettingsRow(QWidget):
             self._row_layout.setAlignment(
                 self._wide_control,
                 (Qt.AlignmentFlag.AlignLeft if stacked else Qt.AlignmentFlag.AlignRight)
-                | Qt.AlignmentFlag.AlignVCenter,
+                | Qt.AlignmentFlag.AlignTop,
             )
         if self._control_layout is not None:
             spacer = self._control_layout.itemAt(0).spacerItem()
@@ -336,7 +345,7 @@ class _ResponsiveSettingsRow(QWidget):
                 self._control_layout.setAlignment(
                     self._control_field,
                     (Qt.AlignmentFlag.AlignLeft if stacked else Qt.AlignmentFlag.AlignRight)
-                    | Qt.AlignmentFlag.AlignVCenter,
+                    | Qt.AlignmentFlag.AlignTop,
                 )
             self._control_layout.invalidate()
         self._row_layout.invalidate()
@@ -861,14 +870,16 @@ class SettingsWindow(QMainWindow):
         self.icon_model_link = QLabel(f'<a href="{DEKHO_MODEL_URL}">Dekho UI CLIP - Hugging Face</a>')
         self.icon_model_link.setOpenExternalLinks(True)
         self.icon_model_link.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
-        self.icon_model_controls = QWidget()
+        self.icon_model_controls = _IconModelControls()
         icon_model_layout = QVBoxLayout(self.icon_model_controls)
         icon_model_layout.setContentsMargins(0, 0, 0, 0)
         icon_model_layout.setSpacing(SPACING.icon_gap)
+        icon_model_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         for widget in (self.icon_model_combo, self.icon_model_repository, self.icon_model_download_button, self.icon_model_status, self.icon_model_link):
             icon_model_layout.addWidget(widget)
         self.icon_model_combo.setCurrentIndex(self.icon_model_combo.findData(self._settings.icon_model_source))
         self.icon_model_combo.currentIndexChanged.connect(self._update_icon_model_ui)
+        self.icon_model_controls.width_changed.connect(self._update_icon_model_ui)
         self.icon_model_repository.textChanged.connect(self._update_icon_model_ui)
         self.icon_model_download_button.clicked.connect(self._download_icon_model)
         self.icon_model_downloaded.connect(self._on_icon_model_downloaded)
@@ -1880,7 +1891,7 @@ class SettingsWindow(QMainWindow):
                 title.setIndent(0)
                 title.setMargin(0)
             title.setWordWrap(True)
-            title.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            title.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
             wide = field in wide_controls
             row_widget = _ResponsiveSettingsRow(break_width=620 if wide else 480)
             row_layout = row_widget.layout()
@@ -1902,12 +1913,12 @@ class SettingsWindow(QMainWindow):
                 note.setWordWrap(True)
                 copy.addWidget(note)
             row_layout.addWidget(
-                copy_widget, 1 if wide else 3 if compact else 2, Qt.AlignmentFlag.AlignVCenter
+                copy_widget, 1 if wide else 3 if compact else 2, Qt.AlignmentFlag.AlignTop
             )
             if wide:
                 field.setMaximumWidth(480)
                 row_layout.addWidget(
-                    field, 2, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                    field, 2, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop
                 )
                 row_widget._wide_control = field
                 form.addRow(row_widget)
@@ -1934,9 +1945,9 @@ class SettingsWindow(QMainWindow):
                 )
             if not isinstance(field, _SettingsSwitch):
                 field.setMaximumWidth(min(field.maximumWidth(), 285))
-                alignment = Qt.AlignmentFlag.AlignVCenter
+                alignment = Qt.AlignmentFlag.AlignTop
             else:
-                alignment = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                alignment = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop
 
             control = QHBoxLayout()
             control.setContentsMargins(0, 0, 0, 0)
@@ -1949,6 +1960,7 @@ class SettingsWindow(QMainWindow):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        QTimer.singleShot(0, self._update_icon_model_ui)
         if sys.platform == "win32" and self.isWindow():
             acrylic = enable_acrylic_backdrop(int(self.winId()))
             self.centralWidget().setProperty("acrylicBackdrop", acrylic)
@@ -2837,16 +2849,21 @@ class SettingsWindow(QMainWindow):
                 self.icon_model_download_button, self.icon_model_status, self.icon_model_link,
             ) if not widget.isHidden()
         ]
+        width = max(1, self.icon_model_controls.width())
         controls_height = sum(
-            max(widget.minimumSizeHint().height(), widget.sizeHint().height())
+            max(
+                widget.minimumSizeHint().height(),
+                widget.heightForWidth(width) if widget.hasHeightForWidth() else widget.sizeHint().height(),
+            )
             for widget in visible_controls
         ) + max(0, len(visible_controls) - 1) * controls_layout.spacing()
-        self.icon_model_controls.setMinimumHeight(controls_height)
+        self.icon_model_controls.setFixedHeight(controls_height)
         self.icon_model_controls.updateGeometry()
         parent = self.icon_model_controls.parentWidget()
         while parent is not None and not isinstance(parent, _ResponsiveSettingsRow):
             parent = parent.parentWidget()
         if parent is not None:
+            parent.setMinimumHeight(0)
             parent.layout().invalidate()
             parent.setMinimumHeight(parent.heightForWidth(max(1, parent.width())))
             parent.updateGeometry()

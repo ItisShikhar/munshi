@@ -96,6 +96,7 @@ class ControlSize:
     response_brand_width: int = 162
     response_brand_height: int = 28
     action_button: int = 26
+    user_message_max_width: int = 680
     microphone_meter_height: int = 24
     sidebar_default_width: int = 250
     activation_order_height: int = 168

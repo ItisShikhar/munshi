@@ -195,6 +195,10 @@ class _UserMessage(QWidget):
         super().__init__()
         self.setObjectName("userMessageContainer")
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._bubble = bubble
+        self._content = content
+        self.setMaximumWidth(round(CONTROL_SIZE.user_message_max_width * owner._ui_zoom))
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(SPACING.micro)
@@ -228,6 +232,19 @@ class _UserMessage(QWidget):
             self._controls.append(button)
         layout.addWidget(actions)
         self._set_actions_visible(False)
+
+    def sizeHint(self) -> QSize:
+        hint = super().sizeHint()
+        longest_line = max(
+            (self._bubble.fontMetrics().horizontalAdvance(line) for line in self._content.splitlines()),
+            default=0,
+        )
+        width = min(self.maximumWidth(), max(1, longest_line + 2 * WINDOW.user_message_horizontal))
+        return QSize(width, hint.height())
+
+    def minimumSizeHint(self) -> QSize:
+        hint = super().minimumSizeHint()
+        return QSize(0, hint.height())
 
     def _set_actions_visible(self, visible):
         for control in self._controls:
@@ -1087,6 +1104,8 @@ class _ComposerStack(QWidget):
         self._queue_height = 0
         self._count = 0
         self._scale = 1.0
+        self._recording = False
+        self._normal_composer_height = 0
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.update_stack(0)
 
@@ -1103,15 +1122,31 @@ class _ComposerStack(QWidget):
 
     def set_scale(self, scale: float) -> None:
         self._scale = scale
+        if self._recording:
+            layout = self.composer.layout()
+            margins = layout.contentsMargins()
+            self._normal_composer_height = (
+                margins.top() + margins.bottom() + layout.spacing()
+                + round((CONTROL_SIZE.composer_input_height + CONTROL_SIZE.composer_button) * scale)
+            )
         self.update_stack(self._count)
+
+    def set_recording(self, recording: bool) -> None:
+        if recording and not self._recording:
+            self._normal_composer_height = self.composer.sizeHint().height()
+        self._recording = recording
 
     def _place_children(self) -> None:
         composer_height = self.composer.sizeHint().height()
+        if not self._recording:
+            self._normal_composer_height = composer_height
+        reserved_height = max(composer_height, self._normal_composer_height) if self._recording else composer_height
+        bottom_offset = reserved_height - composer_height
         offset = max(0, self._queue_height - round(self._OVERLAP * self._scale))
         inset = round(self._INSET * self._scale)
-        self.setFixedHeight(offset + composer_height)
-        self.queue.setGeometry(inset, 0, max(0, self.width() - 2 * inset), self._queue_height)
-        self.composer.setGeometry(0, offset, self.width(), composer_height)
+        self.setFixedHeight(offset + reserved_height)
+        self.queue.setGeometry(inset, bottom_offset, max(0, self.width() - 2 * inset), self._queue_height)
+        self.composer.setGeometry(0, offset + bottom_offset, self.width(), composer_height)
         self.composer.raise_()
 
     def resizeEvent(self, event) -> None:
@@ -2458,7 +2493,6 @@ class ResponseWindow(QDialog):
         detail.setWordWrap(True)
         detail.setStyleSheet(f"color: {theme_for(self._dark).muted}; background: transparent; padding: 0;")
         layout.addWidget(detail)
-        layout.addWidget(QLabel(translate("Choose microphone")))
         list_surface = _MicrophoneListSurface()
         list_layout = QVBoxLayout(list_surface)
         list_layout.setContentsMargins(SPACING.related, SPACING.related, SPACING.related, SPACING.related)
@@ -2635,6 +2669,7 @@ class ResponseWindow(QDialog):
         self._finishing_recording = finishing_recording
         self.voice_waveform._dark = self._dark
         showing_waveform = recording and not finishing_recording
+        self.composer_stack.set_recording(showing_waveform)
         self.voice_waveform.setVisible(showing_waveform)
         self.approval_mode_button.setVisible(not showing_waveform)
         self.request_input.setVisible(not showing_waveform)
