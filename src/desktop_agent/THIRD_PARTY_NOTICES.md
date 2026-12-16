@@ -28,7 +28,11 @@ Munshi bundles Noto Sans, Noto Sans Devanagari, Noto Sans JP and Noto Sans KR, d
 
 ## Simple Icons
 
-The Hugging Face icon comes from [Simple Icons](https://simpleicons.org/), distributed under CC0 1.0. See `assets/icons/simple-icons/LICENSE.txt`.
+The GitHub, Hugging Face and LinkedIn icons come from [Simple Icons](https://simpleicons.org/), distributed under CC0 1.0. See `assets/icons/simple-icons/LICENSE.txt`.
+
+## Lucide
+
+Munshi's interface icons come from [Lucide](https://lucide.dev/), distributed under the ISC license. See `assets/icons/lucide/LICENSE.txt`.
 
 ## PySide6-Shadcn-Widgets
 

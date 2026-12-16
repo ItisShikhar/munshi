@@ -5,8 +5,8 @@ from PySide6.QtGui import QColor, QGuiApplication, QPainter
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QPushButton, QSizePolicy, QVBoxLayout, QWidget, QWidgetAction
 
 from desktop_agent.i18n import translate
-from desktop_agent.ui.design_tokens import CORNERS, TYPE, WINDOW
-from desktop_agent.ui.icons import phosphor_icon
+from desktop_agent.ui.design_tokens import CONTROL_SIZE, CORNERS, TYPE, WINDOW
+from desktop_agent.ui.icons import lucide_icon
 from desktop_agent.ui.settings_controls import SettingsComboBox, _continuous_rect
 from desktop_agent.ui.theme import feature_color, theme_for
 
@@ -67,7 +67,7 @@ class ApprovalMenu(QMenu):
             row.setContentsMargins(8, 4, 8, 4)
             row.setSpacing(10)
             glyph = QLabel()
-            glyph.setPixmap(phosphor_icon(icon, warning if value == "autonomous" else theme.diagnostics).pixmap(18, 18))
+            glyph.setPixmap(lucide_icon(icon, warning if value == "autonomous" else theme.diagnostics).pixmap(18, 18))
             glyph.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             row.addWidget(glyph)
             labels = QVBoxLayout()
@@ -86,7 +86,7 @@ class ApprovalMenu(QMenu):
             row.addLayout(labels, 1)
             if mode == value:
                 check = QLabel()
-                check.setPixmap(phosphor_icon("check", theme.text).pixmap(16, 16))
+                check.setPixmap(lucide_icon("check", theme.text).pixmap(16, 16))
                 check.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
                 row.addWidget(check)
             option.setMinimumHeight(name.fontMetrics().height() + detail.fontMetrics().height() + 8)
@@ -161,7 +161,7 @@ class ApprovalModeComboBox(SettingsComboBox):
         for mode, icon in (("ask", "hand-palm"), ("autonomous", "shield-check")):
             index = self.findData(mode)
             if index >= 0:
-                self.setItemIcon(index, phosphor_icon(icon, feature_color("warning", dark) if mode == "autonomous" else theme.text))
+                self.setItemIcon(index, lucide_icon(icon, feature_color("warning", dark) if mode == "autonomous" else theme.text))
         from PySide6.QtGui import QPalette
         palette = self.palette()
         color = QColor(feature_color("warning", dark) if self.currentData() == "autonomous" else theme.text)
@@ -169,7 +169,7 @@ class ApprovalModeComboBox(SettingsComboBox):
             palette.setColor(role, color)
         self.setPalette(palette)
         self.setStyleSheet(f"QComboBox {{ color: {color.name()}; }}" if self.currentData() == "autonomous" else "")
-        self.setIconSize(QSize(18, 18))
+        self.setIconSize(QSize(CONTROL_SIZE.settings_dropdown_icon, CONTROL_SIZE.settings_dropdown_icon))
         self.update()
 
     def keyPressEvent(self, event) -> None:

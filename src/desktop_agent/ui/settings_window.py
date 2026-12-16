@@ -95,7 +95,7 @@ from desktop_agent.platform.windows.window_backdrop import (
     enable_acrylic_backdrop,
     set_title_bar_appearance,
 )
-from desktop_agent.ui.icons import phosphor_icon, phosphor_renderer
+from desktop_agent.ui.icons import lucide_icon, lucide_renderer
 from desktop_agent.ui.approval_menu import ApprovalModeComboBox
 from desktop_agent.ui.design_tokens import CONTROL_SIZE, CORNERS, SETTINGS, SPACING, TYPE
 from desktop_agent.ui.flow_layout import WrappingButtonLayout as _WrappingButtonLayout  # noqa: F401
@@ -570,7 +570,7 @@ class SettingsWindow(QMainWindow):
     ) -> QIcon:
         names = {
             "Back to app": "arrow-up",
-            "Preferences": "sliders-horizontal",
+            "Preferences": "settings-2",
             "Voice": "microphone",
             "Pointer": "cursor",
             "Privacy": "shield-check",
@@ -585,7 +585,7 @@ class SettingsWindow(QMainWindow):
             (QIcon.State.Off, color),
             (QIcon.State.On, selected_color),
         ):
-            renderer = phosphor_renderer(names[title], icon_color)
+            renderer = lucide_renderer(names[title], icon_color)
             pixmap = QPixmap(36, 36)
             pixmap.setDevicePixelRatio(2)
             pixmap.fill(Qt.GlobalColor.transparent)
@@ -789,7 +789,7 @@ class SettingsWindow(QMainWindow):
         self.delete_key_button.setAccessibleName("Delete saved provider key")
         self.delete_key_button.clicked.connect(self._delete_key)
         trash_path = (
-            Path(__file__).resolve().parent.parent / "assets" / "icons" / "phosphor" / "trash.svg"
+            Path(__file__).resolve().parent.parent / "assets" / "icons" / "lucide" / "trash.svg"
         )
         trash = trash_path.read_bytes().replace(b"currentColor", feature_color("delete_key", True).encode("ascii"))
         renderer = QSvgRenderer(QByteArray(trash))
@@ -2107,11 +2107,21 @@ class SettingsWindow(QMainWindow):
             round(CONTROL_SIZE.composer_button * self._ui_zoom),
         )
         self.refresh_microphones_button.update()
+        self.toast_monitor_combo.setItemIcon(
+            self.toast_monitor_combo.findData("all"),
+            lucide_icon("panels-right-bottom", theme_for(dark).text),
+        )
+        self.toast_monitor_combo.setItemIcon(
+            self.toast_monitor_combo.findData("current"),
+            lucide_icon("rectangle-horizontal", theme_for(dark).text),
+        )
         for mode, icon in (("queue", "list-plus"), ("steer", "arrow-elbow-down-right")):
             self.busy_message_combo.setItemIcon(
-                self.busy_message_combo.findData(mode), phosphor_icon(icon, theme_for(dark).text)
+                self.busy_message_combo.findData(mode), lucide_icon(icon, theme_for(dark).text)
             )
-        self.busy_message_combo.setIconSize(QSize(18, 18))
+        icon_size = round(CONTROL_SIZE.settings_dropdown_icon * self._ui_zoom)
+        for combo in (self.toast_monitor_combo, self.busy_message_combo, self.approval_mode_combo):
+            combo.setIconSize(QSize(icon_size, icon_size))
         self.approval_mode_combo._update_icon_colors()
         # Qt reapplies stylesheet minimum heights on theme changes, so restore
         # the shared row height after the stylesheet has been installed.

@@ -25,7 +25,7 @@ class Spacing:
     sidebar_item_gap: int = 8
     message_horizontal: int = 8
     message_vertical: int = 16
-    message_gap: int = 20
+    message_gap: int = 12
     composer_horizontal: int = 8
     composer_top: int = 10
     composer_bottom: int = 8
@@ -78,6 +78,7 @@ class Corners:
 
 @dataclass(frozen=True)
 class ControlSize:
+    settings_dropdown_icon: int = 14
     compact_icon_padding: int = 5
     composer_button: int = 32
     composer_input_height: int = 60
@@ -227,8 +228,8 @@ class WindowMetrics:
     approval_card_horizontal: int = 16
     approval_card_vertical: int = 14
     approval_card_gap: int = 10
-    activity_horizontal: int = 8
-    activity_bottom: int = 4
+    activity_horizontal: int = 2
+    activity_bottom: int = 0
 
 
 SPACING = Spacing()

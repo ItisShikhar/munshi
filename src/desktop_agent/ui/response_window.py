@@ -32,6 +32,7 @@ from PySide6.QtGui import (
     QColor,
     QDesktopServices,
     QGuiApplication,
+    QHelpEvent,
     QIcon,
     QImage,
     QKeySequence,
@@ -70,6 +71,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from shiboken6 import isValid
+from pyside6_shadcn_widgets.components import Switch as ShadcnSwitch
 
 from desktop_agent.application.conversation_store import HistoryStorageError
 from desktop_agent.domain.text_limits import MAX_REQUEST_CHARACTERS
@@ -82,13 +84,13 @@ from desktop_agent.ui.activity_screenshot import ActivityScreenshotStack
 from desktop_agent.ui.approval_menu import ApprovalMenu
 from desktop_agent.ui.design_tokens import CONTROL_SIZE, CORNERS, SPACING, TOOLTIP, TYPE, WINDOW
 from desktop_agent.ui.flow_layout import WrappingButtonLayout
-from desktop_agent.ui.icons import phosphor_icon
+from desktop_agent.ui.icons import lucide_icon
 from desktop_agent.ui.motion import CHEVRON_DURATION_MS, reduce_motion
 from desktop_agent.ui.settings_controls import (
     SettingsButton,
     _continuous_rect,
     _paint_control_surface,
-    _paint_phosphor,
+    _paint_lucide,
 )
 from desktop_agent.ui.sidebar_mascot import SidebarBrand
 from desktop_agent.ui.sidebar_metrics import sidebar_item_height
@@ -134,6 +136,55 @@ class _MessageBubble(QLabel):
         super().paintEvent(event)
 
 
+class _MessageActionButton(QPushButton):
+    """Icon action with the same hover surface as the Activity disclosure."""
+
+    def __init__(self, owner, icon: str, tooltip: str, callback) -> None:
+        super().__init__()
+        self._owner = owner
+        self._icon_name = icon
+        self.setObjectName("messageAction")
+        self.setFixedSize(CONTROL_SIZE.action_button, CONTROL_SIZE.action_button)
+        self.setIcon(owner._lucide_icon(icon, muted=True))
+        self.setIconSize(QSize(16, 16))
+        self.setToolTip(translate(tooltip))
+        self.setAccessibleName(translate(tooltip))
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setStyleSheet("QPushButton { background: transparent; border: none; padding: 0; }")
+        self.clicked.connect(callback)
+
+    def enterEvent(self, event) -> None:
+        self.setIcon(self._owner._lucide_icon(self._icon_name, muted=False))
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self.setIcon(self._owner._lucide_icon(self._icon_name, muted=True))
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event) -> None:
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self.underMouse() or self.isDown():
+            dark = getattr(self.window(), "_dark", True)
+            painter.fillPath(
+                _continuous_rect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 14),
+                QColor(theme_for(dark).hover),
+            )
+        painter.end()
+        super().paintEvent(event)
+
+
+class _InlineDiagnosticsSwitch(ShadcnSwitch):
+    def __init__(self, text: str) -> None:
+        super().__init__()
+        self.setText(text)
+        self.setAccessibleName(text)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+
 class _UserMessage(QWidget):
     """A message with unobtrusive actions that appear on hover or focus."""
 
@@ -169,18 +220,7 @@ class _UserMessage(QWidget):
             ("copy", "Copy message", lambda: QApplication.clipboard().setText(content)),
             ("pencil-simple", "Edit and resend", lambda: owner._edit_user_message(content)),
         ):
-            button = QPushButton()
-            button.setObjectName("messageAction")
-            button.setFixedSize(CONTROL_SIZE.action_button, CONTROL_SIZE.action_button)
-            button.setIcon(owner._phosphor_icon(icon, muted=True))
-            button.setIconSize(QSize(16, 16))
-            button.setToolTip(translate(tooltip))
-            button.setAccessibleName(translate(tooltip))
-            button.setStyleSheet(
-                "QPushButton { background: transparent; border: none; padding: 0; }"
-                "QPushButton:hover { background: transparent; }"
-            )
-            button.clicked.connect(callback)
+            button = _MessageActionButton(owner, icon, tooltip, callback)
             actions_layout.addWidget(button)
             self._controls.append(button)
         layout.addWidget(actions)
@@ -222,6 +262,14 @@ class _AssistantMessage(QWidget):
         self.usage_label.hide()
         layout.addWidget(self.usage_label)
         self._usage = ""
+        self._diagnostics_widget = None
+
+    def set_diagnostics_widget(self, widget):
+        if self._diagnostics_widget is not None:
+            self.layout().removeWidget(self._diagnostics_widget)
+        self._diagnostics_widget = widget
+        self.layout().addWidget(widget)
+        widget.setVisible(self.underMouse() or self.hasFocus())
 
     def set_usage(self, usage):
         parts = []
@@ -237,20 +285,28 @@ class _AssistantMessage(QWidget):
 
     def enterEvent(self, event):
         self.usage_label.setVisible(bool(self._usage))
+        if self._diagnostics_widget is not None:
+            self._diagnostics_widget.show()
         super().enterEvent(event)
 
     def leaveEvent(self, event):
         if not self.hasFocus():
             self.usage_label.hide()
+            if self._diagnostics_widget is not None:
+                self._diagnostics_widget.hide()
         super().leaveEvent(event)
 
     def focusInEvent(self, event):
         self.usage_label.setVisible(bool(self._usage))
+        if self._diagnostics_widget is not None:
+            self._diagnostics_widget.show()
         super().focusInEvent(event)
 
     def focusOutEvent(self, event):
         if not self.underMouse():
             self.usage_label.hide()
+            if self._diagnostics_widget is not None:
+                self._diagnostics_widget.hide()
         super().focusOutEvent(event)
 
 
@@ -395,7 +451,7 @@ class _TitleMenu(QMenu):
                     icon_size,
                     icon_size,
                 )
-                _paint_phosphor(painter, "check", text_color, icon_rect)
+                _paint_lucide(painter, "check", text_color, icon_rect)
             painter.setPen(text_color)
             painter.drawText(
                 text_rect,
@@ -617,9 +673,10 @@ class _ActivityToggle(QPushButton):
         conversation = self.objectName() == "conversationSection"
         icon_size = WINDOW.conversation_chevron_size if conversation else 16
         gap = WINDOW.conversation_chevron_gap if conversation else 8
+        inset = 8 if conversation else 2
         return QSize(
-            8 + self.fontMetrics().horizontalAdvance(self.text()) + gap + icon_size + 8,
-            max(28, self.fontMetrics().height() + 8),
+            inset + self.fontMetrics().horizontalAdvance(self.text()) + gap + icon_size + inset,
+            max(24 if not conversation else 28, self.fontMetrics().height() + (8 if conversation else 4)),
         )
 
     def _set_chevron_angle(self, angle):
@@ -653,18 +710,19 @@ class _ActivityToggle(QPushButton):
         color = QColor(theme.text if active else theme.diagnostics)
         painter.setPen(color)
         text_width = self.fontMetrics().horizontalAdvance(self.text())
+        conversation = self.objectName() == "conversationSection"
+        inset = 8 if conversation else 2
         painter.drawText(
-            QRectF(8, 0, text_width, self.height()),
+            QRectF(inset, 0, text_width, self.height()),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
             self.text(),
         )
-        conversation = self.objectName() == "conversationSection"
         icon_size = WINDOW.conversation_chevron_size if conversation else 16
         gap = WINDOW.conversation_chevron_gap if conversation else 8
-        painter.translate(8 + text_width + gap + icon_size / 2, self.height() / 2)
+        painter.translate(inset + text_width + gap + icon_size / 2, self.height() / 2)
         painter.rotate(self._chevron_angle)
         icon = "caret-right-bold" if conversation else "caret-right"
-        _paint_phosphor(painter, icon, color, QRectF(-icon_size / 2, -icon_size / 2, icon_size, icon_size))
+        _paint_lucide(painter, icon, color, QRectF(-icon_size / 2, -icon_size / 2, icon_size, icon_size))
         painter.end()
 
 
@@ -855,8 +913,11 @@ class _TooltipController(QObject):
         self._timer.setSingleShot(True)
         self._timer.setInterval(400)
         self._timer.timeout.connect(self._show_tooltip)
+        application = QApplication.instance()
+        if application is not None:
+            application.installEventFilter(self)
         self.popup = QWidget(
-            parent,
+            None,
             Qt.WindowType.ToolTip
             | Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowDoesNotAcceptFocus,
@@ -895,23 +956,45 @@ class _TooltipController(QObject):
 
     def eventFilter(self, watched, event) -> bool:
         if event.type() == QEvent.Type.Enter:
-            self._target = watched
-            self._timer.start()
+            if isinstance(watched, QWidget) and self._tooltip_text(watched):
+                self._target = watched
+                self._timer.start()
+            return False
+        elif event.type() == QEvent.Type.ToolTip:
+            if isinstance(watched, QWidget) and self._tooltip_text(watched, event):
+                self._target = watched
+                self._timer.stop()
+                self._show_tooltip()
+                return True
+            return False
         elif event.type() in (QEvent.Type.Leave, QEvent.Type.Hide, QEvent.Type.Destroy):
             if self._target is watched:
                 self._target = None
                 self._timer.stop()
                 if isValid(self.popup):
                     self.popup.hide()
-        elif event.type() == QEvent.Type.ToolTip:
-            return True
         return False
+
+    @staticmethod
+    def _tooltip_text(widget, event=None) -> str:
+        text = str(widget.property("munshiTooltip") or widget.toolTip() or "")
+        if text:
+            return text
+        if isinstance(event, QHelpEvent) and hasattr(widget, "indexAt"):
+            index = widget.indexAt(event.pos())
+            if index.isValid():
+                return str(index.data(Qt.ItemDataRole.ToolTipRole) or "")
+        if isinstance(event, QHelpEvent) and isinstance(widget, QMenu):
+            action = widget.actionAt(event.pos())
+            if action is not None:
+                return str(action.toolTip() or "")
+        return ""
 
     def _show_tooltip(self) -> None:
         target = self._target
         if target is None or not isValid(target) or not target.isVisible():
             return
-        self.label.setText(str(target.property("munshiTooltip") or ""))
+        self.label.setText(self._tooltip_text(target))
         shortcut = str(target.property("munshiTooltipShortcut") or "")
         if target is self._owner.microphone_button and not (
             self._owner._recording or self._owner._task_active or self._owner._stopping
@@ -919,7 +1002,12 @@ class _TooltipController(QObject):
             shortcut = self._owner._activation_gesture_label()
         self.shortcut.setText(shortcut)
         self.shortcut.setVisible(bool(shortcut))
-        dark = self._owner._dark
+        target_window = target.window()
+        dark = getattr(
+            target_window,
+            "_dark",
+            not bool(target_window.property("lightAppearance")),
+        )
         background, border, text = (
             feature_color(name, dark)
             for name in ("tooltip_background", "tooltip_border", "tooltip_text")
@@ -1084,7 +1172,7 @@ class _SendButton(QPushButton):
         hovered = self._hovered and self.isEnabled()
         color = WHITE if hovered else BRAND_BLUE
         if color not in self._arrow_icons:
-            self._arrow_icons[color] = self.window()._phosphor_icon("arrow-up", color_override=color)
+            self._arrow_icons[color] = self.window()._lucide_icon("arrow-up", color_override=color)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         if not self.isEnabled():
@@ -1105,11 +1193,11 @@ class _TitleCloseButton(QPushButton):
 
     def enterEvent(self, event):
         super().enterEvent(event)
-        self.setIcon(self.window()._phosphor_icon("x", color_override=WHITE))
+        self.setIcon(self.window()._lucide_icon("x", color_override=WHITE))
 
     def leaveEvent(self, event):
         super().leaveEvent(event)
-        self.setIcon(self.window()._phosphor_icon("x"))
+        self.setIcon(self.window()._lucide_icon("x"))
 
 
 class _TitleBar(QWidget):
@@ -1197,6 +1285,7 @@ class ResponseWindow(QDialog):
     approval_mode_selected = Signal(str)
     language_selected = Signal(str)
     language_catalog_reload_requested = Signal()
+    local_diagnostics_toggle_requested = Signal(bool)
 
     def __init__(self, conversation_history=None, appearance_provider=None) -> None:
         super().__init__()
@@ -1221,6 +1310,7 @@ class ResponseWindow(QDialog):
         self._activation_gesture_provider = lambda: "double-left-ctrl"
         self._empty_activation_hint = None
         self._activity_panels = {}
+        self._latest_assistant_message = None
         self._approval_card = None
         self._ui_zoom = 1.0
         self.setObjectName("munshiWindow")
@@ -1236,6 +1326,7 @@ class ResponseWindow(QDialog):
         self.setMinimumSize(720, 480)
         self.resize(1080, 720)
         self._diagnostics_directory: str | None = None
+        self._local_diagnostics_enabled = True
         self._native_snap_enabled = False
         self._native_snap_hwnd = None
 
@@ -1439,6 +1530,15 @@ class ResponseWindow(QDialog):
         self.copy_diagnostics_path_button.clicked.connect(self._copy_diagnostics_path)
         self.copy_diagnostics_path_button.setEnabled(False)
         diagnostics_row.addWidget(self.copy_diagnostics_path_button)
+        self.enable_diagnostics_switch = _InlineDiagnosticsSwitch(
+            translate("Enable Local Diagnostics")
+        )
+        self.enable_diagnostics_switch.setObjectName("inlineDiagnosticsSwitch")
+        self.enable_diagnostics_switch.setVisible(False)
+        self.enable_diagnostics_switch.toggled.connect(
+            self.local_diagnostics_toggle_requested.emit
+        )
+        diagnostics_row.addWidget(self.enable_diagnostics_switch)
         for button in (
             self.open_diagnostics_button,
             self.open_timeline_button,
@@ -1616,7 +1716,7 @@ class ResponseWindow(QDialog):
         self._dark = dark
         self.set_approval_mode(self._approval_mode)
         for button in self.findChildren(QPushButton, "exampleAction"):
-            button.setIcon(self._phosphor_icon(button.property("exampleIcon"), muted=True))
+            button.setIcon(self._lucide_icon(button.property("exampleIcon"), muted=True))
             button.setIconSize(QSize(round(16 * self._ui_zoom), round(16 * self._ui_zoom)))
         for button, icon in (
             (self.open_diagnostics_button, "folder-open"),
@@ -1632,7 +1732,7 @@ class ResponseWindow(QDialog):
                 padded.setDevicePixelRatio(ratio)
                 padded.fill(Qt.GlobalColor.transparent)
                 painter = QPainter(padded)
-                self._phosphor_icon(icon, color_override=color).paint(painter, 0, 0, size, size)
+                self._lucide_icon(icon, color_override=color).paint(painter, 0, 0, size, size)
                 painter.end()
                 icons.append(QIcon(padded))
             button.set_tertiary_icons(*icons)
@@ -1651,9 +1751,9 @@ class ResponseWindow(QDialog):
             if icon_name == "square" and self.isMaximized():
                 icon_name = "copy"
             icon_color = WHITE if button.objectName() == "titleClose" and button.underMouse() else None
-            button.setIcon(self._phosphor_icon(icon_name, color_override=icon_color))
+            button.setIcon(self._lucide_icon(icon_name, color_override=icon_color))
             button.setIconSize(QSize(15, 15))
-        self._title_bar.sidebar_button.setIcon(self._phosphor_icon("sidebar-simple", muted=True))
+        self._title_bar.sidebar_button.setIcon(self._lucide_icon("sidebar-simple", muted=True))
         self._title_bar.sidebar_button.setIconSize(QSize(16, 16))
         self.setProperty("lightAppearance", not dark)
         if sys.platform == "win32" and self.isVisible():
@@ -1662,7 +1762,7 @@ class ResponseWindow(QDialog):
             set_title_bar_appearance(int(self.winId()), dark=dark, caption_color=background)
         self._refresh_wordmark()
         for button, icon_name in (
-            (self.settings_button, "sliders-horizontal"),
+            (self.settings_button, "settings-2"),
             (self.new_chat_button, "chat-circle-dots"),
             (self.queue_button, "arrow-up"),
         ):
@@ -1670,7 +1770,7 @@ class ResponseWindow(QDialog):
                 (WHITE if button.underMouse() else BRAND_BLUE)
                 if button is self.queue_button else sidebar_text
             )
-            button.setIcon(phosphor_icon(icon_name, icon_color))
+            button.setIcon(lucide_icon(icon_name, icon_color))
             icon_size = round(18 * self._ui_zoom)
             button.setIconSize(QSize(icon_size, icon_size))
         self.conversation_list.doItemsLayout()
@@ -1964,8 +2064,8 @@ class ResponseWindow(QDialog):
             icon_label = QLabel()
             icon_label.setObjectName("aboutLinkIcon")
             icon_label.setFixedSize(CONTROL_SIZE.about_icon, CONTROL_SIZE.about_icon)
-            if family == "phosphor":
-                icon = self._phosphor_icon(icon_name, color_override=link_color)
+            if family == "lucide":
+                icon = self._lucide_icon(icon_name, color_override=link_color)
             else:
                 icon_path = (
                     Path(__file__).resolve().parent.parent
@@ -2246,7 +2346,7 @@ class ResponseWindow(QDialog):
         padded_icon.setDevicePixelRatio(ratio)
         padded_icon.fill(Qt.GlobalColor.transparent)
         painter = QPainter(padded_icon)
-        self._phosphor_icon(
+        self._lucide_icon(
             "hand-palm" if mode == "ask" else "shield-check",
             muted=mode == "ask",
             color_override=feature_color("warning", self._dark) if mode == "autonomous" else None,
@@ -2332,12 +2432,12 @@ class ResponseWindow(QDialog):
         )
         icon_color = theme_for(self._dark).panel if active and self._dark else WHITE if active else None
         self.microphone_button.setIcon(
-            self._phosphor_icon(
+            self._lucide_icon(
                 "stop-fill" if active else "microphone",
                 color_override=icon_color,
             )
         )
-        icon_size = round(18 * self._ui_zoom)
+        icon_size = round((14 if active else 18) * self._ui_zoom)
         self.microphone_button.setIconSize(QSize(icon_size, icon_size))
         self.microphone_button.style().unpolish(self.microphone_button)
         self.microphone_button.style().polish(self.microphone_button)
@@ -2398,7 +2498,7 @@ class ResponseWindow(QDialog):
             row_layout.setContentsMargins(0, 0, 0, 0)
             queue_icon = QLabel()
             queue_icon.setPixmap(
-                self._phosphor_icon("list-plus", muted=True).pixmap(
+                self._lucide_icon("list-plus", muted=True).pixmap(
                     round(16 * self._ui_zoom), round(16 * self._ui_zoom)
                 )
             )
@@ -2436,7 +2536,7 @@ class ResponseWindow(QDialog):
                     round((76 if icon == "arrow-elbow-down-right" else 30) * self._ui_zoom),
                     round(30 * self._ui_zoom),
                 )
-                button.setIcon(self._phosphor_icon(icon, muted=True))
+                button.setIcon(self._lucide_icon(icon, muted=True))
                 button.setIconSize(QSize(round(18 * self._ui_zoom), round(18 * self._ui_zoom)))
                 button.clicked.connect(callback)
                 row_layout.addWidget(button)
@@ -2446,10 +2546,10 @@ class ResponseWindow(QDialog):
             more.setToolTip(translate("More options"))
             more.setFixedSize(round(CONTROL_SIZE.overflow_button * self._ui_zoom), round(CONTROL_SIZE.overflow_button * self._ui_zoom))
             more.setIconSize(QSize(round(18 * self._ui_zoom), round(18 * self._ui_zoom)))
-            more.setIcon(self._phosphor_icon("dots-three", muted=True))
+            more.setIcon(self._lucide_icon("dots-three", muted=True))
             menu = QMenu(more)
             edit = menu.addAction(
-                self._phosphor_icon("pencil-simple"), translate("Edit message")
+                self._lucide_icon("pencil-simple"), translate("Edit message")
             )
             edit.triggered.connect(
                 lambda _checked=False, ident=request_id, value=text: self._edit_queued(ident, value)
@@ -2459,7 +2559,7 @@ class ResponseWindow(QDialog):
             self.queue_layout.addWidget(row)
         self.composer_stack.update_stack(len(self._pending_requests))
 
-    def _phosphor_icon(
+    def _lucide_icon(
         self,
         name: str,
         *,
@@ -2469,7 +2569,7 @@ class ResponseWindow(QDialog):
         color = color_override or (
             feature_color("metadata", self._dark) if muted else theme_for(self._dark).text
         )
-        return phosphor_icon(name, color)
+        return lucide_icon(name, color)
 
     def _edit_queued(self, request_id: str, text: str) -> None:
         updated, accepted = QInputDialog.getMultiLineText(
@@ -2925,7 +3025,7 @@ class ResponseWindow(QDialog):
             capture_options = {"monitor": is_monitor, "process_id": payload.get("process_id")}
             stack = getattr(layout, "_last_screenshot_stack", None)
             if stack is None:
-                stack = ActivityScreenshotStack(self._phosphor_icon, self._dark)
+                stack = ActivityScreenshotStack(self._lucide_icon, self._dark)
                 if not stack.add_capture(path, label, animate=False, **capture_options):
                     stack.deleteLater()
                     return
@@ -3005,7 +3105,7 @@ class ResponseWindow(QDialog):
                 row_layout.setSpacing(round(8 * self._ui_zoom))
                 icon = QLabel()
                 size = round(16 * self._ui_zoom)
-                icon.setPixmap(self._phosphor_icon("hand-palm", muted=True).pixmap(size, size))
+                icon.setPixmap(self._lucide_icon("hand-palm", muted=True).pixmap(size, size))
                 label = QLabel(translate("Requested permission"))
                 label.setObjectName("messageRole")
                 row_layout.addWidget(icon)
@@ -3015,7 +3115,7 @@ class ResponseWindow(QDialog):
             if event == "planner_tool_choice_explained":
                 text = str(payload.get("explanation", ""))
             elif event == "llm_call_started":
-                text = translate("Asking {model}...", model=payload.get("model_id", "the model"))
+                text = translate("Asking {model}", model=payload.get("model_id", "the model"))
             elif event == "llm_retry_scheduled":
                 text = translate("Retrying the model request...")
             elif event == "llm_call_failed":
@@ -3032,6 +3132,7 @@ class ResponseWindow(QDialog):
         conversation = activity_conversation or self._activity_conversation()
         records = self._activity_records.get(conversation, [])
         self._activity_panels.clear()
+        self._latest_assistant_message = None
         self._empty_activation_hint = None
         while self.message_layout.count():
             item = self.message_layout.takeAt(0)
@@ -3062,7 +3163,7 @@ class ResponseWindow(QDialog):
                 button.setObjectName("exampleAction")
                 button.setProperty("languageSource", title)
                 button.setProperty("exampleIcon", icon)
-                button.setIcon(self._phosphor_icon(icon, muted=True))
+                button.setIcon(self._lucide_icon(icon, muted=True))
                 button.setIconSize(QSize(round(16 * self._ui_zoom), round(16 * self._ui_zoom)))
                 button.clicked.connect(
                     lambda _checked=False, text=request: self._queue_example(text)
@@ -3109,6 +3210,7 @@ class ResponseWindow(QDialog):
                 row_layout.addWidget(_UserMessage(self, label, content, timestamp))
             else:
                 response = _AssistantMessage(label, self._dark)
+                self._latest_assistant_message = response
                 if matched_record is not None:
                     matched_record["_usage_widget"] = response
                     if matched_record.get("usage"):
@@ -3234,24 +3336,45 @@ class ResponseWindow(QDialog):
     def _set_diagnostics_directory(self, directory: str | None) -> None:
         self._diagnostics_directory = directory
         self.message_layout.removeWidget(self.diagnostics_container)
+        if self.diagnostics_container.parentWidget() is not self.message_body:
+            self.diagnostics_container.setParent(self.message_body)
         self.diagnostics_container.hide()
         self.copy_diagnostics_path_button.setText(translate("answer.copy_path"))
-        self.copy_diagnostics_path_button.setToolTip(translate("answer.copy_path_action_tooltip"))
+        self.copy_diagnostics_path_button.setToolTip(
+            translate("Local diagnostics disabled")
+            if not self._local_diagnostics_enabled
+            else translate("answer.copy_path_action_tooltip")
+        )
+        with QSignalBlocker(self.enable_diagnostics_switch):
+            self.enable_diagnostics_switch.setChecked(self._local_diagnostics_enabled)
+        self.enable_diagnostics_switch.setVisible(not self._local_diagnostics_enabled)
+        self.copy_diagnostics_path_button.setEnabled(
+            self._local_diagnostics_enabled and directory is not None
+        )
         if directory is None:
             self.open_diagnostics_button.setEnabled(False)
             self.open_timeline_button.setEnabled(False)
             self.copy_diagnostics_path_button.setEnabled(False)
+            if not self._local_diagnostics_enabled and self._latest_assistant_message is not None:
+                self._latest_assistant_message.set_diagnostics_widget(self.diagnostics_container)
             return
         self.open_diagnostics_button.setToolTip(directory)
         self.open_diagnostics_button.setEnabled(True)
         self.open_timeline_button.setEnabled((Path(directory) / "timeline.md").is_file())
         self.copy_diagnostics_path_button.setEnabled(True)
-        self.message_layout.insertWidget(
-            max(0, self.message_layout.count() - 1),
-            self.diagnostics_container,
-            alignment=Qt.AlignmentFlag.AlignLeft,
-        )
-        self.diagnostics_container.show()
+        if self._latest_assistant_message is not None:
+            self._latest_assistant_message.set_diagnostics_widget(self.diagnostics_container)
+        else:
+            self.message_layout.insertWidget(
+                max(0, self.message_layout.count() - 1),
+                self.diagnostics_container,
+                alignment=Qt.AlignmentFlag.AlignLeft,
+            )
+            self.diagnostics_container.show()
+
+    def set_local_diagnostics_enabled(self, enabled: bool) -> None:
+        self._local_diagnostics_enabled = bool(enabled)
+        self._set_diagnostics_directory(self._diagnostics_directory)
 
     def _open_diagnostics_folder(self) -> None:
         if self._diagnostics_directory is not None:

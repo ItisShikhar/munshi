@@ -305,6 +305,19 @@ def main() -> int:
         conversation_history,
         appearance_provider=lambda: window.appearance_combo.currentData(),
     )
+    response_window.set_local_diagnostics_enabled(settings.local_diagnostics_enabled)
+    window.local_diagnostics_saved.connect(response_window.set_local_diagnostics_enabled)
+
+    def set_local_diagnostics_enabled(enabled):
+        current = settings_repository.load()
+        if current.local_diagnostics_enabled != enabled:
+            settings_repository.save(
+                current.model_copy(update={"local_diagnostics_enabled": enabled})
+            )
+        diagnostics.set_enabled(enabled)
+        response_window.set_local_diagnostics_enabled(enabled)
+
+    response_window.local_diagnostics_toggle_requested.connect(set_local_diagnostics_enabled)
     from desktop_agent.ui.language_controls import connect_language_controls
 
     connect_language_controls(window, response_window, settings.language)

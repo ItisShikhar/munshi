@@ -6,7 +6,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWi
 
 from desktop_agent.i18n import translate
 from desktop_agent.ui.design_tokens import CORNERS, DIALOG, SPACING, TYPE
-from desktop_agent.ui.icons import phosphor_icon
+from desktop_agent.ui.icons import lucide_icon
 from desktop_agent.ui.modal_overlay import ModalSurface, show_modal
 from desktop_agent.ui.theme import feature_color
 
@@ -63,7 +63,7 @@ def confirm_full_access(parent) -> bool:
         row.setSpacing(DIALOG.icon_gap)
         icon = QLabel()
         icon.setFixedSize(DIALOG.icon_size, DIALOG.icon_size)
-        icon.setPixmap(phosphor_icon(icon_name, text, size=DIALOG.icon_size).pixmap(DIALOG.icon_size, DIALOG.icon_size))
+        icon.setPixmap(lucide_icon(icon_name, text, size=DIALOG.icon_size).pixmap(DIALOG.icon_size, DIALOG.icon_size))
         row.addWidget(icon, 0, Qt.AlignmentFlag.AlignTop)
         labels = QVBoxLayout()
         labels.setSpacing(SPACING.related)

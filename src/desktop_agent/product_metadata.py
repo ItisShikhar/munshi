@@ -1,10 +1,10 @@
 """Product links used by the application and its About page."""
 
 SOCIAL_LINKS = (
-    ("LinkedIn", "https://www.linkedin.com/in/ItisShikhar", "linkedin-logo", "phosphor"),
-    ("GitHub", "https://github.com/ItisShikhar", "github-logo", "phosphor"),
+    ("LinkedIn", "https://www.linkedin.com/in/ItisShikhar", "linkedin-logo", "simple-icons"),
+    ("GitHub", "https://github.com/ItisShikhar", "github-logo", "simple-icons"),
     ("Hugging Face", "https://huggingface.co/shikhar-cs-eng", "huggingface", "simple-icons"),
-    ("Website", "https://shikhar.dev", "globe", "phosphor"),
+    ("Website", "https://shikhar.dev", "globe", "lucide"),
 )
 
 DEKHO_MODEL_URL = "https://huggingface.co/shikhar-cs-eng/dekho-ui-clip"

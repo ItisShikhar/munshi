@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 from pyside6_shadcn_widgets.components import Button, Select
 
 from desktop_agent.ui.design_tokens import CONTROL_SIZE, CORNERS, SETTINGS, SPACING
-from desktop_agent.ui.icons import paint_phosphor as _paint_phosphor, phosphor_renderer
+from desktop_agent.ui.icons import paint_lucide as _paint_lucide, lucide_renderer
 from desktop_agent.ui.motion import CHEVRON_DURATION_MS, reduce_motion
 from desktop_agent.ui.sidebar_metrics import sidebar_item_height
 from desktop_agent.ui.theme import BLACK, NAV_OVERLAY_ALPHA, WHITE, feature_color, settings_color, theme_for
@@ -82,7 +82,7 @@ class _ReorderItemDelegate(QStyledItemDelegate):
         painter.setBrush(QColor(fill))
         painter.drawPath(_continuous_rect(QRectF(option.rect).adjusted(0.5, 0.5, -0.5, -0.5)))
         center_y = option.rect.center().y()
-        _paint_phosphor(
+        _paint_lucide(
             painter,
             "dots-six-vertical",
             QColor(feature_color("reorder_icon", not light)),
@@ -279,6 +279,7 @@ class SettingsButton(Button):
         self.setStyleSheet("")
         self.setGraphicsEffect(None)
         self.setMinimumHeight(0)
+        self.setIconSize(QSize(CONTROL_SIZE.settings_dropdown_icon, CONTROL_SIZE.settings_dropdown_icon))
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
 
     def sizeHint(self):
@@ -345,7 +346,7 @@ class SettingsButton(Button):
                 )
                 painter.translate(x, self.height() / 2)
                 painter.rotate(self._chevron_angle)
-                _paint_phosphor(painter, "caret-right-bold", QColor(theme_for(not light).diagnostics), QRectF(-8, -8, 16, 16))
+                _paint_lucide(painter, "caret-right-bold", QColor(theme_for(not light).diagnostics), QRectF(-8, -8, 16, 16))
                 painter.restore()
             return
         if not self.property("smoothCorners"):
@@ -393,7 +394,7 @@ class SettingsTertiaryIconButton(SettingsButton):
             color.setAlpha(100)
         size = self.width() * 18 / CONTROL_SIZE.composer_button
         rect = QRectF((self.width() - size) / 2, (self.height() - size) / 2, size, size)
-        _paint_phosphor(painter, self._icon_name, color, rect)
+        _paint_lucide(painter, self._icon_name, color, rect)
         if self.hasFocus():
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(QColor(settings_color("focus", dark))))
@@ -456,7 +457,7 @@ class _ModelItemDelegate(_DropdownItemDelegate):
     def _icon(self, name, color):
         key = (name, color.name())
         if key not in self._icon_cache:
-            self._icon_cache[key] = phosphor_renderer(name, color, parent=self)
+            self._icon_cache[key] = lucide_renderer(name, color, parent=self)
         return self._icon_cache[key]
 
     def sizeHint(self, option, index):
@@ -710,4 +711,4 @@ class SettingsComboBox(Select):
         color = QColor(feature_color("dropdown_chevron" if self.isEnabled() else "dropdown_chevron_disabled", not light))
         x = 13 if self.isRightToLeft() else self.width() - 13
         y = self.rect().center().y()
-        _paint_phosphor(painter, "caret-down", color, QRectF(x - 8, y - 8, 16, 16))
+        _paint_lucide(painter, "caret-down", color, QRectF(x - 8, y - 8, 16, 16))
