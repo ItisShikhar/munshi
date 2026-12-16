@@ -1,0 +1,100 @@
+[build-system]
+requires = ["setuptools>=75", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "desktop-agent"
+version = "0.1.0"
+description = "Munshi, a Windows-first, screen-aware desktop learning assistant."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "keyring>=25,<27",
+    "python-dotenv>=1,<2",
+    "pynput>=1.7.7,<2",
+    "pydantic>=2.8,<3",
+    "PySide6-Essentials>=6.12,<6.13",
+    "pywin32>=306; sys_platform == 'win32'",
+    "pycaw>=20251023; sys_platform == 'win32'",
+    "winrt-Windows.Media.Control>=4!10.0.28000.2957,<5!0; sys_platform == 'win32'",
+    "winrt-Windows.Media.Ocr>=4!10.0.28000.2957,<5!0; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.Imaging>=4!10.0.28000.2957,<5!0; sys_platform == 'win32'",
+    "winrt-Windows.Globalization>=4!10.0.28000.2957,<5!0; sys_platform == 'win32'",
+    "windows-capture>=2.0.1,<3; sys_platform == 'win32' and platform_machine == 'AMD64'",
+]
+
+[project.optional-dependencies]
+postgres-history = [
+    "psycopg[binary]>=3.2,<4",
+]
+providers = [
+    "langchain-anthropic>=1,<2",
+    "langchain-openai>=1,<2",
+    "openai>=3.51,<4",
+    "websockets>=15,<18",
+]
+agent = [
+    "langchain>=1,<2",
+    "langgraph>=1,<2",
+    "langchain-anthropic>=1,<2",
+    "langchain-openai>=1,<2",
+    "openai>=3.51,<4",
+    "websockets>=15,<18",
+    "numpy>=1.26,<3",
+    "Pillow>=11.2.1,<14",
+    "pyvips[binary]>=3.1,<4",
+    "pywinauto>=0.6.8,<1",
+    "sounddevice>=0.5,<1",
+]
+ui-detection-cpu = [
+    "onnxruntime>=1.20,<2",
+]
+ui-detection-gpu = [
+    "onnxruntime-gpu[cuda,cudnn]>=1.26,<1.27",
+    "nvidia-cuda-runtime-cu12<12.7",
+    "nvidia-cublas-cu12<12.7",
+]
+dev = [
+    "pyinstaller>=6,<7; sys_platform == 'win32'",
+    "ruff>=0.9,<1",
+]
+
+[project.scripts]
+desktop-agent = "desktop_agent.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+pyside6_shadcn_widgets = ["LICENSE", "UPSTREAM.md"]
+desktop_agent = [
+    "THIRD_PARTY_NOTICES.md",
+    "assets/branding/*.svg",
+    "assets/branding/*.png",
+    "assets/branding/*-license.txt",
+    "assets/fonts/*.ttf",
+    "assets/fonts/OFL-*.txt",
+    "assets/cursors/*.png",
+    "assets/sounds/*.wav",
+    "assets/icons/phosphor/*.svg",
+    "assets/icons/phosphor/LICENSE.txt",
+    "assets/icons/simple-icons/*.svg",
+    "assets/icons/simple-icons/LICENSE.txt",
+    "assets/models/*.onnx",
+    "assets/models/*.npz",
+    "assets/models/*-license.txt",
+    "domain/*.json",
+    "locales/*.json",
+    "infrastructure/prompts/*.txt",
+    "infrastructure/prompts/*.md",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+# Formatting still targets 100 columns, but long strings, prompts and URLs are
+# allowed where splitting them would make the content harder to maintain.
+ignore = ["E501"]

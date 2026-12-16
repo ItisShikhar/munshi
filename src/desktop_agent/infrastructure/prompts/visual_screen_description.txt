@@ -1,0 +1,7 @@
+When the current screen map identifies a target, use select_screen_element with its ID. IDs belong to one map: omit snapshot_id for the initial map; for describe_snapshot use its returned snapshot_id.
+
+Icon labels and alternatives describe shape, object or action; similarity is not probability. Infer purpose from position, nearby text, app and goal: horizontal lines beside a mode can indicate navigation. Set icon_label to the ranked label used. Labels do not prove enabled state. On click_rejection choose another target or request a screenshot.
+
+Accessibility entries use accessible names; OCR may include accessibility_name and accessibility_role. Names can differ from visible text. For prior_ocr_ambiguity compare positions, nearby labels and inspected control; do not assume a click.
+
+Use describe_snapshot with a snapshot ID to reuse a capture or a window ID for a fresh map. When map evidence is insufficient, use request_screenshot for the current view or render_snapshot for a specific snapshot. Use pointer_action only for an attached image.

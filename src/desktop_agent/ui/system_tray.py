@@ -1,0 +1,77 @@
+"""Keep Munshi available in the notification area when its window is hidden."""
+
+from PySide6.QtCore import QObject, QTimer
+from PySide6.QtWidgets import QMenu, QSystemTrayIcon
+from shiboken6 import isValid
+
+from desktop_agent.i18n import PRODUCT_NAME, translate
+from desktop_agent.ui.wordmark import application_icon
+
+
+class MunshiSystemTray(QObject):
+    def __init__(self, application, window, gesture_provider=None) -> None:
+        super().__init__(window)
+        self._application = application
+        self._window = window
+        self._gesture_provider = gesture_provider or (lambda: "double-left-ctrl")
+        self.icon = QSystemTrayIcon(application_icon(), self)
+        self.icon.setToolTip(PRODUCT_NAME)
+        self.menu = QMenu(window)
+        self.open_action = self.menu.addAction(translate("Open Munshi"))
+        self.open_action.triggered.connect(window.restore_from_tray)
+        self.voice_action = self.menu.addAction(translate("Ask with voice"))
+        self.voice_action.triggered.connect(self._ask_with_voice)
+        self.text_action = self.menu.addAction(translate("Ask with text"))
+        self.text_action.triggered.connect(self._ask_with_text)
+        self.menu.aboutToShow.connect(self._refresh_actions)
+        self._refresh_actions()
+        self.menu.addSeparator()
+        self.exit_action = self.menu.addAction(translate("Exit"))
+        self.exit_action.triggered.connect(self.exit)
+        self.icon.setContextMenu(self.menu)
+        self.icon.activated.connect(self._activated)
+        window.enable_system_tray(QSystemTrayIcon.isSystemTrayAvailable)
+        application.setQuitOnLastWindowClosed(False)
+        self.icon.show()
+
+    def _refresh_actions(self) -> None:
+        gesture = self._gesture_provider()
+        shortcut = {
+            "double-left-ctrl": translate("Double-tap Left Ctrl"),
+            "hold-left-ctrl": translate("Hold Left Ctrl"),
+        }.get(gesture, "")
+        label = translate("Ask with voice")
+        self.voice_action.setText(f"{label}\t{shortcut}" if shortcut else label)
+        self.voice_action.setEnabled(
+            self._window._microphone_available
+            and not self._window._task_active
+            and not self._window._stopping
+        )
+
+    def _ask_with_voice(self) -> None:
+        self._refresh_actions()
+        if not self.voice_action.isEnabled():
+            return
+        self._window.microphone_requested.emit()
+
+    def _ask_with_text(self) -> None:
+        self._window.show_workspace()
+        self._window.restore_from_tray()
+        self._window.request_input.setFocus()
+        QTimer.singleShot(200, self._focus_text_editor)
+
+    def _focus_text_editor(self) -> None:
+        if isValid(self._window) and self._window.isVisible():
+            self._window.request_input.setFocus()
+
+    def _activated(self, reason) -> None:
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            self._window.restore_from_tray()
+
+    def exit(self) -> None:
+        if self._window.close_for_exit():
+            self.icon.hide()
+            self._application.quit()

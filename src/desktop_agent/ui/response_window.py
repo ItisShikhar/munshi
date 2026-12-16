@@ -1,0 +1,3271 @@
+"""Non-modal response and diagnostic-artifact window for a voice request."""
+
+import ctypes
+import json
+import re
+import sys
+from collections import deque
+from ctypes import wintypes
+from datetime import datetime
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
+
+from PySide6.QtCore import (
+    QByteArray,
+    QEasingCurve,
+    QEvent,
+    QObject,
+    QPoint,
+    QRect,
+    QRectF,
+    QSignalBlocker,
+    QSize,
+    Qt,
+    QTimer,
+    QUrl,
+    QVariantAnimation,
+    Signal,
+)
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QColor,
+    QDesktopServices,
+    QGuiApplication,
+    QIcon,
+    QImage,
+    QKeySequence,
+    QPainter,
+    QPainterPath,
+    QPalette,
+    QPixmap,
+    QTextCursor,
+)
+from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QFrame,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMenu,
+    QMenuBar,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QStackedWidget,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionButton,
+    QStyleOptionMenuItem,
+    QStyleOptionViewItem,
+    QStylePainter,
+    QVBoxLayout,
+    QWidget,
+)
+from shiboken6 import isValid
+
+from desktop_agent.application.conversation_store import HistoryStorageError
+from desktop_agent.domain.voice_request import VoiceAnswer
+from desktop_agent.product_metadata import (
+    DEKHO_MODEL_URL, READINESS_MODEL_URL, SOCIAL_LINKS, UI_TAG_MODEL_URL, repository_links,
+)
+from desktop_agent.i18n import PRODUCT_NAME, available_languages, translate
+from desktop_agent.ui.activity_screenshot import ActivityScreenshotStack
+from desktop_agent.ui.approval_menu import ApprovalMenu
+from desktop_agent.ui.design_tokens import CONTROL_SIZE, CORNERS, SPACING, TOOLTIP, TYPE, WINDOW
+from desktop_agent.ui.flow_layout import WrappingButtonLayout
+from desktop_agent.ui.icons import phosphor_icon
+from desktop_agent.ui.motion import CHEVRON_DURATION_MS, reduce_motion
+from desktop_agent.ui.settings_controls import (
+    SettingsButton,
+    _continuous_rect,
+    _paint_control_surface,
+    _paint_phosphor,
+)
+from desktop_agent.ui.sidebar_mascot import SidebarBrand
+from desktop_agent.ui.sidebar_metrics import sidebar_item_height
+from desktop_agent.ui.surfaces import panel_border_color, workspace_surfaces
+from desktop_agent.ui.keycap import keycap_style
+from desktop_agent.ui.theme import BRAND_BLUE, WHITE, feature_color, theme_for
+from desktop_agent.ui.wordmark import application_icon, render_sidebar_wordmark, render_wordmark
+
+_EXAMPLE_ACTIONS = (
+    ("Open the Start menu", "Open the Start menu", "monitor"),
+    (
+        "Excel mein total ka formula kaise lagayein?",
+        "Excel mein total ka formula kaise lagayein?",
+        "stack",
+    ),
+    ("Where did my downloaded file go?", "Where did my downloaded file go?", "folder-open"),
+    ("Why isn’t my sound working?", "Why isn’t my sound working?", "play-circle"),
+    ("How do I change my wallpaper?", "How do I change my wallpaper?", "sliders-horizontal"),
+    (
+        "Where is the color palette in Paint?",
+        "Where is the color palette in Paint?",
+        "pencil-simple",
+    ),
+    ("Play Umbrella by Rihanna", "Play Umbrella by Rihanna", "play-circle"),
+    ("How much RAM does my PC have?", "How much RAM does my PC have?", "stack"),
+    ("How do I find my CPU count?", "How do I find my CPU count?", "stack"),
+    ("Where is Scientific Calculator?", "Where is Scientific Calculator?", "monitor"),
+)
+
+
+class _MessageBubble(QLabel):
+    """Paint the message background with the same smooth corners as controls."""
+
+    def __init__(self, text, background):
+        super().__init__(text)
+        self._bubble_background = QColor(background)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillPath(_continuous_rect(QRectF(self.rect()), 16), self._bubble_background)
+        painter.end()
+        super().paintEvent(event)
+
+
+class _UserMessage(QWidget):
+    """A message with unobtrusive actions that appear on hover or focus."""
+
+    def __init__(self, owner, bubble, content, timestamp):
+        super().__init__()
+        self.setObjectName("userMessageContainer")
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(SPACING.micro)
+        layout.addWidget(bubble)
+        actions = QWidget(self)
+        actions.setFixedHeight(CONTROL_SIZE.action_button)
+        actions_layout = QHBoxLayout(actions)
+        actions_layout.setContentsMargins(0, 0, 0, 0)
+        actions_layout.setSpacing(SPACING.related)
+        actions_layout.addStretch(1)
+        self._controls = []
+        if timestamp:
+            try:
+                local = datetime.fromisoformat(timestamp).astimezone()
+                text = local.strftime("%I:%M %p").lstrip("0")
+            except (TypeError, ValueError, OSError):
+                text = ""
+            if text:
+                time_label = QLabel(text)
+                time_label.setStyleSheet(
+                    f"color: {feature_color('metadata', owner._dark)}; background: transparent; font-size: {TYPE.metadata}px;"
+                )
+                actions_layout.addWidget(time_label)
+                self._controls.append(time_label)
+        for icon, tooltip, callback in (
+            ("copy", "Copy message", lambda: QApplication.clipboard().setText(content)),
+            ("pencil-simple", "Edit and resend", lambda: owner._edit_user_message(content)),
+        ):
+            button = QPushButton()
+            button.setObjectName("messageAction")
+            button.setFixedSize(CONTROL_SIZE.action_button, CONTROL_SIZE.action_button)
+            button.setIcon(owner._phosphor_icon(icon, muted=True))
+            button.setIconSize(QSize(16, 16))
+            button.setToolTip(translate(tooltip))
+            button.setAccessibleName(translate(tooltip))
+            button.setStyleSheet(
+                "QPushButton { background: transparent; border: none; padding: 0; }"
+                "QPushButton:hover { background: transparent; }"
+            )
+            button.clicked.connect(callback)
+            actions_layout.addWidget(button)
+            self._controls.append(button)
+        layout.addWidget(actions)
+        self._set_actions_visible(False)
+
+    def _set_actions_visible(self, visible):
+        for control in self._controls:
+            control.setVisible(visible)
+
+    def enterEvent(self, event):
+        self._set_actions_visible(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        if not self.isAncestorOf(QApplication.focusWidget()):
+            self._set_actions_visible(False)
+        super().leaveEvent(event)
+
+    def focusInEvent(self, event):
+        self._set_actions_visible(True)
+        super().focusInEvent(event)
+
+
+class _AssistantMessage(QWidget):
+    """Show reported usage on hover without moving the response."""
+
+    def __init__(self, label, dark):
+        super().__init__()
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(SPACING.micro)
+        layout.addWidget(label)
+        self.usage_label = QLabel()
+        self.usage_label.setObjectName("responseTokenUsage")
+        self.usage_label.setStyleSheet(
+            f"color: {feature_color('metadata', dark)}; background: transparent; font-size: {TYPE.metadata}px;"
+        )
+        self.usage_label.hide()
+        layout.addWidget(self.usage_label)
+        self._usage = ""
+
+    def set_usage(self, usage):
+        parts = []
+        for key, source in (("input_tokens", "Input tokens: {count:,}"),
+                            ("output_tokens", "Output tokens: {count:,}")):
+            if key in usage:
+                parts.append(translate(source, count=usage[key]))
+        self._usage = " · ".join(parts)
+        if usage.get("incomplete") and self._usage:
+            self._usage = translate("Reported usage (partial): {usage}", usage=self._usage)
+        self.usage_label.setText(self._usage)
+        self.usage_label.setVisible(bool(self._usage) and (self.underMouse() or self.hasFocus()))
+
+    def enterEvent(self, event):
+        self.usage_label.setVisible(bool(self._usage))
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        if not self.hasFocus():
+            self.usage_label.hide()
+        super().leaveEvent(event)
+
+    def focusInEvent(self, event):
+        self.usage_label.setVisible(bool(self._usage))
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event):
+        if not self.underMouse():
+            self.usage_label.hide()
+        super().focusOutEvent(event)
+
+
+class _ActivationHint(QWidget):
+    """Show the active voice gesture with a separately styled keycap."""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("emptyActivationHint")
+        self.setMaximumWidth(820)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(WINDOW.activation_hint_gap)
+        self.before = QLabel()
+        self.before.setObjectName("emptyActivationText")
+        self.before.setWordWrap(False)
+        self.before.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        self.key = QLabel()
+        self.key.setObjectName("emptyActivationKey")
+        self.key.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        self.after = QLabel()
+        self.after.setObjectName("emptyActivationText")
+        self.after.setWordWrap(True)
+        self.after.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        policy = self.sizePolicy()
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+        layout.addWidget(self.before)
+        layout.addWidget(self.key)
+        layout.addWidget(self.after)
+
+    def sizeHint(self) -> QSize:
+        labels = [label for label in (self.before, self.key, self.after) if not label.isHidden()]
+        width = sum(
+            label.sizeHint().width() if label is self.key else label.fontMetrics().horizontalAdvance(label.text())
+            for label in labels
+        ) + max(0, len(labels) - 1) * WINDOW.activation_hint_gap
+        height = max((label.sizeHint().height() for label in labels), default=self.fontMetrics().height())
+        return QSize(min(self.maximumWidth(), width + SPACING.compact), height)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return max(self.sizeHint().height(), self.layout().totalHeightForWidth(width))
+
+    def set_gesture(self, gesture: str, microphone_available: bool) -> None:
+        marker = "__MUNSHI_ACTIVATION_KEY__"
+        source = {
+            "double-left-ctrl": "Double-tap {key} to talk to Munshi from anywhere.",
+            "hold-left-ctrl": "Hold {key} to talk to Munshi from anywhere.",
+        }.get(gesture)
+        if microphone_available and source:
+            text = translate(source, key=marker)
+            before, _, after = text.partition(marker)
+            self.before.setText(before.rstrip())
+            self.before.setVisible(bool(before.strip()))
+            self.key.setText(translate("Left Ctrl"))
+            self.key.show()
+            self.after.setText(after.lstrip())
+            self.after.setVisible(bool(after.strip()))
+            self.setAccessibleName(text.replace(marker, translate("Left Ctrl")))
+        else:
+            source = (
+                "Voice shortcut unavailable. Check Settings."
+                if microphone_available else "Voice input is unavailable on this device."
+            )
+            text = translate(source)
+            self.before.setText(text)
+            self.before.show()
+            self.key.hide()
+            self.after.hide()
+            self.setAccessibleName(text)
+        self.layout().invalidate()
+        self.updateGeometry()
+
+
+class _ActivityResponseSurface(QWidget):
+    def __init__(self, dark):
+        super().__init__()
+        self._background = QColor(feature_color("approval_card", dark))
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillPath(_continuous_rect(QRectF(self.rect()), 14), self._background)
+        painter.end()
+        super().paintEvent(event)
+
+
+class _TitleMenu(QMenu):
+    """Draw shortcut hints separately while retaining native QAction behavior."""
+
+    def sizeHint(self):
+        size = super().sizeHint()
+        separators = max(
+            (max(0, action.shortcut().toString(QKeySequence.SequenceFormat.NativeText).count("+")
+                 - int(action.shortcut().toString(QKeySequence.SequenceFormat.NativeText).endswith("+")))
+             for action in self.actions()), default=0,
+        )
+        size.setWidth(size.width() + separators * 2 * WINDOW.shortcut_separator_gap)
+        return size
+
+    def paintEvent(self, event):
+        painter = QStylePainter(self)
+        painter.setClipRegion(event.region())
+        panel = QStyleOptionMenuItem()
+        panel.initFrom(self)
+        panel.rect = self.rect()
+        painter.drawPrimitive(QStyle.PrimitiveElement.PE_PanelMenu, panel)
+        owner = self.parentWidget()
+        while owner is not None and not hasattr(owner, "_dark"):
+            owner = owner.parentWidget()
+        dark = getattr(owner, "_dark", True)
+        for action in self.actions():
+            if not action.isVisible():
+                continue
+            option = QStyleOptionMenuItem()
+            self.initStyleOption(option, action)
+            option.rect = self.actionGeometry(action)
+            if action.isSeparator():
+                painter.drawControl(QStyle.ControlElement.CE_MenuItem, option)
+                continue
+            option.text = ""
+            if action.isCheckable():
+                # Draw our own icon instead of Qt's crowded native checkmark.
+                option.checkType = QStyleOptionMenuItem.CheckType.NotCheckable
+                option.checked = False
+            painter.drawControl(QStyle.ControlElement.CE_MenuItem, option)
+            text_rect = option.rect.adjusted(12, 0, -38 if action.isCheckable() else -12, 0)
+            text_color = QColor(theme_for(dark).text)
+            hint_color = QColor(feature_color("shortcut", dark))
+            if not action.isEnabled():
+                text_color = hint_color
+                hint_color.setAlpha(150)
+            painter.save()
+            if action.isCheckable() and action.isChecked():
+                icon_size = 16
+                icon_rect = QRectF(
+                    option.rect.right() - 12 - icon_size,
+                    option.rect.center().y() - icon_size / 2,
+                    icon_size,
+                    icon_size,
+                )
+                _paint_phosphor(painter, "check", text_color, icon_rect)
+            painter.setPen(text_color)
+            painter.drawText(
+                text_rect,
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                action.text().replace("&", ""),
+            )
+            if not action.shortcut().isEmpty():
+                font = painter.font()
+                if font.pixelSize() > 0:
+                    font.setPixelSize(max(9, round(font.pixelSize() * 0.82)))
+                else:
+                    font.setPointSizeF(max(7.0, font.pointSizeF() * 0.82))
+                painter.setFont(font)
+                hint = action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
+                segments = []
+                start = 0
+                for index, char in enumerate(hint):
+                    if char == "+" and index < len(hint) - 1:
+                        if index > start:
+                            segments.append((hint[start:index], False))
+                        segments.append(("+", True))
+                        start = index + 1
+                if start < len(hint):
+                    segments.append((hint[start:], False))
+                metrics = painter.fontMetrics()
+                gap = WINDOW.shortcut_separator_gap
+                total = sum(metrics.horizontalAdvance(part) + (2 * gap if separator else 0)
+                            for part, separator in segments)
+                x = text_rect.right() - total + 1
+                separator_color = QColor(feature_color("shortcut_separator", dark))
+                if not action.isEnabled():
+                    separator_color.setAlpha(150)
+                for part, separator in segments:
+                    if separator:
+                        x += gap
+                    width = metrics.horizontalAdvance(part)
+                    painter.setPen(separator_color if separator else hint_color)
+                    painter.drawText(QRectF(x, text_rect.top(), width, text_rect.height()),
+                                     Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, part)
+                    x += width + (gap if separator else 0)
+            painter.restore()
+        painter.end()
+
+
+class _ComposerInput(QPlainTextEdit):
+    submitted = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.document().setDocumentMargin(0)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+    def configure_text_viewport(self) -> None:
+        self.setViewportMargins(8, 4, 8, 2)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.configure_text_viewport()
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not (
+            event.modifiers() & Qt.KeyboardModifier.ShiftModifier
+        ):
+            self.submitted.emit()
+            return
+        super().keyPressEvent(event)
+
+
+class _VoiceWaveform(QWidget):
+    """Show recent microphone levels without retaining or recording audio."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._levels = deque([0.0] * 120, maxlen=120)
+        self._dark = True
+        self.setMinimumWidth(80)
+        self.setFixedHeight(CONTROL_SIZE.composer_waveform_height)
+        self.setAccessibleName(translate("Microphone input waveform"))
+
+    def set_level(self, level: float) -> None:
+        self._levels.append(max(0.0, min(1.0, level)))
+        self.update()
+
+    def reset(self) -> None:
+        self._levels.clear()
+        self._levels.extend([0.0] * 120)
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(feature_color("waveform", self._dark)))
+        count = min(len(self._levels), max(1, self.width() // 5))
+        samples = list(self._levels)[-count:]
+        step = self.width() / count
+        for index, level in enumerate(samples):
+            height = 3 + level**0.5 * (self.height() - 6)
+            painter.drawRoundedRect(
+                QRectF(index * step, (self.height() - height) / 2, 2.5, height), 1.25, 1.25
+            )
+
+
+class _ComposerSurface(QWidget):
+    """Focus the editor when its surrounding surface is clicked."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.editor: _ComposerInput | None = None
+
+    def paintEvent(self, event) -> None:
+        del event
+        dark = getattr(self.window(), "_dark", True)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        theme = theme_for(dark)
+        painter.setBrush(QColor(theme.composer))
+        painter.setPen(QColor(theme.composer_border))
+        painter.drawPath(_continuous_rect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 28))
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self.editor is not None:
+            self.editor.setFocus(Qt.FocusReason.MouseFocusReason)
+            self.editor.moveCursor(QTextCursor.MoveOperation.End)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+
+class _QueueSurface(QWidget):
+    def paintEvent(self, event) -> None:
+        del event
+        dark = getattr(self.window(), "_dark", True)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setBrush(QColor(feature_color("queue_surface", dark)))
+        painter.setPen(QColor(theme_for(dark).composer_border))
+        painter.drawPath(_continuous_rect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 18))
+
+
+class _ExampleActions(QWidget):
+    """Reserve enough height for every row when the window is resized."""
+
+    def sizeHint(self) -> QSize:
+        width = 820
+        return QSize(width, self.layout().heightForWidth(width) if self.layout() else 0)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self.layout() is not None:
+            self.setMinimumHeight(self.layout().heightForWidth(event.size().width()))
+
+
+class _ExampleButton(SettingsButton):
+    """Draw a compact suggestion with deliberate icon-to-label spacing."""
+
+    def sizeHint(self) -> QSize:
+        width = self.fontMetrics().horizontalAdvance(self.text()) + self.iconSize().width() + 34
+        return QSize(width, max(34, self.fontMetrics().height() + 14))
+
+    def paintEvent(self, event) -> None:
+        del event
+        painter = QStylePainter(self)
+        _paint_control_surface(painter, self, pressed=self.isDown())
+        size = self.iconSize()
+        self.icon().paint(
+            painter, 12, (self.height() - size.height()) // 2, size.width(), size.height()
+        )
+        light = bool(self.window().property("lightAppearance"))
+        painter.setPen(QColor(theme_for(not light).text))
+        rect = self.rect().adjusted(12 + size.width() + 10, 0, -12, 0)
+        painter.drawText(
+            rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text()
+        )
+
+
+class _SidebarButton(QPushButton):
+    """Paint a continuous-corner hover surface while retaining Qt button behavior."""
+
+    def paintEvent(self, event) -> None:
+        del event
+        painter = QStylePainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self.underMouse() or self.isDown():
+            dark = getattr(self.window(), "_dark", True)
+            radius = 7 if self.objectName() == "sidebarToggle" else 14
+            painter.fillPath(
+                _continuous_rect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), radius),
+                QColor(theme_for(dark).hover),
+            )
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        if self.objectName() == "conversationNavButton":
+            option.rect.adjust(12, 0, -12, 0)
+        painter.drawControl(QStyle.ControlElement.CE_PushButtonLabel, option)
+
+
+class _ActivityToggle(QPushButton):
+    """A compact activity label with a separately positioned animated chevron."""
+
+    def __init__(self, text: str, expanded: bool):
+        super().__init__(text)
+        self.setObjectName("activityDisclosure")
+        self.setCheckable(True)
+        self.setChecked(expanded)
+        self.setAccessibleName(text)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._chevron_angle = 90.0 if expanded else 0.0
+        self._chevron_animation = QVariantAnimation(self)
+        self._chevron_animation.setDuration(CHEVRON_DURATION_MS)
+        self._chevron_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._chevron_animation.valueChanged.connect(self._set_chevron_angle)
+        self.toggled.connect(self._animate_chevron)
+
+    def sizeHint(self) -> QSize:
+        conversation = self.objectName() == "conversationSection"
+        icon_size = WINDOW.conversation_chevron_size if conversation else 16
+        gap = WINDOW.conversation_chevron_gap if conversation else 8
+        return QSize(
+            8 + self.fontMetrics().horizontalAdvance(self.text()) + gap + icon_size + 8,
+            max(28, self.fontMetrics().height() + 8),
+        )
+
+    def _set_chevron_angle(self, angle):
+        self._chevron_angle = float(angle)
+        self.update()
+
+    def _animate_chevron(self, expanded):
+        self._chevron_animation.stop()
+        if reduce_motion():
+            self._set_chevron_angle(90.0 if expanded else 0.0)
+            return
+        self._chevron_animation.setStartValue(self._chevron_angle)
+        self._chevron_animation.setEndValue(90.0 if expanded else 0.0)
+        self._chevron_animation.start()
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self.update()
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self.update()
+
+    def paintEvent(self, event):
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        dark = getattr(self.window(), "_dark", True)
+        active = self.underMouse() or self.isDown()
+        theme = theme_for(dark)
+        color = QColor(theme.text if active else theme.diagnostics)
+        painter.setPen(color)
+        text_width = self.fontMetrics().horizontalAdvance(self.text())
+        painter.drawText(
+            QRectF(8, 0, text_width, self.height()),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            self.text(),
+        )
+        conversation = self.objectName() == "conversationSection"
+        icon_size = WINDOW.conversation_chevron_size if conversation else 16
+        gap = WINDOW.conversation_chevron_gap if conversation else 8
+        painter.translate(8 + text_width + gap + icon_size / 2, self.height() / 2)
+        painter.rotate(self._chevron_angle)
+        icon = "caret-right-bold" if conversation else "caret-right"
+        _paint_phosphor(painter, icon, color, QRectF(-icon_size / 2, -icon_size / 2, icon_size, icon_size))
+        painter.end()
+
+
+class _TertiaryButton(QPushButton):
+    """Keep the icon in sync with the tertiary text hover state."""
+
+    def set_tertiary_icons(self, muted, bright):
+        self._muted_icon = muted
+        self._bright_icon = bright
+        self.setIcon(bright if self.underMouse() else muted)
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        if hasattr(self, "_bright_icon"):
+            self.setIcon(self._bright_icon)
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        if hasattr(self, "_muted_icon"):
+            self.setIcon(self._muted_icon)
+
+
+class _WindowResizeGrip(QWidget):
+    """Resize a frameless window even when its edge is covered by child widgets."""
+
+    def __init__(self, window, edges, cursor):
+        super().__init__(window)
+        self._edges = edges
+        self._origin = None
+        self._initial_geometry = None
+        self.setCursor(cursor)
+        self.setObjectName("windowResizeGrip")
+
+    def _start_native_resize(self):
+        handle = self.window().windowHandle()
+        return bool(handle and handle.startSystemResize(self._edges))
+
+    def mousePressEvent(self, event):
+        window = self.window()
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and not window.isMaximized()
+            and not window.isFullScreen()
+        ):
+            self._origin = event.globalPosition().toPoint()
+            self._initial_geometry = window.geometry()
+            if self._start_native_resize():
+                self._origin = None
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._origin is None:
+            return super().mouseMoveEvent(event)
+        delta = event.globalPosition().toPoint() - self._origin
+        geometry = QRect(self._initial_geometry)
+        minimum = self.window().minimumSize()
+        if self._edges & Qt.Edge.LeftEdge:
+            geometry.setLeft(
+                min(geometry.right() - minimum.width() + 1, geometry.left() + delta.x())
+            )
+        if self._edges & Qt.Edge.RightEdge:
+            geometry.setRight(
+                max(geometry.left() + minimum.width() - 1, geometry.right() + delta.x())
+            )
+        if self._edges & Qt.Edge.TopEdge:
+            geometry.setTop(
+                min(geometry.bottom() - minimum.height() + 1, geometry.top() + delta.y())
+            )
+        if self._edges & Qt.Edge.BottomEdge:
+            geometry.setBottom(
+                max(geometry.top() + minimum.height() - 1, geometry.bottom() + delta.y())
+            )
+        self.window().setGeometry(geometry)
+        event.accept()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._origin = None
+        super().mouseReleaseEvent(event)
+
+
+class _SidebarResizeHandle(QWidget):
+    """Resize the conversation sidebar from its right edge."""
+
+    def __init__(self, sidebar):
+        super().__init__(sidebar)
+        self.setObjectName("conversationSidebarResizeHandle")
+        self.setAccessibleName(translate("Resize conversation sidebar"))
+        self.setCursor(Qt.CursorShape.SplitHCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._drag_origin = None
+        self._initial_width = 0
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_origin = event.globalPosition().x()
+            self._initial_width = self.parentWidget().width()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._drag_origin is not None:
+            self.parentWidget().set_sidebar_width(
+                self._initial_width + round(event.globalPosition().x() - self._drag_origin)
+            )
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._drag_origin is not None:
+            self._drag_origin = None
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+            delta = -10 if event.key() == Qt.Key.Key_Left else 10
+            self.parentWidget().set_sidebar_width(self.parentWidget().width() + delta)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+class _ResizableConversationSidebar(QWidget):
+    MIN_WIDTH = 190
+    MAX_WIDTH = 460
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedWidth(CONTROL_SIZE.sidebar_default_width)
+        self.resize_handle = _SidebarResizeHandle(self)
+
+    def set_sidebar_width(self, width):
+        available = max(self.MIN_WIDTH, self.parentWidget().width() - 340)
+        self.setFixedWidth(max(self.MIN_WIDTH, min(int(width), self.MAX_WIDTH, available)))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.resize_handle.setGeometry(max(0, self.width() - 8), 0, 8, self.height())
+        self.resize_handle.raise_()
+
+
+class _ConversationItemDelegate(QStyledItemDelegate):
+    def sizeHint(self, option, index):
+        size = super().sizeHint(option, index)
+        window = self.parent().window()
+        reference = getattr(window, "settings_button", None)
+        height = reference.sizeHint().height() if reference is not None else sidebar_item_height(
+            option.fontMetrics, getattr(window, "_ui_zoom", 1.0)
+        )
+        size.setHeight(height)
+        return size
+
+    def paint(self, painter, option, index) -> None:
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        if selected or hovered:
+            dark = getattr(self.parent().window(), "_dark", True)
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.fillPath(
+                _continuous_rect(QRectF(option.rect).adjusted(0.5, 0.5, -0.5, -0.5), 14),
+                QColor(theme_for(dark).hover),
+            )
+            painter.restore()
+        clean = QStyleOptionViewItem(option)
+        dark = getattr(self.parent().window(), "_dark", True)
+        theme = theme_for(dark)
+        color = theme.sidebar_selected if selected else theme.sidebar_text
+        clean.palette.setColor(QPalette.ColorRole.Text, QColor(color))
+        clean.state &= ~(QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_MouseOver)
+        super().paint(painter, clean, index)
+
+
+class _TooltipController(QObject):
+    """Display compact tooltips with an optional keyboard shortcut."""
+
+    def __init__(self, parent) -> None:
+        super().__init__(parent)
+        self._owner = parent
+        self._target = None
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(400)
+        self._timer.timeout.connect(self._show_tooltip)
+        self.popup = QWidget(
+            parent,
+            Qt.WindowType.ToolTip
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus,
+        )
+        self.popup.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.popup.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.popup.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        popup_layout = QHBoxLayout(self.popup)
+        popup_layout.setContentsMargins(0, 0, 0, 0)
+        panel = QWidget()
+        panel.setObjectName("tooltipPanel")
+        popup_layout.addWidget(panel)
+        row = QHBoxLayout(panel)
+        row.setContentsMargins(WINDOW.tooltip_left, WINDOW.tooltip_vertical, WINDOW.tooltip_right, WINDOW.tooltip_vertical)
+        row.setSpacing(WINDOW.tooltip_gap)
+        self.label = QLabel()
+        self.label.setObjectName("tooltipText")
+        self.shortcut = QLabel()
+        self.shortcut.setObjectName("tooltipShortcut")
+        row.addWidget(self.label)
+        row.addWidget(self.shortcut)
+
+    def register(self, widget: QWidget, label: str, shortcut: str = "") -> None:
+        widget.setProperty("munshiTooltip", label)
+        widget.setProperty("munshiTooltipShortcut", shortcut)
+        widget.setAccessibleDescription(f"{label}. {shortcut}" if shortcut else label)
+        widget.setToolTip("")
+        widget.installEventFilter(self)
+
+    def update_tooltip(self, widget: QWidget, label: str, shortcut: str = "") -> None:
+        widget.setProperty("munshiTooltip", label)
+        widget.setProperty("munshiTooltipShortcut", shortcut)
+        widget.setAccessibleDescription(f"{label}. {shortcut}" if shortcut else label)
+        if self._target is widget and self.popup.isVisible():
+            self._show_tooltip()
+
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() == QEvent.Type.Enter:
+            self._target = watched
+            self._timer.start()
+        elif event.type() in (QEvent.Type.Leave, QEvent.Type.Hide, QEvent.Type.Destroy):
+            if self._target is watched:
+                self._target = None
+                self._timer.stop()
+                if isValid(self.popup):
+                    self.popup.hide()
+        elif event.type() == QEvent.Type.ToolTip:
+            return True
+        return False
+
+    def _show_tooltip(self) -> None:
+        target = self._target
+        if target is None or not isValid(target) or not target.isVisible():
+            return
+        self.label.setText(str(target.property("munshiTooltip") or ""))
+        shortcut = str(target.property("munshiTooltipShortcut") or "")
+        if target is self._owner.microphone_button and not (
+            self._owner._recording or self._owner._task_active or self._owner._stopping
+        ):
+            shortcut = self._owner._activation_gesture_label()
+        self.shortcut.setText(shortcut)
+        self.shortcut.setVisible(bool(shortcut))
+        dark = self._owner._dark
+        background, border, text = (
+            feature_color(name, dark)
+            for name in ("tooltip_background", "tooltip_border", "tooltip_text")
+        )
+        self.popup.setStyleSheet(f"""
+            QWidget#tooltipPanel {{ background: {background}; border: 1px solid {border};
+                border-radius: {CORNERS.squircle}px; }}
+            QLabel#tooltipText {{ background: transparent; color: {text}; border: none;
+                font-size: {TYPE.body}px; }}
+            {keycap_style("QLabel#tooltipShortcut", dark=dark)}
+        """)
+        self.popup.adjustSize()
+        anchor = target.mapToGlobal(QPoint(target.width() // 2, 0))
+        screen = QGuiApplication.screenAt(anchor) or target.screen()
+        bounds = screen.availableGeometry()
+        x = max(
+            bounds.left(),
+            min(anchor.x() - self.popup.width() // 2, bounds.right() - self.popup.width() + 1),
+        )
+        y = anchor.y() - self.popup.height() - 7
+        if y < bounds.top():
+            y = anchor.y() + target.height() + 7
+        self.popup.move(x, y)
+        self.popup.show()
+        self.popup.raise_()
+
+
+class _ComposerStack(QWidget):
+    """Place queued messages behind the top edge of the composer."""
+
+    _OVERLAP = 16
+    _INSET = 16
+    _MAX_WIDTH = 590
+
+    def __init__(self, queue: QWidget, composer: QWidget) -> None:
+        super().__init__()
+        self.queue = queue
+        self.composer = composer
+        self.queue.setParent(self)
+        self.composer.setParent(self)
+        self._queue_height = 0
+        self._count = 0
+        self._scale = 1.0
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.update_stack(0)
+
+    def sizeHint(self) -> QSize:
+        return QSize(self._MAX_WIDTH, self.height())
+
+    def update_stack(self, count: int) -> None:
+        self._count = count
+        self._queue_height = (
+            min(round(180 * self._scale), round((count * 38 + 18) * self._scale)) if count else 0
+        )
+        self.queue.setVisible(count > 0)
+        self._place_children()
+
+    def set_scale(self, scale: float) -> None:
+        self._scale = scale
+        self.update_stack(self._count)
+
+    def _place_children(self) -> None:
+        composer_height = self.composer.sizeHint().height()
+        offset = max(0, self._queue_height - round(self._OVERLAP * self._scale))
+        inset = round(self._INSET * self._scale)
+        self.setFixedHeight(offset + composer_height)
+        self.queue.setGeometry(inset, 0, max(0, self.width() - 2 * inset), self._queue_height)
+        self.composer.setGeometry(0, offset, self.width(), composer_height)
+        self.composer.raise_()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._place_children()
+
+
+class _ElidedLabel(QLabel):
+    def __init__(self, text: str) -> None:
+        super().__init__()
+        self._full_text = text
+        self.setToolTip(text)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.setText(
+            self.fontMetrics().elidedText(
+                self._full_text, Qt.TextElideMode.ElideRight, self.width()
+            )
+        )
+
+
+class _PaneTransition(QWidget):
+    """Animate snapshots while the real pages remain in their layouts."""
+
+    def __init__(self, parent, main: QPixmap, settings: QPixmap, *, opening: bool, color: str):
+        super().__init__(parent)
+        self.main = main
+        self.settings = settings
+        self.opening = opening
+        self.progress = 0.0
+        self.background = QColor(color)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+    def set_progress(self, value: float) -> None:
+        self.progress = value
+        self.update()
+
+    def _frame_transform(self) -> tuple[float, float]:
+        if self.opening:
+            return 1.0 - 0.05 * self.progress, 16 * (1.0 - self.progress)
+        return 0.95 + 0.05 * self.progress, 16 * self.progress
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        radius = 0 if self.window().isMaximized() or self.window().isFullScreen() else 9
+        background = QPainterPath()
+        background.addRoundedRect(
+            QRectF(0, -radius, self.width(), self.height() + radius), radius, radius
+        )
+        painter.fillPath(background, self.background)
+        progress = self.progress
+        main_scale, slide = self._frame_transform()
+        main_opacity = 1.0 - progress if self.opening else progress
+        target = QRectF(self.rect())
+        size = target.size() * main_scale
+        scaled = QRectF(0, 0, size.width(), size.height())
+        scaled.moveCenter(target.center())
+        painter.setOpacity(main_opacity)
+        painter.drawPixmap(scaled, self.main, QRectF(self.main.rect()))
+        painter.setOpacity(progress if self.opening else 1.0 - progress)
+        painter.drawPixmap(target.translated(slide, 0), self.settings, QRectF(self.settings.rect()))
+
+
+class _SendButton(QPushButton):
+    """Paint the circle and arrow from the same pointer state."""
+
+    def __init__(self):
+        super().__init__()
+        self._hovered = False
+        self._arrow_icons = {}
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        self.setMouseTracking(True)
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def hideEvent(self, event):
+        self._hovered = False
+        super().hideEvent(event)
+
+    def paintEvent(self, event):
+        del event
+        hovered = self._hovered and self.isEnabled()
+        color = WHITE if hovered else BRAND_BLUE
+        if color not in self._arrow_icons:
+            self._arrow_icons[color] = self.window()._phosphor_icon("arrow-up", color_override=color)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if not self.isEnabled():
+            painter.setOpacity(0.5)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(BRAND_BLUE if hovered else WHITE))
+        painter.drawEllipse(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5))
+        size = self.iconSize()
+        self._arrow_icons[color].paint(
+            painter, (self.width() - size.width()) // 2, (self.height() - size.height()) // 2,
+            size.width(), size.height(),
+        )
+        painter.end()
+
+
+class _TitleCloseButton(QPushButton):
+    """Keep the close glyph white against its red hover background."""
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self.setIcon(self.window()._phosphor_icon("x", color_override=WHITE))
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self.setIcon(self.window()._phosphor_icon("x"))
+
+
+class _TitleBar(QWidget):
+    """Draggable menu bar with standard window controls."""
+
+    def __init__(self, window) -> None:
+        super().__init__(window)
+        self.setObjectName("titleBar")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.setFixedHeight(CONTROL_SIZE.title_bar_height)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(WINDOW.title_bar_left_padding, 0, 0, 0)
+        layout.setSpacing(0)
+        self.sidebar_button = _SidebarButton(self)
+        self.sidebar_button.setObjectName("sidebarToggle")
+        self.sidebar_button.setAccessibleName(translate("Toggle sidebar"))
+        self.sidebar_button.setToolTip(translate("Toggle sidebar"))
+        self.sidebar_button.clicked.connect(window._toggle_sidebar)
+        layout.addWidget(self.sidebar_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.menu_bar = QMenuBar(self)
+        self.menu_bar.setNativeMenuBar(False)
+        layout.addWidget(self.menu_bar, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addStretch(1)
+        self.controls = []
+        for name, icon, callback in (
+            ("Minimize", "minus", window.showMinimized),
+            ("Maximize or restore", "square", window._toggle_maximize),
+            ("Close", "x", window.close),
+        ):
+            button = _TitleCloseButton(self) if name == "Close" else QPushButton(self)
+            button.setObjectName("titleClose" if name == "Close" else "titleControl")
+            button.setAccessibleName(translate(name))
+            button.setToolTip(translate(name))
+            self.controls.append((button, icon))
+            button.clicked.connect(callback)
+            layout.addWidget(button)
+
+    def set_scale(self, scale: float) -> None:
+        # Keep native-style window chrome readable and clickable at all content zoom levels.
+        del scale
+        height = 32
+        self.setFixedHeight(height)
+        self.menu_bar.setFixedHeight(max(1, height - CONTROL_SIZE.title_bar_button_inset))
+        self.refresh_menu_width()
+        self.sidebar_button.setFixedSize(CONTROL_SIZE.title_bar_sidebar_width, height - CONTROL_SIZE.title_bar_button_inset)
+        for button, _ in self.controls:
+            button.setFixedSize(CONTROL_SIZE.title_bar_button_width, height)
+
+    def refresh_menu_width(self) -> None:
+        # Leave room for Qt's submenu indicator when glyph metrics change.
+        metrics = self.menu_bar.fontMetrics()
+        # CJK fonts can make a menu item taller than the default 24 px bar.
+        self.menu_bar.setFixedHeight(min(self.height(), max(24, metrics.height() + 6)))
+        width = sum(metrics.horizontalAdvance(action.text()) + 24 for action in self.menu_bar.actions())
+        self.menu_bar.setMinimumWidth(width + 32)
+        self.menu_bar.updateGeometry()
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self.window().windowHandle():
+            self.window().windowHandle().startSystemMove()
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.window()._toggle_maximize()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+
+class ResponseWindow(QDialog):
+    """Display what Munshi heard and the answer it generated."""
+
+    text_request_submitted = Signal(str)
+    immediate_text_submitted = Signal(str)
+    settings_requested = Signal()
+    workspace_presented = Signal()
+    steer_text_submitted = Signal(str)
+    queued_request_deleted = Signal(str)
+    queued_request_steered = Signal(str)
+    queued_request_edited = Signal(str, str)
+    stop_requested = Signal()
+    microphone_requested = Signal()
+    finish_recording_requested = Signal()
+    approval_mode_selected = Signal(str)
+    language_selected = Signal(str)
+    language_catalog_reload_requested = Signal()
+
+    def __init__(self, conversation_history=None, appearance_provider=None) -> None:
+        super().__init__()
+        self._conversation_history = conversation_history
+        self._appearance_provider = appearance_provider
+        self._busy_guard = lambda: False
+        self._close_guard = lambda: True
+        self._tray_available = None
+        self._exit_requested = False
+        self._hidden_to_tray = False
+        self._busy_behavior_provider = lambda: "queue"
+        self._task_active = False
+        self._stopping = False
+        self._recording = False
+        self._voice_window_previous = None
+        self._finishing_recording = False
+        self._microphone_available = True
+        self._pending_requests = []
+        self._approval_mode = "ask"
+        self._activity_records = {}
+        self._request_usage_provider = None
+        self._activation_gesture_provider = lambda: "double-left-ctrl"
+        self._empty_activation_hint = None
+        self._activity_panels = {}
+        self._approval_card = None
+        self._ui_zoom = 1.0
+        self.setObjectName("munshiWindow")
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setWindowTitle(PRODUCT_NAME)
+        self.setWindowIcon(application_icon())
+        self.setWindowFlags(
+            Qt.WindowType.Window
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowMinMaxButtonsHint
+            | Qt.WindowType.WindowCloseButtonHint
+        )
+        self.setMinimumSize(720, 480)
+        self.resize(1080, 720)
+        self._diagnostics_directory: str | None = None
+        self._native_snap_enabled = False
+        self._native_snap_hwnd = None
+
+        self._page_stack = QStackedWidget(self)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        self._title_bar = _TitleBar(self)
+        self._tooltip_controller = _TooltipController(self)
+        self._tooltip_controller.register(
+            self._title_bar.sidebar_button, translate("Collapse sidebar"), "Ctrl+B"
+        )
+        root.addWidget(self._title_bar)
+        self._build_menus()
+        root.addWidget(self._page_stack)
+        self._workspace_page = QWidget()
+        self._workspace_page.setObjectName("workspacePage")
+        self._page_stack.addWidget(self._workspace_page)
+        self._settings_page = None
+        self._page_transition = None
+        self._transition_overlay = None
+        outer = QHBoxLayout(self._workspace_page)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        sidebar = _ResizableConversationSidebar()
+        self._workspace_sidebar = sidebar
+        sidebar.setObjectName("conversationSidebar")
+        sidebar_layout = QVBoxLayout(sidebar)
+        sidebar_layout.setContentsMargins(
+            SPACING.sidebar_horizontal, SPACING.sidebar_top,
+            SPACING.sidebar_horizontal, SPACING.sidebar_bottom,
+        )
+        sidebar_layout.setSpacing(SPACING.sidebar_item_gap)
+        self.brand_container = SidebarBrand(sidebar)
+        brand_layout = QHBoxLayout(self.brand_container)
+        brand_layout.setContentsMargins(0, 0, 0, 0)
+        brand_layout.setSpacing(WINDOW.brand_gap)
+        brand_layout.addWidget(self.brand_container.mascot)
+        self.brand_label = QLabel("Munshi")
+        self.brand_label.setObjectName("conversationBrand")
+        self.brand_label.setAccessibleName("Munshi")
+        self.brand_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.brand_label.setFixedSize(CONTROL_SIZE.response_brand_width, CONTROL_SIZE.response_brand_height)
+        brand_layout.addWidget(self.brand_label)
+        brand_layout.addStretch(1)
+        sidebar_layout.addWidget(self.brand_container)
+        sidebar_layout.addSpacing(14)
+        self.new_chat_button = _SidebarButton(translate("New chat"))
+        self.new_chat_button.setObjectName("conversationNavButton")
+        self.new_chat_button.clicked.connect(self._new_conversation)
+        sidebar_layout.addWidget(self.new_chat_button)
+        sidebar_layout.addSpacing(18)
+        self.conversations_toggle = _ActivityToggle(translate("Conversations"), expanded=True)
+        self.conversations_toggle.setObjectName("conversationSection")
+        sidebar_layout.addWidget(self.conversations_toggle, 0, Qt.AlignmentFlag.AlignLeft)
+        self.conversations_group = QWidget()
+        conversations_layout = QVBoxLayout(self.conversations_group)
+        conversations_layout.setContentsMargins(WINDOW.conversation_indent, 0, 0, 0)
+        conversations_layout.setSpacing(0)
+        self.empty_conversations_label = QLabel(translate("Your conversations will appear here."))
+        self.empty_conversations_label.setObjectName("emptyConversations")
+        self.empty_conversations_label.setWordWrap(True)
+        conversations_layout.addWidget(self.empty_conversations_label)
+        self.conversation_list = QListWidget()
+        self.conversation_list.setItemDelegate(_ConversationItemDelegate(self.conversation_list))
+        self.conversation_list.setMouseTracking(True)
+        self.conversation_list.setObjectName("conversationList")
+        self.conversation_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.conversation_list.currentItemChanged.connect(self._select_conversation)
+        conversations_layout.addWidget(self.conversation_list, 1)
+        sidebar_layout.addWidget(self.conversations_group, 1)
+        # Keep the settings action anchored when the expanding list is hidden.
+        sidebar_layout.addStretch(0)
+        self.conversations_toggle.toggled.connect(self.conversations_group.setVisible)
+        self.conversations_toggle.toggled.connect(
+            lambda expanded: self._refresh_conversations() if expanded else None
+        )
+        self.delete_button = QPushButton(translate("Delete conversation"))
+        self.delete_button.setObjectName("deleteConversation")
+        self.delete_button.clicked.connect(self._delete_conversation)
+        self.settings_button = _SidebarButton(translate("Settings"))
+        self.settings_button.setObjectName("conversationNavButton")
+        self.settings_button.clicked.connect(self.settings_requested.emit)
+        sidebar_layout.addWidget(self.settings_button)
+        sidebar.setVisible(conversation_history is not None)
+        outer.addWidget(sidebar)
+        content = QWidget()
+        content.setObjectName("conversationPanel")
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(WINDOW.content_horizontal, WINDOW.content_vertical, WINDOW.content_horizontal, WINDOW.content_vertical)
+        layout.setSpacing(12)
+        outer.addWidget(content, 1)
+        self.transcript_label = QLabel()
+        self.transcript_label.setObjectName("conversationTitle")
+        self.transcript_label.setWordWrap(True)
+        header = QHBoxLayout()
+        header.addWidget(self.transcript_label, 1)
+        header.addWidget(self.delete_button)
+        layout.addLayout(header)
+
+        self.answer_text = QPlainTextEdit()
+        self.answer_text.setReadOnly(True)
+        self.answer_text.hide()
+        self.message_scroll = QScrollArea()
+        self.message_scroll.setWidgetResizable(True)
+        self.message_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.message_body = QWidget()
+        self.message_body.setObjectName("conversationMessages")
+        self.message_layout = QVBoxLayout(self.message_body)
+        self.message_layout.setContentsMargins(
+            SPACING.message_horizontal, SPACING.message_vertical,
+            SPACING.message_horizontal, SPACING.message_vertical,
+        )
+        self.message_layout.setSpacing(SPACING.message_gap)
+        self.message_scroll.setWidget(self.message_body)
+        layout.addWidget(self.message_scroll, 1)
+
+        self.queue_container = _QueueSurface()
+        self.queue_container.setObjectName("queueContainer")
+        self.queue_layout = QVBoxLayout(self.queue_container)
+        self.queue_layout.setContentsMargins(WINDOW.queue_horizontal, WINDOW.queue_top, WINDOW.queue_horizontal, WINDOW.queue_bottom)
+        self.queue_layout.setSpacing(0)
+        self.queue_scroll = QScrollArea()
+        self.queue_scroll.setWidgetResizable(True)
+        self.queue_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.queue_scroll.setMaximumHeight(180)
+        self.queue_scroll.setSizeAdjustPolicy(QScrollArea.SizeAdjustPolicy.AdjustToContents)
+        self.queue_scroll.setWidget(self.queue_container)
+        self.queue_scroll.hide()
+
+        composer = _ComposerSurface()
+        composer.setObjectName("conversationComposer")
+        composer_layout = QVBoxLayout(composer)
+        composer_layout.setContentsMargins(
+            SPACING.composer_horizontal, SPACING.composer_top,
+            SPACING.composer_horizontal, SPACING.composer_bottom,
+        )
+        composer_layout.setSpacing(SPACING.micro)
+        self.approval_mode_button = QPushButton()
+        self.approval_mode_button.setObjectName("approvalModeButton")
+        self.approval_mode_button.setAccessibleName(translate("Change permissions"))
+        self._tooltip_controller.register(
+            self.approval_mode_button, translate("Change permissions")
+        )
+        self.approval_menu = ApprovalMenu(self.approval_mode_button)
+        self.approval_menu.mode_selected.connect(self.approval_mode_selected.emit)
+        self.approval_mode_button.clicked.connect(self._show_approval_menu)
+        self.request_input = _ComposerInput()
+        composer.editor = self.request_input
+        self.request_input.setPlaceholderText(translate("Ask Munshi to help with a task..."))
+        self.request_input.setFixedHeight(CONTROL_SIZE.composer_input_height)
+        self.request_input.setTabChangesFocus(True)
+        composer_layout.addWidget(self.request_input)
+        self.voice_waveform = _VoiceWaveform()
+        self.voice_waveform.hide()
+        request_row = QHBoxLayout()
+        request_row.setContentsMargins(0, 0, 0, 0)
+        request_row.setSpacing(WINDOW.queue_action_gap)
+        self._composer_action_row = request_row
+        request_row.addWidget(self.approval_mode_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        request_row.addWidget(self.voice_waveform, 0, Qt.AlignmentFlag.AlignVCenter)
+        request_row.addStretch(1)
+        self.microphone_button = QPushButton()
+        self.microphone_button.setObjectName("microphoneButton")
+        self.microphone_button.setAccessibleName(translate("Start voice request"))
+        self.microphone_button.setToolTip(translate("Start voice request"))
+        self.microphone_button.setFixedSize(CONTROL_SIZE.composer_button, CONTROL_SIZE.composer_button)
+        self.microphone_button.clicked.connect(self._on_microphone_button_clicked)
+        self._tooltip_controller.register(
+            self.microphone_button, translate("Start voice request")
+        )
+        request_row.addWidget(self.microphone_button)
+        self.queue_button = _SendButton()
+        self.queue_button.setObjectName("sendRequestButton")
+        self.queue_button.setAccessibleName(translate("Send message"))
+        self.queue_button.setToolTip(translate("Send message"))
+        self.queue_button.setFixedSize(CONTROL_SIZE.composer_button, CONTROL_SIZE.composer_button)
+        self.queue_button.clicked.connect(self._queue_request)
+        self.request_input.submitted.connect(self._queue_request)
+        request_row.addWidget(self.queue_button)
+        self.stop_button = self.microphone_button
+        composer_layout.addLayout(request_row)
+        request_row.setAlignment(Qt.AlignmentFlag.AlignBottom)
+        self.composer_stack = _ComposerStack(self.queue_scroll, composer)
+        self.composer_stack.setMaximumWidth(_ComposerStack._MAX_WIDTH)
+        layout.addWidget(self.composer_stack, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        self.diagnostics_container = QWidget(self.message_body)
+        self.diagnostics_container.setObjectName("responseDiagnostics")
+        diagnostics_row = QHBoxLayout(self.diagnostics_container)
+        diagnostics_row.setContentsMargins(0, 0, 0, 0)
+        self.open_diagnostics_button = _TertiaryButton(translate("answer.open_diagnostics"))
+        self.open_diagnostics_button.clicked.connect(self._open_diagnostics_folder)
+        self.open_diagnostics_button.setEnabled(False)
+        diagnostics_row.addWidget(self.open_diagnostics_button)
+        self.open_timeline_button = _TertiaryButton(translate("answer.open_timeline"))
+        self.open_timeline_button.clicked.connect(self._open_timeline)
+        self.open_timeline_button.setEnabled(False)
+        diagnostics_row.addWidget(self.open_timeline_button)
+        self.copy_diagnostics_path_button = _TertiaryButton(translate("answer.copy_path"))
+        self.copy_diagnostics_path_button.clicked.connect(self._copy_diagnostics_path)
+        self.copy_diagnostics_path_button.setEnabled(False)
+        diagnostics_row.addWidget(self.copy_diagnostics_path_button)
+        for button in (
+            self.open_diagnostics_button,
+            self.open_timeline_button,
+            self.copy_diagnostics_path_button,
+        ):
+            button.setObjectName("diagnosticsAction")
+        diagnostics_row.addStretch(1)
+        self.diagnostics_container.hide()
+
+        self._page_stack.currentChanged.connect(self._update_sidebar_control)
+        self._update_sidebar_control()
+        self._apply_appearance()
+        edge = Qt.Edge
+        self._resize_grips = {
+            "left": _WindowResizeGrip(self, edge.LeftEdge, Qt.CursorShape.SizeHorCursor),
+            "right": _WindowResizeGrip(self, edge.RightEdge, Qt.CursorShape.SizeHorCursor),
+            "top": _WindowResizeGrip(self, edge.TopEdge, Qt.CursorShape.SizeVerCursor),
+            "bottom": _WindowResizeGrip(self, edge.BottomEdge, Qt.CursorShape.SizeVerCursor),
+            "top_left": _WindowResizeGrip(
+                self, edge.TopEdge | edge.LeftEdge, Qt.CursorShape.SizeFDiagCursor
+            ),
+            "top_right": _WindowResizeGrip(
+                self, edge.TopEdge | edge.RightEdge, Qt.CursorShape.SizeBDiagCursor
+            ),
+            "bottom_left": _WindowResizeGrip(
+                self, edge.BottomEdge | edge.LeftEdge, Qt.CursorShape.SizeBDiagCursor
+            ),
+            "bottom_right": _WindowResizeGrip(
+                self, edge.BottomEdge | edge.RightEdge, Qt.CursorShape.SizeFDiagCursor
+            ),
+        }
+        self._place_resize_grips()
+
+    def _place_resize_grips(self) -> None:
+        if not hasattr(self, "_resize_grips"):
+            return
+        size = 8
+        w, h = self.width(), self.height()
+        positions = {
+            "left": (0, size, size, max(0, h - 2 * size)),
+            "right": (w - size, size, size, max(0, h - 2 * size)),
+            "top": (size, 0, max(0, w - 2 * size), size),
+            "bottom": (size, h - size, max(0, w - 2 * size), size),
+            "top_left": (0, 0, size, size),
+            "top_right": (w - size, 0, size, size),
+            "bottom_left": (0, h - size, size, size),
+            "bottom_right": (w - size, h - size, size, size),
+        }
+        visible = not self.isMaximized() and not self.isFullScreen()
+        for name, grip in self._resize_grips.items():
+            grip.setGeometry(*positions[name])
+            grip.setVisible(visible)
+            grip.raise_()
+
+    def _apply_appearance(self) -> None:
+        appearance = self._appearance_provider() if self._appearance_provider else "system"
+        scheme = QApplication.styleHints().colorScheme()
+        dark = appearance == "dark" or (
+            appearance == "system"
+            and (
+                scheme == Qt.ColorScheme.Dark
+                or (
+                    scheme == Qt.ColorScheme.Unknown
+                    and QApplication.palette()
+                    .color(QApplication.palette().ColorRole.Window)
+                    .lightness()
+                    < 128
+                )
+            )
+        )
+        background, panel, border = workspace_surfaces(dark)
+        panel_border = panel_border_color(dark)
+        theme = theme_for(dark)
+        field, text, muted, hover = theme.field, theme.text, theme.muted, theme.hover
+        sidebar_text, sidebar_selected = theme.sidebar_text, theme.sidebar_selected
+        composer_control_hover, diagnostics_color = theme.microphone_hover, theme.diagnostics
+        window_corner = 0 if self.isMaximized() or self.isFullScreen() else CORNERS.window
+        button_radius = round(CORNERS.circular_button * self._ui_zoom)
+        icon_padding = round(CONTROL_SIZE.compact_icon_padding * self._ui_zoom)
+        style = f"""
+            QDialog, QWidget {{ color: {text}; font-size: {TYPE.body}px; }}
+            QDialog#munshiWindow {{ background: transparent; }}
+            QWidget#workspacePage {{ background: {background};
+                border-bottom-left-radius: {window_corner}px;
+                border-bottom-right-radius: {window_corner}px; }}
+            QWidget#conversationSidebar {{ background: {background};
+                border-bottom-left-radius: {window_corner}px; }}
+            QWidget#conversationPanel {{ background: {panel}; border: 1px solid {panel_border};
+                border-top-left-radius: {CORNERS.panel}px; border-bottom-left-radius: {window_corner}px;
+                border-bottom-right-radius: {window_corner}px; }}
+            QWidget#conversationPanel QLabel, QWidget#conversationMessages,
+            QWidget#messageRow, QScrollArea {{ background: transparent; border: none; }}
+            QLabel#conversationBrand {{ font-size: {TYPE.title}px; font-family: Segoe UI; font-weight: {TYPE.bold}; padding: 0; }}
+            QPushButton#conversationSection {{ color: {sidebar_text}; font-family: Segoe UI; font-weight: 600;
+                background: transparent; border: none; }}
+            QLabel#emptyConversations {{ color: {diagnostics_color}; padding: {WINDOW.empty_hint_vertical}px {WINDOW.empty_hint_horizontal}px; font-size: {TYPE.supporting}px; }}
+            QLabel#conversationTitle {{ font-family: Segoe UI; font-weight: {TYPE.semibold}; font-size: {TYPE.conversation_heading}px; }}
+            QListWidget#conversationList {{ background: transparent; color: {sidebar_text}; border: none;
+                outline: none; }}
+            QListWidget#conversationList::item {{ padding: {WINDOW.conversation_item_vertical}px {WINDOW.conversation_item_horizontal}px; }}
+            QListWidget#conversationList::item:selected {{
+                background: transparent; color: {sidebar_selected}; }}
+            QListWidget#conversationList::item:hover {{ background: transparent; }}
+            QPushButton#conversationNavButton {{ background: transparent; border: none; color: {sidebar_text};
+                text-align: left; padding: {WINDOW.nav_item_top}px 0 {WINDOW.nav_item_bottom}px; }}
+            QPushButton#conversationNavButton:hover {{ background: transparent; }}
+            QPushButton#deleteConversation {{ background: transparent; border: none;
+                color: {muted}; }}
+            QPushButton#deleteConversation:hover {{ color: {feature_color("danger", dark)}; background: {hover}; }}
+            QWidget#conversationComposer {{ background: transparent; border: none; }}
+            QWidget#queueContainer {{ background: transparent; border: none; }}
+            QWidget#queueRow {{ background: transparent; }}
+            QLabel#queueText {{ background: transparent; color: {text}; }}
+            QPushButton#queueAction {{ background: transparent; border: none; padding: {WINDOW.queue_action_padding}px; }}
+            QPushButton#queueAction:hover {{ background: {composer_control_hover}; }}
+            QPushButton#queueAction::menu-indicator {{ image: none; width: 0; }}
+            QPushButton#sendRequestButton {{ background: {WHITE}; border: none;
+                border-radius: {button_radius}px; padding: {icon_padding}px; }}
+            QPushButton#sendRequestButton:hover {{ background: {BRAND_BLUE}; }}
+            QPushButton#stopRequestButton {{ background: {text}; border: none;
+                border-radius: {button_radius}px; padding: {icon_padding}px; }}
+            QPushButton#microphoneButton {{ background: transparent; border: none;
+                border-radius: {button_radius}px; padding: {icon_padding}px; }}
+            QPushButton#microphoneButton:hover {{ background: {composer_control_hover}; }}
+            QPushButton#approvalModeButton {{ background: transparent; border: none;
+                color: {muted}; padding: {WINDOW.approval_row_vertical}px {WINDOW.approval_row_horizontal}px; border-radius: {CORNERS.squircle}px; }}
+            QPushButton#approvalModeButton:hover {{ background: {composer_control_hover}; color: {text}; }}
+            QPushButton#approvalModeButton::menu-indicator {{ image: none; width: 0; }}
+            QWidget#conversationComposer QPlainTextEdit {{ background: transparent; color: {text};
+                border: none; padding: 0; font-size: {TYPE.body}px; }}
+            QLabel#assistantMessage {{ color: {text}; padding: {WINDOW.message_text_vertical}px {WINDOW.message_text_horizontal}px; }}
+            QWidget#responseDiagnostics QLabel {{ color: {muted}; }}
+            QPushButton#diagnosticsAction {{ background: transparent; border: none;
+                color: {diagnostics_color}; border-radius: {WINDOW.diagnostics_radius}px; padding: {WINDOW.diagnostics_vertical}px {WINDOW.diagnostics_horizontal}px; }}
+            QPushButton#diagnosticsAction:hover {{ background: transparent; color: {text}; }}
+            QLabel#inlineApprovalDetail {{ color: {muted}; }}
+            QPushButton#allowApproval {{ background: {feature_color("approval_button", dark)}; color: {WHITE};
+                border: none; border-radius: {CORNERS.button}px; padding: {WINDOW.menu_item_vertical}px {WINDOW.menu_item_left}px; }}
+            QPushButton#allowApproval:hover {{ background: {feature_color("approval_button_hover", dark)}; }}
+            QLabel#emptyTitle {{ color: {text}; font-size: {TYPE.title}px; font-family: Segoe UI; font-weight: {TYPE.semibold}; }}
+            QLabel#emptyDescription, QLabel#emptyActivationText, QLabel#messageRole {{ color: {muted}; }}
+            {keycap_style("QWidget#conversationPanel QLabel#emptyActivationKey", dark=dark)}
+            QPushButton {{ background: {field}; color: {text}; border: 1px solid {border};
+                border-radius: {CORNERS.button}px; padding: {SPACING.control_vertical}px {SPACING.control_horizontal}px; }}
+            QPushButton:hover {{ background: {hover}; }}
+            QPushButton:disabled {{ color: {muted}; }}
+            QWidget#titleBar {{ background: {background};
+                border-top-left-radius: {window_corner}px;
+                border-top-right-radius: {window_corner}px; }}
+            QMenuBar {{ background: transparent; color: {muted}; }}
+            QMenuBar::item {{ background: transparent; padding: {WINDOW.menu_bar_vertical}px {WINDOW.menu_bar_horizontal}px; }}
+            QMenuBar::item:selected {{ background: {hover}; color: {text}; border-radius: {CORNERS.menu_item}px; }}
+            QPushButton#sidebarToggle {{ background: transparent; border: none;
+                border-radius: {CORNERS.menu_item}px; padding: 0; }}
+            QPushButton#sidebarToggle:hover {{ background: transparent; }}
+            QMenu {{ background: {field}; color: {text}; border: 1px solid {border};
+                padding: {WINDOW.menu_outer_padding}px; border-radius: {CORNERS.menu}px; }}
+            QMenu::item {{ padding: {WINDOW.menu_item_vertical}px {WINDOW.menu_item_right}px {WINDOW.menu_item_vertical}px {WINDOW.menu_item_left}px; border-radius: {CORNERS.menu_item}px; }}
+            QMenu::item:selected {{ background: {hover}; }}
+            QMenu::item:disabled {{ color: {muted}; }}
+            QMenu::separator {{ height: 1px; background: {border}; margin: {WINDOW.menu_separator_vertical}px {WINDOW.menu_separator_horizontal}px; }}
+            QPushButton#titleControl, QPushButton#titleClose {{ background: transparent;
+                border: none; border-radius: 0; padding: 0; }}
+            QPushButton#titleControl:hover, QPushButton#titleControl[nativeHover="true"]
+                {{ background: {hover}; }}
+            QPushButton#titleClose:hover {{ background: {feature_color("close_hover", dark)};
+                border-top-right-radius: {window_corner}px; }}
+        """
+        font_family = QApplication.font().family()
+        if font_family.startswith("Noto Sans"):
+            style = style.replace("font-family: Segoe UI", f"font-family: '{font_family}'")
+        self.setStyleSheet(
+            self._scale_font_sizes(style) + f"\nQMenuBar, QMenuBar::item {{ font-size: {TYPE.body}px; }}"
+        )
+        self._dark = dark
+        self.set_approval_mode(self._approval_mode)
+        for button in self.findChildren(QPushButton, "exampleAction"):
+            button.setIcon(self._phosphor_icon(button.property("exampleIcon"), muted=True))
+            button.setIconSize(QSize(round(16 * self._ui_zoom), round(16 * self._ui_zoom)))
+        for button, icon in (
+            (self.open_diagnostics_button, "folder-open"),
+            (self.open_timeline_button, "clock"),
+            (self.copy_diagnostics_path_button, "copy"),
+        ):
+            size = round(16 * self._ui_zoom)
+            spacing = round(6 * self._ui_zoom)
+            ratio = self.devicePixelRatioF()
+            icons = []
+            for color in (diagnostics_color, text):
+                padded = QPixmap(round((size + spacing) * ratio), round(size * ratio))
+                padded.setDevicePixelRatio(ratio)
+                padded.fill(Qt.GlobalColor.transparent)
+                painter = QPainter(padded)
+                self._phosphor_icon(icon, color_override=color).paint(painter, 0, 0, size, size)
+                painter.end()
+                icons.append(QIcon(padded))
+            button.set_tertiary_icons(*icons)
+            button.setIconSize(QSize(size + spacing, size))
+        self._title_bar.set_scale(self._ui_zoom)
+        self.request_input.setFixedHeight(round(CONTROL_SIZE.composer_input_height * self._ui_zoom))
+        self.voice_waveform.setFixedHeight(round(CONTROL_SIZE.composer_waveform_height * self._ui_zoom))
+        self.request_input.configure_text_viewport()
+        for button in (self.microphone_button, self.queue_button):
+            button.setFixedSize(
+                round(CONTROL_SIZE.composer_button * self._ui_zoom),
+                round(CONTROL_SIZE.composer_button * self._ui_zoom),
+            )
+        self.queue_scroll.setMaximumHeight(round(180 * self._ui_zoom))
+        for button, icon_name in self._title_bar.controls:
+            if icon_name == "square" and self.isMaximized():
+                icon_name = "copy"
+            icon_color = WHITE if button.objectName() == "titleClose" and button.underMouse() else None
+            button.setIcon(self._phosphor_icon(icon_name, color_override=icon_color))
+            button.setIconSize(QSize(15, 15))
+        self._title_bar.sidebar_button.setIcon(self._phosphor_icon("sidebar-simple", muted=True))
+        self._title_bar.sidebar_button.setIconSize(QSize(16, 16))
+        self.setProperty("lightAppearance", not dark)
+        if sys.platform == "win32" and self.isVisible():
+            from desktop_agent.platform.windows.window_backdrop import set_title_bar_appearance
+
+            set_title_bar_appearance(int(self.winId()), dark=dark, caption_color=background)
+        self._refresh_wordmark()
+        for button, icon_name in (
+            (self.settings_button, "sliders-horizontal"),
+            (self.new_chat_button, "chat-circle-dots"),
+            (self.queue_button, "arrow-up"),
+        ):
+            icon_color = (
+                (WHITE if button.underMouse() else BRAND_BLUE)
+                if button is self.queue_button else sidebar_text
+            )
+            button.setIcon(phosphor_icon(icon_name, icon_color))
+            icon_size = round(18 * self._ui_zoom)
+            button.setIconSize(QSize(icon_size, icon_size))
+        self.conversation_list.doItemsLayout()
+        if self._settings_page is not None:
+            self._settings_page.set_sidebar_item_height(self.settings_button.sizeHint().height())
+        self._refresh_microphone_button()
+        self.composer_stack.composer.layout().invalidate()
+        self.composer_stack.set_scale(self._ui_zoom)
+        self.set_pending_requests(self._pending_requests)
+
+    def _scale_font_sizes(self, style: str) -> str:
+        return re.sub(
+            r"(font-size:\s*)(\d+)px",
+            lambda match: f"{match.group(1)}{round(int(match.group(2)) * self._ui_zoom)}px",
+            style,
+        )
+
+    def _build_menus(self) -> None:
+        bar = self._title_bar.menu_bar
+
+        def add(menu, title, callback, shortcut=None):
+            action = QAction(translate(title), self)
+            action.setProperty("languageSource", title)
+            if shortcut:
+                action.setShortcut(QKeySequence(shortcut))
+                action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            action.triggered.connect(callback)
+            menu.addAction(action)
+            self.addAction(action)
+            return action
+
+        file_menu = _TitleMenu(translate("File"), bar)
+        file_menu.menuAction().setProperty("languageSource", "File")
+        bar.addMenu(file_menu)
+        add(file_menu, "New chat", self._new_conversation, "Ctrl+N")
+        add(file_menu, "Settings", self.settings_requested.emit, "Ctrl+,")
+        self._language_menu = _TitleMenu(translate("Language"), file_menu)
+        self._language_menu.menuAction().setProperty("languageSource", "Language")
+        file_menu.addMenu(self._language_menu)
+        self._language_actions = {}
+        self._language_group = QActionGroup(self)
+        self._language_group.setExclusive(True)
+        self.refresh_language_choices()
+        self._language_menu.addSeparator()
+        reload_action = QAction(translate("Reload translations"), self)
+        reload_action.setProperty("languageSource", "Reload translations")
+        reload_action.triggered.connect(self.language_catalog_reload_requested.emit)
+        self._language_menu.addAction(reload_action)
+        file_menu.addSeparator()
+        add(file_menu, "Minimize to Tray", self.close, "Ctrl+W")
+        edit_menu = _TitleMenu(translate("Edit"), bar)
+        edit_menu.menuAction().setProperty("languageSource", "Edit")
+        bar.addMenu(edit_menu)
+        for label, method, shortcut in (
+            ("Undo", "undo", "Ctrl+Z"),
+            ("Redo", "redo", "Ctrl+Shift+Z"),
+            ("Cut", "cut", "Ctrl+X"),
+            ("Copy", "copy", "Ctrl+C"),
+            ("Paste", "paste", "Ctrl+V"),
+            ("Select all", "selectAll", "Ctrl+A"),
+        ):
+            if label in {"Cut", "Select all"}:
+                edit_menu.addSeparator()
+            add(
+                edit_menu,
+                label,
+                lambda _checked=False, name=method: self._edit_focused(name),
+                shortcut,
+            )
+        view_menu = _TitleMenu(translate("View"), bar)
+        view_menu.menuAction().setProperty("languageSource", "View")
+        bar.addMenu(view_menu)
+        self._sidebar_toggle_action = add(
+            view_menu, "Toggle sidebar", self._toggle_sidebar, "Ctrl+B"
+        )
+        view_menu.addSeparator()
+        appearance_menu = _TitleMenu(translate("Appearance"), view_menu)
+        appearance_menu.menuAction().setProperty("languageSource", "Appearance")
+        view_menu.addMenu(appearance_menu)
+        self._appearance_actions = {}
+        self._appearance_group = QActionGroup(self)
+        self._appearance_group.setExclusive(True)
+        for label, value in (("System", "system"), ("Light", "light"), ("Dark", "dark")):
+            action = QAction(translate(label), self._appearance_group)
+            action.setProperty("languageSource", label)
+            action.setCheckable(True)
+            action.triggered.connect(lambda _checked=False, choice=value: self._select_appearance(choice))
+            self._appearance_group.addAction(action)
+            appearance_menu.addAction(action)
+            self._appearance_actions[value] = action
+        self._appearance_actions["system"].setChecked(True)
+        view_menu.addSeparator()
+        zoom_in = add(view_menu, "Zoom in", lambda: self._change_zoom(0.1), "Ctrl++")
+        zoom_in.setShortcuts([QKeySequence("Ctrl++"), QKeySequence("Ctrl+=")])
+        add(view_menu, "Zoom out", lambda: self._change_zoom(-0.1), "Ctrl+-")
+        add(view_menu, "Reset zoom", lambda: self._set_zoom(1.0), "Ctrl+0")
+        help_menu = _TitleMenu(translate("Help"), bar)
+        help_menu.menuAction().setProperty("languageSource", "Help")
+        bar.addMenu(help_menu)
+        help_menu.setToolTipsVisible(True)
+        source_url, issues_url = repository_links()
+        for title, url in (
+            ("View source code", source_url),
+            ("Report an issue", issues_url),
+            ("Request a feature", issues_url),
+        ):
+            action = add(
+                help_menu, title,
+                lambda _checked=False, destination=url: QDesktopServices.openUrl(QUrl(destination)),
+            )
+            action.setEnabled(bool(url))
+            if not url:
+                tip = "Available when the repository URL is configured."
+                action.setProperty("languageTooltipSource", tip)
+                action.setToolTip(translate(tip))
+        help_menu.addSeparator()
+        add(help_menu, "About Munshi", self._show_about)
+
+    def _select_appearance(self, choice: str) -> None:
+        settings = self._settings_page
+        if settings is None:
+            return
+        combo = settings.appearance_combo
+        index = combo.findData(choice)
+        if index >= 0 and index != combo.currentIndex():
+            combo.setCurrentIndex(index)
+            settings._schedule_auto_save()
+
+    def _sync_appearance_choice(self, *_args) -> None:
+        settings = self._settings_page
+        if settings is None:
+            return
+        action = self._appearance_actions.get(settings.appearance_combo.currentData())
+        if action is not None:
+            action.setChecked(True)
+
+    def set_language_choice(self, language: str) -> None:
+        action = self._language_actions.get(language)
+        if action is not None:
+            action.setChecked(True)
+
+    def refresh_language_choices(self) -> None:
+        languages = dict(available_languages())
+        for code in tuple(self._language_actions):
+            if code not in languages:
+                action = self._language_actions.pop(code)
+                self._language_group.removeAction(action)
+                self._language_menu.removeAction(action)
+                action.deleteLater()
+        for code, label in languages.items():
+            action = self._language_actions.get(code)
+            if action is None:
+                action = QAction(self)
+                action.setCheckable(True)
+                action.setData(code)
+                if code == "system":
+                    action.setProperty("languageSource", "System")
+                action.triggered.connect(
+                    lambda checked=False, value=code: self.language_selected.emit(value)
+                )
+                self._language_group.addAction(action)
+                actions = self._language_menu.actions()
+                before = next((item for item in actions if item.isSeparator()), None)
+                self._language_menu.insertAction(
+                    before, action
+                ) if before else self._language_menu.addAction(action)
+                self._language_actions[code] = action
+            action.setText(translate(label) if code == "system" else label)
+
+    def retranslate_interface(self) -> None:
+        for action in self.findChildren(QAction):
+            source = action.property("languageSource")
+            if source:
+                action.setText(translate(source))
+            tooltip_source = action.property("languageTooltipSource")
+            if tooltip_source:
+                action.setToolTip(translate(tooltip_source))
+        self.new_chat_button.setText(translate("New chat"))
+        self.settings_button.setText(translate("Settings"))
+        self.conversations_toggle.setText(translate("Conversations"))
+        self.conversations_toggle.setAccessibleName(translate("Conversations"))
+        self.empty_conversations_label.setText(translate("Your conversations will appear here."))
+        self.request_input.setPlaceholderText(translate("Ask Munshi to help with a task..."))
+        self.delete_button.setText(translate("Delete conversation"))
+        for name, source in (
+            ("emptyTitle", "What can I help you do?"),
+        ):
+            label = self.findChild(QLabel, name)
+            if label is not None:
+                label.setText(translate(source))
+        self.refresh_activation_gesture()
+        examples = self.findChild(_ExampleActions, "exampleActions")
+        if examples is not None:
+            for button in examples.findChildren(QPushButton, "exampleAction"):
+                source = button.property("languageSource")
+                if source:
+                    button.setText(translate(source))
+            examples.layout().invalidate()
+            examples.updateGeometry()
+
+    def _edit_focused(self, method: str) -> None:
+        widget = QApplication.focusWidget()
+        if isinstance(widget, (QPlainTextEdit, QLineEdit)):
+            operation = getattr(widget, method, None)
+            if callable(operation):
+                operation()
+
+    def _change_zoom(self, delta: float) -> None:
+        self._set_zoom(self._ui_zoom + delta)
+
+    def _set_zoom(self, factor: float) -> None:
+        self._ui_zoom = round(max(0.7, min(2.0, factor)), 1)
+        self._apply_appearance()
+        if self._settings_page is not None:
+            self._settings_page.set_ui_zoom(self._ui_zoom)
+
+    def _show_about(self) -> None:
+        self._create_about_dialog().exec()
+
+    def _create_about_dialog(self) -> QDialog:
+        try:
+            app_version = version("desktop-agent")
+        except PackageNotFoundError:
+            app_version = "0.1.0"
+        dialog = QDialog(self)
+        dialog.setWindowTitle(translate("About Munshi"))
+        dialog.setObjectName("aboutDialog")
+        dialog.setMinimumWidth(520)
+        background, _, border = workspace_surfaces(self._dark)
+        theme = theme_for(self._dark)
+        text, muted, field = theme.text, theme.muted, theme.field
+        dialog.setStyleSheet(f"""
+            QDialog#aboutDialog {{ background: {background}; color: {text}; }}
+            QLabel {{ color: {text}; font-size: {TYPE.body}px; }}
+            QLabel#aboutMuted {{ color: {muted}; }}
+            QLabel#aboutSection {{ color: {theme.diagnostics}; font-size: {round(TYPE.body * self._ui_zoom)}px;
+                font-weight: {TYPE.semibold}; }}
+            QPushButton {{ background: {field}; color: {text}; border: 1px solid {border};
+                border-radius: {CORNERS.menu}px; padding: {WINDOW.menu_item_vertical}px {WINDOW.menu_item_left}px; }}
+        """)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(WINDOW.about_outer, WINDOW.about_outer, WINDOW.about_outer, WINDOW.about_bottom)
+        layout.setSpacing(0)
+        layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        logo = QLabel()
+        logo.setPixmap(
+            render_wordmark(
+                QSize(180, 34),
+                dialog.devicePixelRatioF(),
+                QColor(theme_for(self._dark).text),
+            )
+        )
+        logo.setAccessibleName("Munshi")
+        layout.addWidget(logo)
+        layout.addSpacing(5)
+        version_label = QLabel(translate("Version {version}", version=app_version))
+        version_label.setObjectName("aboutMuted")
+        layout.addWidget(version_label)
+        layout.addSpacing(16)
+        description = QLabel(translate("A desktop assistant for everyday tasks."))
+        description.setWordWrap(True)
+        layout.addWidget(description)
+        layout.addSpacing(24)
+        creator = QLabel(translate("Made by <b>Shikhar Srivastava</b>"))
+        layout.addWidget(creator)
+        layout.addSpacing(8)
+
+        def links(markup: str) -> QLabel:
+            label = QLabel(markup)
+            label.setWordWrap(True)
+            label.setOpenExternalLinks(True)
+            label.setTextInteractionFlags(
+                Qt.TextInteractionFlag.LinksAccessibleByMouse
+                | Qt.TextInteractionFlag.LinksAccessibleByKeyboard
+            )
+            return label
+
+        link_color = feature_color("link", self._dark)
+
+        def link(url: str, label: str) -> str:
+            return f'<a style="color:{link_color}" href="{url}">{label}</a>'
+
+        social_row = QHBoxLayout()
+        social_row.setContentsMargins(0, 0, 0, 0)
+        social_row.setSpacing(SPACING.standard)
+        for title, url, icon_name, family in SOCIAL_LINKS:
+            item = QWidget()
+            item_layout = QHBoxLayout(item)
+            item_layout.setContentsMargins(0, 0, 0, 0)
+            item_layout.setSpacing(WINDOW.about_item_gap)
+            icon_label = QLabel()
+            icon_label.setObjectName("aboutLinkIcon")
+            icon_label.setFixedSize(CONTROL_SIZE.about_icon, CONTROL_SIZE.about_icon)
+            if family == "phosphor":
+                icon = self._phosphor_icon(icon_name, color_override=link_color)
+            else:
+                icon_path = (
+                    Path(__file__).resolve().parent.parent
+                    / "assets"
+                    / "icons"
+                    / family
+                    / f"{icon_name}.svg"
+                )
+                data = icon_path.read_bytes().replace(
+                    b"<svg ", f'<svg fill="{link_color}" '.encode(), 1
+                )
+                image = QImage(36, 36, QImage.Format.Format_ARGB32_Premultiplied)
+                image.fill(Qt.GlobalColor.transparent)
+                painter = QPainter(image)
+                QSvgRenderer(QByteArray(data)).render(painter)
+                painter.end()
+                icon = QIcon(QPixmap.fromImage(image))
+            icon_label.setPixmap(icon.pixmap(16, 16))
+            item_layout.addWidget(icon_label)
+            label = links(link(url, translate(title)))
+            label.setWordWrap(False)
+            item_layout.addWidget(label)
+            social_row.addWidget(item)
+        social_row.addStretch(1)
+        layout.addLayout(social_row)
+        dialog.setMinimumWidth(max(520, social_row.sizeHint().width() + 56))
+        heading = QLabel(translate("Local models and licenses"))
+        heading.setObjectName("aboutSection")
+        heading.setFont(self.conversations_toggle.font())
+        layout.addSpacing(32)
+        layout.addWidget(heading)
+        layout.addSpacing(12)
+        layout.addWidget(
+            links(
+                translate(
+                    "{model} - Apple AMLR, non-commercial research (when installed).",
+                    model=link(
+                        DEKHO_MODEL_URL, "Dekho UI CLIP"
+                    ),
+                )
+            )
+        )
+        layout.addSpacing(8)
+        layout.addWidget(
+            links(
+                translate(
+                    "{model} - Apache 2.0 (startup readiness).",
+                    model=link(
+                        READINESS_MODEL_URL,
+                        "MobileNet V4 Small",
+                    ),
+                )
+            )
+        )
+        layout.addSpacing(8)
+        layout.addWidget(
+            links(
+                translate(
+                    "{model} - AGPL-3.0 (UI element detection).",
+                    model=link(
+                        UI_TAG_MODEL_URL, "UI-TAG"
+                    ),
+                )
+            )
+        )
+        layout.addSpacing(16)
+        note = QLabel(
+            translate(
+                "Model availability depends on your installed files and settings. "
+                "See the model pages and notices for full terms."
+            )
+        )
+        note.setObjectName("aboutMuted")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        layout.addSpacing(24)
+        footer = QHBoxLayout()
+        notices = QPushButton(translate("Third-party notices"))
+        notices.clicked.connect(
+            lambda: QDesktopServices.openUrl(
+                QUrl.fromLocalFile(
+                    str(Path(__file__).resolve().parent.parent / "THIRD_PARTY_NOTICES.md")
+                )
+            )
+        )
+        footer.addWidget(notices)
+        footer.addStretch(1)
+        close = QPushButton(translate("Close"))
+        close.clicked.connect(dialog.accept)
+        footer.addWidget(close)
+        layout.addLayout(footer)
+        for label in dialog.findChildren(QLabel):
+            label.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        layout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetFixedSize)
+        return dialog
+
+    def _toggle_maximize(self) -> None:
+        self.showNormal() if self.isMaximized() else self.showMaximized()
+
+    def _toggle_sidebar(self) -> None:
+        if self._page_stack.currentWidget() is not self._workspace_page:
+            return
+        sidebar = self._workspace_sidebar
+        sidebar.setVisible(sidebar.isHidden())
+        self._refresh_sidebar_tooltip()
+
+    def _refresh_sidebar_tooltip(self) -> None:
+        label = translate(
+            "Expand sidebar" if self._workspace_sidebar.isHidden() else "Collapse sidebar"
+        )
+        self._title_bar.sidebar_button.setAccessibleName(label)
+        self._tooltip_controller.update_tooltip(self._title_bar.sidebar_button, label, "Ctrl+B")
+
+    def _update_sidebar_control(self, _index=None) -> None:
+        in_settings = (
+            self._settings_page is not None
+            and self._page_stack.currentWidget() is self._settings_page
+        )
+        self._title_bar.sidebar_button.setVisible(not in_settings)
+        self._sidebar_toggle_action.setEnabled(not in_settings)
+        self._refresh_sidebar_tooltip()
+        if in_settings:
+            self._settings_page._settings_sidebar.show()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self._place_resize_grips()
+            if hasattr(self, "_dark"):
+                self._apply_appearance()
+
+    @staticmethod
+    def _resize_hit_test(x: int, y: int, width: int, height: int, border: int) -> int:
+        """Return the Windows resize hit-test value for a point on the frame."""
+        if not (0 <= x < width and 0 <= y < height):
+            return 0
+        left, right = 0 <= x < border, width - border <= x < width
+        top, bottom = 0 <= y < border, height - border <= y < height
+        if top:
+            return 13 if left else 14 if right else 12
+        if bottom:
+            return 16 if left else 17 if right else 15
+        return 10 if left else 11 if right else 0
+
+    def _snap_title_hit_test(self, local: QPoint) -> int:
+        """Identify only the native maximize button and unused title-bar area."""
+        maximize = self._title_bar.controls[1][0]
+        if maximize.isVisible() and maximize.rect().contains(maximize.mapFrom(self, local)):
+            return 9  # HTMAXBUTTON
+        title_point = self._title_bar.mapFrom(self, local)
+        if (
+            self._title_bar.rect().contains(title_point)
+            and self._title_bar.childAt(title_point) is None
+        ):
+            return 2  # HTCAPTION
+        return 0
+
+    def _set_maximize_native_hover(self, hovered: bool) -> None:
+        button = self._title_bar.controls[1][0]
+        if bool(button.property("nativeHover")) == hovered:
+            return
+        button.setProperty("nativeHover", hovered)
+        button.style().unpolish(button)
+        button.style().polish(button)
+        button.update()
+
+    def nativeEvent(self, event_type, message):
+        if sys.platform == "win32":
+            try:
+                msg = ctypes.cast(int(message), ctypes.POINTER(wintypes.MSG)).contents
+                if self._native_snap_enabled and msg.message == 0x0083:  # WM_NCCALCSIZE
+                    from desktop_agent.platform.windows.window_chrome import maximized_work_area
+
+                    if msg.lParam:
+                        work = maximized_work_area(int(self.winId()))
+                        if work:
+                            rect = ctypes.cast(msg.lParam, ctypes.POINTER(wintypes.RECT)).contents
+                            rect.left, rect.top, rect.right, rect.bottom = work
+                    return True, 0
+                if self._native_snap_enabled and msg.message in (0x00A0, 0x02A2):
+                    # The maximize button receives non-client mouse messages so
+                    # Windows can show Snap Layouts; maintain Qt hover styling.
+                    hovered = msg.message == 0x00A0 and msg.wParam == 9
+                    self._set_maximize_native_hover(hovered)
+                    if hovered:
+                        from desktop_agent.platform.windows.window_chrome import (
+                            track_nonclient_mouse_leave,
+                        )
+
+                        track_nonclient_mouse_leave(int(self.winId()))
+                if (
+                    self._native_snap_enabled
+                    and msg.message in (0x00A1, 0x00A2)
+                    and msg.wParam == 9
+                ):
+                    button = self._title_bar.controls[1][0]
+                    if msg.message == 0x00A1:  # WM_NCLBUTTONDOWN
+                        button.setDown(True)
+                    else:  # WM_NCLBUTTONUP
+                        was_down = button.isDown()
+                        button.setDown(False)
+                        if was_down:
+                            self._toggle_maximize()
+                    return True, 0
+                if msg.message == 0x0084:  # WM_NCHITTEST
+                    rect = wintypes.RECT()
+                    if ctypes.windll.user32.GetWindowRect(
+                        wintypes.HWND(int(self.winId())), ctypes.byref(rect)
+                    ):
+                        x = ctypes.c_short(msg.lParam & 0xFFFF).value - rect.left
+                        y = ctypes.c_short((msg.lParam >> 16) & 0xFFFF).value - rect.top
+                        width, height = rect.right - rect.left, rect.bottom - rect.top
+                        hit = (
+                            self._resize_hit_test(
+                                x,
+                                y,
+                                width,
+                                height,
+                                max(5, round(5 * self.devicePixelRatioF())),
+                            )
+                            if not self.isMaximized() and not self.isFullScreen()
+                            else 0
+                        )
+                        if hit:
+                            return True, hit
+                        if self._native_snap_enabled and width > 0 and height > 0:
+                            local = QPoint(
+                                round(x * self.width() / width), round(y * self.height() / height)
+                            )
+                            hit = self._snap_title_hit_test(local)
+                            if hit:
+                                return True, hit
+            except (AttributeError, OSError, TypeError, ValueError):
+                pass
+        return super().nativeEvent(event_type, message)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and not self.isMaximized():
+            pos = event.position()
+            edges = Qt.Edge(0)
+            if pos.x() < 6:
+                edges |= Qt.Edge.LeftEdge
+            elif pos.x() >= self.width() - 6:
+                edges |= Qt.Edge.RightEdge
+            if pos.y() < 6:
+                edges |= Qt.Edge.TopEdge
+            elif pos.y() >= self.height() - 6:
+                edges |= Qt.Edge.BottomEdge
+            if edges and self.windowHandle():
+                self.windowHandle().startSystemResize(edges)
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def set_busy_behavior_provider(self, provider) -> None:
+        self._busy_behavior_provider = provider
+
+    def _show_approval_menu(self) -> None:
+        if self.approval_menu.isVisible():
+            self.approval_menu.close()
+        else:
+            self.approval_menu.open_at(self.approval_mode_button, above=True)
+
+    def set_approval_mode(self, mode: str) -> None:
+        if mode not in {"ask", "autonomous"}:
+            return
+        self._approval_mode = mode
+        self.approval_mode_button.setStyleSheet(
+            f"QPushButton#approvalModeButton {{ color: {feature_color('warning', self._dark)}; }}" if mode == "autonomous" else ""
+        )
+        self.approval_mode_button.setText(
+            translate("Ask for approval" if mode == "ask" else "Full access")
+        )
+        icon_size = round(16 * self._ui_zoom)
+        icon_gap = round(4 * self._ui_zoom)
+        ratio = self.devicePixelRatioF()
+        padded_icon = QPixmap(round((icon_size + icon_gap) * ratio), round(icon_size * ratio))
+        padded_icon.setDevicePixelRatio(ratio)
+        padded_icon.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(padded_icon)
+        self._phosphor_icon(
+            "hand-palm" if mode == "ask" else "shield-check",
+            muted=mode == "ask",
+            color_override=feature_color("warning", self._dark) if mode == "autonomous" else None,
+        ).paint(painter, 0, 0, icon_size, icon_size)
+        painter.end()
+        self.approval_mode_button.setIcon(QIcon(padded_icon))
+        self.approval_mode_button.setIconSize(QSize(icon_size + icon_gap, icon_size))
+        self.approval_menu.configure(mode, self._dark, zoom=self._ui_zoom)
+
+    def set_microphone_available(self, available: bool) -> None:
+        self._microphone_available = available
+        self.refresh_activation_gesture()
+
+    def show_voice_capture(self) -> bool:
+        """Show the composer unless the user has hidden Munshi in the tray."""
+        self.voice_waveform.reset()
+        if self._hidden_to_tray:
+            self._voice_window_previous = None
+            return False
+        self._voice_window_previous = (self.isVisible(), self.isMinimized(), self.isActiveWindow())
+        self.show_workspace()
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            self.show()
+        self.raise_()
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, False)
+        return True
+
+    def dismiss_voice_capture(self) -> None:
+        previous, self._voice_window_previous = self._voice_window_previous, None
+        if previous is None:
+            return
+        was_visible, was_minimized, was_active = previous
+        if not was_visible:
+            self.hide()
+        elif was_minimized:
+            self.showMinimized()
+        elif not was_active:
+            self.lower()
+
+    def set_voice_level(self, level: float) -> None:
+        if self._recording and not self._finishing_recording:
+            self.voice_waveform.set_level(level)
+
+    def _on_microphone_button_clicked(self) -> None:
+        if self._recording:
+            self.finish_recording_requested.emit()
+        elif self._task_active:
+            self.stop_requested.emit()
+        elif not self._stopping:
+            self.microphone_requested.emit()
+
+    def _refresh_microphone_button(self) -> None:
+        active = self._task_active or self._stopping
+        self.microphone_button.setObjectName("stopRequestButton" if active else "microphoneButton")
+        if self._finishing_recording:
+            description = "Finishing recording"
+        elif self._stopping:
+            description = "Stopping current task"
+        elif self._recording:
+            description = "Stop recording and process"
+        elif active:
+            description = "Stop current task"
+        else:
+            description = (
+                "Start voice request"
+                if self._microphone_available
+                else "Microphone capture is unavailable"
+            )
+        description = translate(description)
+        self.microphone_button.setAccessibleName(description)
+        self._tooltip_controller.update_tooltip(
+            self.microphone_button,
+            description,
+            self._activation_gesture_label() if not active and not self._recording and self._microphone_available else "",
+        )
+        self.microphone_button.setEnabled(
+            not self._stopping
+            and not self._finishing_recording
+            and (active or self._microphone_available)
+        )
+        icon_color = theme_for(self._dark).panel if active and self._dark else WHITE if active else None
+        self.microphone_button.setIcon(
+            self._phosphor_icon(
+                "stop-fill" if active else "microphone",
+                color_override=icon_color,
+            )
+        )
+        icon_size = round(18 * self._ui_zoom)
+        self.microphone_button.setIconSize(QSize(icon_size, icon_size))
+        self.microphone_button.style().unpolish(self.microphone_button)
+        self.microphone_button.style().polish(self.microphone_button)
+
+    def set_activation_gesture_provider(self, provider) -> None:
+        self._activation_gesture_provider = provider
+        self.refresh_activation_gesture()
+
+    def refresh_activation_gesture(self, *_args) -> None:
+        self._refresh_microphone_button()
+        hint = self._empty_activation_hint
+        if hint is not None and isValid(hint):
+            hint.set_gesture(self._activation_gesture_provider(), self._microphone_available)
+
+    def _activation_gesture_label(self) -> str:
+        gesture = self._activation_gesture_provider()
+        source = {"double-left-ctrl": "Double-tap Left Ctrl", "hold-left-ctrl": "Hold Left Ctrl"}.get(gesture)
+        return translate(source) if source else ""
+
+    def set_request_usage_provider(self, provider) -> None:
+        self._request_usage_provider = provider
+
+    def set_task_active(
+        self,
+        active: bool,
+        stopping: bool = False,
+        *,
+        recording: bool = False,
+        finishing_recording: bool = False,
+    ) -> None:
+        self._task_active = active and not stopping
+        self._stopping = stopping
+        self._recording = recording
+        self._finishing_recording = finishing_recording
+        self.voice_waveform._dark = self._dark
+        showing_waveform = recording and not finishing_recording
+        self.voice_waveform.setVisible(showing_waveform)
+        self.approval_mode_button.setVisible(not showing_waveform)
+        self.request_input.setVisible(not showing_waveform)
+        self._composer_action_row.setStretch(1, 1 if showing_waveform else 0)
+        self._composer_action_row.setStretch(2, 0 if showing_waveform else 1)
+        self.composer_stack.composer.layout().invalidate()
+        self._refresh_microphone_button()
+        self.set_pending_requests(self._pending_requests)
+
+    def set_pending_requests(self, requests) -> None:
+        self._pending_requests = list(requests)
+        while self.queue_layout.count():
+            widget = self.queue_layout.takeAt(0).widget()
+            if widget is not None:
+                widget.hide()
+                widget.deleteLater()
+        for request_id, text in self._pending_requests:
+            row = QWidget()
+            row.setObjectName("queueRow")
+            row.setFixedHeight(round(WINDOW.queue_row_height * self._ui_zoom))
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            queue_icon = QLabel()
+            queue_icon.setPixmap(
+                self._phosphor_icon("list-plus", muted=True).pixmap(
+                    round(16 * self._ui_zoom), round(16 * self._ui_zoom)
+                )
+            )
+            row_layout.addWidget(queue_icon)
+            label = _ElidedLabel(text.replace("\n", " "))
+            label.setObjectName("queueText")
+            row_layout.addWidget(label, 1)
+            for icon, tip, callback, enabled in (
+                (
+                    "arrow-elbow-down-right",
+                    "Steer current task",
+                    lambda _checked=False, ident=request_id: self.queued_request_steered.emit(
+                        ident
+                    ),
+                    self._task_active,
+                ),
+                (
+                    "trash",
+                    "Delete queued message",
+                    lambda _checked=False, ident=request_id: self.queued_request_deleted.emit(
+                        ident
+                    ),
+                    True,
+                ),
+            ):
+                button = QPushButton(translate("Steer") if icon == "arrow-elbow-down-right" else "")
+                button.setObjectName("queueAction")
+                button.setAccessibleName(translate(tip))
+                if icon == "arrow-elbow-down-right":
+                    self._tooltip_controller.register(button, translate("Steer"))
+                else:
+                    button.setToolTip(translate(tip))
+                button.setEnabled(enabled)
+                button.setFixedSize(
+                    round((76 if icon == "arrow-elbow-down-right" else 30) * self._ui_zoom),
+                    round(30 * self._ui_zoom),
+                )
+                button.setIcon(self._phosphor_icon(icon, muted=True))
+                button.setIconSize(QSize(round(18 * self._ui_zoom), round(18 * self._ui_zoom)))
+                button.clicked.connect(callback)
+                row_layout.addWidget(button)
+            more = QPushButton()
+            more.setObjectName("queueAction")
+            more.setAccessibleName(translate("More queued message options"))
+            more.setToolTip(translate("More options"))
+            more.setFixedSize(round(CONTROL_SIZE.overflow_button * self._ui_zoom), round(CONTROL_SIZE.overflow_button * self._ui_zoom))
+            more.setIconSize(QSize(round(18 * self._ui_zoom), round(18 * self._ui_zoom)))
+            more.setIcon(self._phosphor_icon("dots-three", muted=True))
+            menu = QMenu(more)
+            edit = menu.addAction(
+                self._phosphor_icon("pencil-simple"), translate("Edit message")
+            )
+            edit.triggered.connect(
+                lambda _checked=False, ident=request_id, value=text: self._edit_queued(ident, value)
+            )
+            more.setMenu(menu)
+            row_layout.addWidget(more)
+            self.queue_layout.addWidget(row)
+        self.composer_stack.update_stack(len(self._pending_requests))
+
+    def _phosphor_icon(
+        self,
+        name: str,
+        *,
+        muted: bool = False,
+        color_override: str | None = None,
+    ) -> QIcon:
+        color = color_override or (
+            feature_color("metadata", self._dark) if muted else theme_for(self._dark).text
+        )
+        return phosphor_icon(name, color)
+
+    def _edit_queued(self, request_id: str, text: str) -> None:
+        updated, accepted = QInputDialog.getMultiLineText(
+            self, translate("Edit queued message"), translate("Message"), text
+        )
+        if accepted and updated.strip() and len(updated.strip()) <= 2000:
+            self.queued_request_edited.emit(request_id, updated.strip())
+
+    def _refresh_wordmark(self) -> None:
+        theme = theme_for(self._dark)
+        color = QColor(theme.sidebar_text)
+        self.brand_container.mascot.set_body_color(QColor(theme.sidebar_text if self._dark else WHITE))
+        self.brand_label.setPixmap(
+            render_sidebar_wordmark(
+                QSize(150, 28),
+                self.devicePixelRatioF(),
+                color,
+            )
+        )
+
+    def event(self, event) -> bool:
+        result = super().event(event)
+        if event.type() == QEvent.Type.DevicePixelRatioChange and hasattr(self, "_dark"):
+            self._refresh_wordmark()
+        return result
+
+    def show_answer(self, result: VoiceAnswer) -> None:
+        """Update the response window and show it without blocking the app loop."""
+        self._apply_appearance()
+        self.show_workspace()
+        self.setWindowTitle(PRODUCT_NAME)
+        request_label = (
+            translate("answer.request_text")
+            if result.input_mode == "text"
+            else translate("answer.heard")
+        )
+        self.transcript_label.setText(f"{request_label}: {result.transcript}")
+        self.transcript_label.show()
+        self.answer_text.setPlainText(translate(result.answer))
+        if self._conversation_history is not None:
+            if self._refresh_conversations() and not result.history_error:
+                self._display_current_conversation()
+        if result.history_error:
+            self._render_messages(
+                (
+                    ("user", result.transcript),
+                    ("assistant", result.answer),
+                    ("assistant", result.history_error),
+                )
+            )
+        elif self._conversation_history is None:
+            self._render_messages((("user", result.transcript), ("assistant", result.answer)))
+        self._set_diagnostics_directory(result.diagnostics_directory)
+        if self._hidden_to_tray:
+            return
+        self.show()
+        self.workspace_presented.emit()
+        self.raise_()
+        self.activateWindow()
+
+    def show_conversations(self) -> None:
+        self._hidden_to_tray = False
+        self._apply_appearance()
+        self.show_workspace()
+        if self._refresh_conversations():
+            self._display_current_conversation()
+        self.show()
+        self.workspace_presented.emit()
+        self.raise_()
+        self.activateWindow()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if sys.platform == "win32":
+            hwnd = int(self.winId())
+            if not self._native_snap_enabled or self._native_snap_hwnd != hwnd:
+                from desktop_agent.platform.windows.window_chrome import enable_snap_frame
+
+                self._native_snap_enabled = True
+                self._native_snap_enabled = enable_snap_frame(hwnd)
+                self._native_snap_hwnd = hwnd if self._native_snap_enabled else None
+            from desktop_agent.platform.windows.window_backdrop import set_title_bar_appearance
+
+            set_title_bar_appearance(
+                int(self.winId()),
+                dark=self._dark,
+                caption_color=theme_for(self._dark).sidebar,
+            )
+
+    def set_settings_view(self, settings: QWidget) -> None:
+        """Keep Settings in this window so switching views preserves its geometry."""
+        settings.setParent(self._page_stack)
+        settings.setWindowFlags(Qt.WindowType.Widget)
+        self._settings_page = settings
+        self._page_stack.addWidget(settings)
+        settings.set_ui_zoom(self._ui_zoom)
+        settings.set_sidebar_item_height(self.settings_button.sizeHint().height())
+        settings.appearance_combo.currentIndexChanged.connect(self._sync_appearance_choice)
+        self._sync_appearance_choice()
+
+    def show_settings(self) -> None:
+        if self._settings_page is not None:
+            self._switch_page(self._settings_page)
+
+    def show_workspace(self) -> None:
+        if self._page_stack.currentWidget() is not self._workspace_page:
+            self._apply_appearance()
+            self._switch_page(self._workspace_page)
+
+    def _switch_page(self, page: QWidget) -> None:
+        if self._page_stack.currentWidget() is page:
+            return
+        if self._page_transition is not None:
+            self._page_transition.stop()
+            self._page_transition.deleteLater()
+            self._page_transition = None
+        if self._transition_overlay is not None:
+            self._transition_overlay.hide()
+            self._transition_overlay.deleteLater()
+            self._transition_overlay = None
+        previous = self._page_stack.currentWidget()
+        if not self.isVisible() or previous is None or reduce_motion():
+            self._page_stack.setCurrentWidget(page)
+            return
+        outgoing = previous.grab()
+        self._page_stack.setCurrentWidget(page)
+        incoming = page.grab()
+        opening = page is self._settings_page
+        main, settings = (outgoing, incoming) if opening else (incoming, outgoing)
+        overlay = _PaneTransition(
+            self._page_stack,
+            main,
+            settings,
+            opening=opening,
+            color=workspace_surfaces(self._dark)[0],
+        )
+        overlay.setGeometry(self._page_stack.rect())
+        self._transition_overlay = overlay
+        overlay.show()
+        overlay.raise_()
+        animation = QVariantAnimation(self)
+        animation.setDuration(180)
+        animation.setStartValue(0.0)
+        animation.setEndValue(1.0)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        animation.valueChanged.connect(overlay.set_progress)
+        animation.finished.connect(lambda: self._finish_page_transition(animation, overlay))
+        self._page_transition = animation
+        animation.start()
+
+    def _finish_page_transition(self, animation: QVariantAnimation, overlay: QWidget) -> None:
+        if self._page_transition is animation:
+            self._page_transition = None
+            self._transition_overlay = None
+        overlay.hide()
+        overlay.deleteLater()
+        animation.deleteLater()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._place_resize_grips()
+        if getattr(self, "_transition_overlay", None) is not None:
+            self._transition_overlay.setGeometry(self._page_stack.rect())
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(workspace_surfaces(getattr(self, "_dark", True))[0]))
+        radius = 0 if self.isMaximized() or self.isFullScreen() else 9
+        painter.drawRoundedRect(QRectF(self.rect()), radius, radius)
+
+    def set_busy_guard(self, guard) -> None:
+        self._busy_guard = guard
+
+    def set_close_guard(self, guard) -> None:
+        self._close_guard = guard
+
+    def enable_system_tray(self, available) -> None:
+        """Route ordinary window closes through the tray while the app is running."""
+        self._tray_available = available
+
+    def restore_from_tray(self) -> None:
+        self._hidden_to_tray = False
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def close_for_exit(self) -> bool:
+        """Run the existing shutdown guards for an explicit tray Exit."""
+        self._exit_requested = True
+        if self.close():
+            return True
+        self._exit_requested = False
+        return False
+
+    def closeEvent(self, event) -> None:
+        if self._tray_available is not None and not self._exit_requested:
+            if not self._tray_available():
+                QMessageBox.warning(
+                    self,
+                    translate("System tray unavailable"),
+                    translate(
+                        "Munshi could not find a system tray. Keep the window open or "
+                        "restore the Windows notification area before minimizing."
+                    ),
+                )
+            else:
+                self._hidden_to_tray = True
+                self.hide()
+            event.ignore()
+            return
+        if self._busy_guard():
+            QMessageBox.information(
+                self,
+                translate("Munshi is busy"),
+                translate("Finish or cancel the current request before closing."),
+            )
+            event.ignore()
+            return
+        if not self._close_guard():
+            event.ignore()
+            return
+        super().closeEvent(event)
+
+    def _refresh_conversations(self) -> bool:
+        if self._conversation_history is None:
+            return True
+        try:
+            conversations = self._conversation_history.list_conversations()
+            current = self._conversation_history.current_id()
+            with QSignalBlocker(self.conversation_list):
+                self.conversation_list.clear()
+                for conversation_id, title, _ in conversations:
+                    item = QListWidgetItem(title)
+                    item.setData(Qt.ItemDataRole.UserRole, conversation_id)
+                    self.conversation_list.addItem(item)
+                    if conversation_id == current:
+                        self.conversation_list.setCurrentItem(item)
+                self.empty_conversations_label.setVisible(not conversations)
+            return True
+        except HistoryStorageError:
+            self.empty_conversations_label.hide()
+            self.show_notice("Conversation history", "Could not load conversations. Collapse and expand Conversations to retry.")
+            return False
+
+    def _display_current_conversation(self) -> None:
+        if self._conversation_history is None:
+            return
+        try:
+            messages = self._conversation_history.messages_with_timestamps(
+                self._conversation_history.current_id()
+            )
+            self.delete_button.setVisible(bool(messages))
+            item = self.conversation_list.currentItem()
+            title = item.text() if messages and item else ""
+            self.transcript_label.setText(title)
+            self.transcript_label.setVisible(bool(title))
+            self.answer_text.setPlainText(
+                "\n\n".join(
+                    f"{translate('You') if role == 'user' else PRODUCT_NAME}: {content}"
+                    for role, content, _timestamp in messages
+                )
+            )
+            self._render_messages(messages)
+            self._set_diagnostics_directory(None)
+        except HistoryStorageError:
+            self.show_notice("Conversation history", "Could not load this conversation.")
+
+    def _activity_conversation(self):
+        if self._conversation_history is None:
+            return "temporary"
+        return self._conversation_history.current_id()
+
+    def begin_activity(self, request_id: str, request_text: str | None = None) -> None:
+        """Start a live request trace without changing the conversation database."""
+        messages = []
+        try:
+            if self._conversation_history is not None:
+                conversation = self._conversation_history.ensure_current()
+                messages = list(self._conversation_history.messages_with_timestamps(conversation))
+            else:
+                conversation = "temporary"
+        except HistoryStorageError:
+            conversation = "temporary"
+        record = {
+            "request_id": request_id,
+            "position": len(messages),
+            "events": [],
+            "expanded": True,
+            "completed": False,
+        }
+        self._activity_records.setdefault(conversation, []).append(record)
+        if request_text:
+            messages.append(("user", request_text, datetime.now().astimezone().isoformat()))
+        self._render_messages(messages, activity_conversation=conversation)
+
+    def append_activity(self, request_id: str, payload: object) -> None:
+        """Receive a completed model response or capture on the UI thread."""
+        if not isinstance(payload, dict):
+            return
+        for records in self._activity_records.values():
+            record = next((item for item in records if item["request_id"] == request_id), None)
+            if record is not None:
+                record["events"].append(payload)
+                panel = self._activity_panels.get(request_id)
+                if panel is not None and isValid(panel):
+                    self._append_activity_row(panel._activity_content_layout, payload)
+                    QTimer.singleShot(
+                        0,
+                        lambda: self.message_scroll.verticalScrollBar().setValue(
+                            self.message_scroll.verticalScrollBar().maximum()
+                        ),
+                    )
+                return
+
+    def show_approval_card(self, title: str, detail: str, decide) -> None:
+        """Ask for one action inside the current conversation."""
+        self.clear_approval_card()
+        card = _ActivityResponseSurface(self._dark)
+        card.setObjectName("inlineApprovalCard")
+        card.setMaximumWidth(CONTROL_SIZE.approval_card_max_width)
+        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(WINDOW.approval_card_horizontal, WINDOW.approval_card_vertical, WINDOW.approval_card_horizontal, WINDOW.approval_card_vertical)
+        layout.setSpacing(WINDOW.approval_card_gap)
+        heading = QLabel(translate("Approval needed"))
+        heading.setObjectName("inlineApprovalHeading")
+        heading.setStyleSheet(f"font-weight: {TYPE.semibold};")
+        layout.addWidget(heading)
+        action = QLabel(translate(title))
+        action.setTextFormat(Qt.TextFormat.PlainText)
+        action.setWordWrap(True)
+        action.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        action.setStyleSheet(f"font-weight: {TYPE.semibold};")
+        layout.addWidget(action)
+        description = QLabel(detail)
+        description.setTextFormat(Qt.TextFormat.PlainText)
+        description.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        description.setWordWrap(True)
+        description.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        description.setObjectName("inlineApprovalDetail")
+        layout.addWidget(description)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(SPACING.compact)
+        deny = QPushButton(translate("Deny"))
+        deny.setObjectName("denyApproval")
+        allow = QPushButton(translate("Allow once"))
+        allow.setObjectName("allowApproval")
+        deny.clicked.connect(lambda: decide(False))
+        allow.clicked.connect(lambda: decide(True))
+        buttons.addWidget(deny)
+        buttons.addWidget(allow)
+        buttons.addStretch(1)
+        layout.addLayout(buttons)
+        self._approval_card = card
+        self.message_layout.insertWidget(max(0, self.message_layout.count() - 1), card)
+        card.show()
+        QTimer.singleShot(
+            0,
+            lambda: self.message_scroll.verticalScrollBar().setValue(
+                self.message_scroll.verticalScrollBar().maximum()
+            ),
+        )
+
+    def clear_approval_card(self) -> None:
+        card, self._approval_card = self._approval_card, None
+        if card is not None and isValid(card):
+            self.message_layout.removeWidget(card)
+            card.hide()
+            card.deleteLater()
+
+    def _activity_panel(self, record) -> QWidget:
+        panel = QWidget()
+        panel.setObjectName("activityStream")
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(WINDOW.activity_horizontal, 0, WINDOW.activity_horizontal, WINDOW.activity_bottom)
+        layout.setSpacing(SPACING.icon_gap)
+        heading = _ActivityToggle(translate("Activity"), record.get("expanded", True))
+        layout.addWidget(heading, 0, Qt.AlignmentFlag.AlignLeft)
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(SPACING.icon_gap)
+        content.setVisible(heading.isChecked())
+        layout.addWidget(content)
+
+        def set_expanded(expanded):
+            record["expanded"] = expanded
+            content.setVisible(expanded)
+
+        heading.toggled.connect(set_expanded)
+        panel._activity_toggle = heading
+        panel._activity_content_layout = content_layout
+        for event in record["events"]:
+            self._append_activity_row(content_layout, event, animate=False)
+        self._activity_panels[record["request_id"]] = panel
+        return panel
+
+    def finish_activity(self, request_id: str | None) -> None:
+        """Collapse a completed stream once while preserving later user choices."""
+        if not request_id:
+            return
+        for records in self._activity_records.values():
+            record = next((item for item in records if item["request_id"] == request_id), None)
+            if record is not None:
+                if record.get("completed"):
+                    return
+                record["completed"] = True
+                if self._request_usage_provider is not None:
+                    try:
+                        usage = self._request_usage_provider(request_id)
+                    except (OSError, ValueError):
+                        usage = None
+                    if usage:
+                        record["usage"] = usage
+                        widget = record.get("_usage_widget")
+                        if widget is not None and isValid(widget):
+                            widget.set_usage(usage)
+                record["expanded"] = False
+                panel = self._activity_panels.get(request_id)
+                if panel is not None and isValid(panel):
+                    panel._activity_toggle.setChecked(False)
+                return
+
+    def _append_activity_row(self, layout, payload: dict, *, animate=True) -> None:
+        kind = payload.get("type")
+        if kind == "companion_message":
+            text = str(payload.get("text", "")).strip()
+            if not text:
+                return
+            layout._last_screenshot_stack = None
+            label = QLabel(text)
+            label.setObjectName("messageRole")
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setWordWrap(True)
+            layout.addWidget(label, 0, Qt.AlignmentFlag.AlignLeft)
+        elif kind == "screenshot":
+            path = payload.get("image_bytes") or payload.get("path")
+            if not path:
+                return
+            filename = str(payload.get("filename", ""))
+            match = re.search(r"display-(\d+)", filename, re.IGNORECASE)
+            label = str(
+                payload.get("label")
+                or (
+                    translate("Monitor {number}", number=int(match.group(1)))
+                    if match
+                    else translate("App")
+                )
+            )
+            is_monitor = bool(match or re.fullmatch(r"Monitor\s+\d+", label, re.IGNORECASE))
+            capture_options = {"monitor": is_monitor, "process_id": payload.get("process_id")}
+            stack = getattr(layout, "_last_screenshot_stack", None)
+            if stack is None:
+                stack = ActivityScreenshotStack(self._phosphor_icon, self._dark)
+                if not stack.add_capture(path, label, animate=False, **capture_options):
+                    stack.deleteLater()
+                    return
+                layout.addWidget(stack, 0, Qt.AlignmentFlag.AlignLeft)
+                layout._last_screenshot_stack = stack
+            else:
+                stack.add_capture(
+                    path, label, animate=animate and not reduce_motion(), **capture_options
+                )
+        elif kind in {"model_response", "decision_response"}:
+            stage = str(payload.get("stage", "model")).replace("_", " ")
+            if kind == "model_response":
+                output = {
+                    key: payload[key] for key in ("content", "tool_calls") if payload.get(key)
+                }
+                calls = payload.get("tool_calls")
+                if isinstance(calls, list):
+                    names = [
+                        str(call.get("name", "")).replace("_", " ")
+                        for call in calls
+                        if isinstance(call, dict) and call.get("name")
+                    ]
+                    if names:
+                        stage += " - " + ", ".join(names[:3])
+            else:
+                response = payload.get("response")
+                if isinstance(response, dict):
+                    output = {
+                        key: response[key]
+                        for key in ("answers", "results", "output")
+                        if key in response
+                    }
+                    choices = response.get("choices")
+                    if isinstance(choices, list):
+                        output["choices"] = [
+                            {
+                                key: message[key]
+                                for key in ("content", "tool_calls")
+                                if key in message
+                            }
+                            for choice in choices
+                            if isinstance(choice, dict)
+                            if isinstance((message := choice.get("message")), dict)
+                        ]
+                else:
+                    output = response
+            if not output:
+                return
+            layout._last_screenshot_stack = None
+            text = json.dumps(output, ensure_ascii=False, indent=2, default=str)
+            if len(text) > 12000:
+                text = text[:12000] + "\n" + translate("... See diagnostics for the full response.")
+            toggle = QPushButton(translate("Model response - {stage}", stage=stage))
+            toggle.setCheckable(True)
+            toggle.setObjectName("activityToggle")
+            detail = QPlainTextEdit()
+            detail.setReadOnly(True)
+            detail.setPlainText(text)
+            detail.setMaximumHeight(180)
+            detail.setStyleSheet("QPlainTextEdit { background: transparent; border: none; }")
+            surface = _ActivityResponseSurface(self._dark)
+            surface_layout = QVBoxLayout(surface)
+            surface_layout.setContentsMargins(10, 10, 10, 10)
+            surface_layout.addWidget(detail)
+            surface.hide()
+            toggle.toggled.connect(surface.setVisible)
+            layout.addWidget(toggle, 0, Qt.AlignmentFlag.AlignLeft)
+            layout.addWidget(surface)
+        elif kind == "event":
+            event = payload.get("event")
+            if event == "approval_requested":
+                layout._last_screenshot_stack = None
+                row = QWidget()
+                row.setObjectName("activityPermission")
+                row_layout = QHBoxLayout(row)
+                row_layout.setContentsMargins(0, 0, 0, 0)
+                row_layout.setSpacing(round(8 * self._ui_zoom))
+                icon = QLabel()
+                size = round(16 * self._ui_zoom)
+                icon.setPixmap(self._phosphor_icon("hand-palm", muted=True).pixmap(size, size))
+                label = QLabel(translate("Requested permission"))
+                label.setObjectName("messageRole")
+                row_layout.addWidget(icon)
+                row_layout.addWidget(label)
+                layout.addWidget(row, 0, Qt.AlignmentFlag.AlignLeft)
+                return
+            if event == "planner_tool_choice_explained":
+                text = str(payload.get("explanation", ""))
+            elif event == "llm_call_started":
+                text = translate("Asking {model}...", model=payload.get("model_id", "the model"))
+            elif event == "llm_retry_scheduled":
+                text = translate("Retrying the model request...")
+            elif event == "llm_call_failed":
+                text = translate("The model request failed.")
+            else:
+                return
+            layout._last_screenshot_stack = None
+            label = QLabel(text)
+            label.setObjectName("messageRole")
+            label.setWordWrap(True)
+            layout.addWidget(label)
+
+    def _render_messages(self, messages, *, activity_conversation=None) -> None:
+        conversation = activity_conversation or self._activity_conversation()
+        records = self._activity_records.get(conversation, [])
+        self._activity_panels.clear()
+        self._empty_activation_hint = None
+        while self.message_layout.count():
+            item = self.message_layout.takeAt(0)
+            if item.widget() is not None:
+                item.widget().hide()
+                if (
+                    item.widget() is not self.diagnostics_container
+                    and item.widget() is not self._approval_card
+                ):
+                    item.widget().deleteLater()
+        if not messages and not records:
+            self.message_layout.addStretch(1)
+            heading = QLabel(translate("What can I help you do?"))
+            heading.setObjectName("emptyTitle")
+            heading.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.message_layout.addWidget(heading)
+            hint = _ActivationHint()
+            hint.set_gesture(self._activation_gesture_provider(), self._microphone_available)
+            self._empty_activation_hint = hint
+            self.message_layout.addWidget(hint, 0, Qt.AlignmentFlag.AlignHCenter)
+            examples = _ExampleActions()
+            examples.setObjectName("exampleActions")
+            examples.setMaximumWidth(820)
+            example_layout = WrappingButtonLayout(center_rows=True)
+            examples.setLayout(example_layout)
+            for title, request, icon in _EXAMPLE_ACTIONS:
+                button = _ExampleButton(translate(title))
+                button.setObjectName("exampleAction")
+                button.setProperty("languageSource", title)
+                button.setProperty("exampleIcon", icon)
+                button.setIcon(self._phosphor_icon(icon, muted=True))
+                button.setIconSize(QSize(round(16 * self._ui_zoom), round(16 * self._ui_zoom)))
+                button.clicked.connect(
+                    lambda _checked=False, text=request: self._queue_example(text)
+                )
+                example_layout.addWidget(button)
+            self.message_layout.addWidget(examples, 0, Qt.AlignmentFlag.AlignHCenter)
+            if self._approval_card is not None and isValid(self._approval_card):
+                self.message_layout.addWidget(self._approval_card)
+                self._approval_card.show()
+            self.message_layout.addStretch(1)
+            return
+        inserted = set()
+        for index, message in enumerate(messages):
+            matched_record = None
+            role, content = message[:2]
+            timestamp = message[2] if len(message) > 2 else None
+            for record in records:
+                if role == "assistant" and index == record["position"] + 1:
+                    matched_record = record
+                    self.message_layout.addWidget(self._activity_panel(record))
+                    inserted.add(record["request_id"])
+            row = QWidget()
+            row.setObjectName("messageRow")
+            row.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            if role == "user":
+                row_layout.addStretch(1)
+            background = feature_color("user_message", self._dark)
+            label = _MessageBubble(content, background) if role == "user" else QLabel(content)
+            label.setObjectName("userMessage" if role == "user" else "assistantMessage")
+            if role == "user":
+                foreground = feature_color("user_message_text", self._dark)
+                label.setStyleSheet(
+                    f"background: transparent; color: {foreground}; padding: 14px 16px;"
+                )
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            label.setWordWrap(True)
+            label.setMaximumWidth(
+                min(680, max(150, self.fontMetrics().horizontalAdvance(content) + 40))
+            )
+            if role == "user":
+                row_layout.addWidget(_UserMessage(self, label, content, timestamp))
+            else:
+                response = _AssistantMessage(label, self._dark)
+                if matched_record is not None:
+                    matched_record["_usage_widget"] = response
+                    if matched_record.get("usage"):
+                        response.set_usage(matched_record["usage"])
+                row_layout.addWidget(response, 3)
+            if role != "user":
+                row_layout.addStretch(1)
+            self.message_layout.addWidget(row)
+        for record in records:
+            if record["request_id"] not in inserted:
+                self.message_layout.addWidget(self._activity_panel(record))
+        if self._approval_card is not None and isValid(self._approval_card):
+            self.message_layout.addWidget(self._approval_card)
+            self._approval_card.show()
+        self.message_layout.addStretch(1)
+        from PySide6.QtCore import QTimer
+
+        QTimer.singleShot(
+            0,
+            lambda: self.message_scroll.verticalScrollBar().setValue(
+                self.message_scroll.verticalScrollBar().maximum()
+            ),
+        )
+
+    def _select_conversation(self, current, _previous) -> None:
+        if current is not None and self._conversation_history is not None:
+            if self._busy_guard():
+                self.show_notice(
+                    "Request in progress",
+                    "Wait for the current request to finish before switching conversations.",
+                )
+                self._refresh_conversations()
+                return
+            try:
+                if self._conversation_history.select(current.data(Qt.ItemDataRole.UserRole)):
+                    self._display_current_conversation()
+            except HistoryStorageError:
+                self.show_notice("Conversation history", "Could not open this conversation.")
+
+    def _new_conversation(self) -> None:
+        if self._conversation_history is not None:
+            if self._busy_guard():
+                self.show_notice(
+                    "Request in progress",
+                    "Wait for the current request to finish before starting a conversation.",
+                )
+                return
+            self._conversation_history.new_conversation()
+            self.conversation_list.clearSelection()
+            self._display_current_conversation()
+            self.request_input.setFocus()
+
+    def _delete_conversation(self) -> None:
+        if self._conversation_history is None or self._busy_guard():
+            return
+        conversation_id = self._conversation_history.current_id()
+        if conversation_id is None or self.conversation_list.currentItem() is None:
+            return
+        if (
+            QMessageBox.question(
+                self,
+                translate("Delete conversation"),
+                translate(
+                    "Delete this conversation from this device? Request diagnostics "
+                    "are kept separately."
+                ),
+            )
+            != QMessageBox.StandardButton.Yes
+        ):
+            return
+        try:
+            self._conversation_history.delete(conversation_id)
+        except HistoryStorageError:
+            self.show_notice("Conversation history", "Could not delete this conversation.")
+            return
+        self._refresh_conversations()
+        self._display_current_conversation()
+
+    def _queue_example(self, text: str) -> None:
+        self.text_request_submitted.emit(translate(text))
+
+    def _edit_user_message(self, text: str) -> None:
+        self.request_input.setPlainText(text)
+        self.request_input.setFocus()
+        self.request_input.moveCursor(QTextCursor.MoveOperation.End)
+
+    def _queue_request(self) -> None:
+        text = self.request_input.toPlainText().strip()
+        if text:
+            if len(text) > 2000:
+                self.show_notice("Message too long", "Enter 2,000 characters or fewer.")
+                return
+            if self._task_active and self._busy_behavior_provider() == "steer":
+                self.steer_text_submitted.emit(text)
+            elif not self._task_active and not self._stopping and not self._pending_requests:
+                self.immediate_text_submitted.emit(text)
+            else:
+                self.text_request_submitted.emit(text)
+            self.request_input.clear()
+
+    def show_notice(
+        self,
+        title: str,
+        detail: str,
+        diagnostics_directory: str | None = None,
+    ) -> None:
+        """Keep request failures and recording outcomes visible until the user closes them."""
+        self.show_workspace()
+        localized_title = translate(title)
+        self.setWindowTitle(f"{PRODUCT_NAME} - {localized_title}")
+        self.transcript_label.setText(localized_title)
+        self.transcript_label.show()
+        self.answer_text.setPlainText(translate(detail))
+        self._render_messages((("assistant", translate(detail)),))
+        self._set_diagnostics_directory(diagnostics_directory)
+        if self._hidden_to_tray:
+            return
+        self.show()
+        self.workspace_presented.emit()
+        self.raise_()
+        self.activateWindow()
+
+    def _set_diagnostics_directory(self, directory: str | None) -> None:
+        self._diagnostics_directory = directory
+        self.message_layout.removeWidget(self.diagnostics_container)
+        self.diagnostics_container.hide()
+        self.copy_diagnostics_path_button.setText(translate("answer.copy_path"))
+        self.copy_diagnostics_path_button.setToolTip(translate("answer.copy_path_action_tooltip"))
+        if directory is None:
+            self.open_diagnostics_button.setEnabled(False)
+            self.open_timeline_button.setEnabled(False)
+            self.copy_diagnostics_path_button.setEnabled(False)
+            return
+        self.open_diagnostics_button.setToolTip(directory)
+        self.open_diagnostics_button.setEnabled(True)
+        self.open_timeline_button.setEnabled((Path(directory) / "timeline.md").is_file())
+        self.copy_diagnostics_path_button.setEnabled(True)
+        self.message_layout.insertWidget(
+            max(0, self.message_layout.count() - 1),
+            self.diagnostics_container,
+            alignment=Qt.AlignmentFlag.AlignLeft,
+        )
+        self.diagnostics_container.show()
+
+    def _open_diagnostics_folder(self) -> None:
+        if self._diagnostics_directory is not None:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self._diagnostics_directory))
+
+    def _open_timeline(self) -> None:
+        if self._diagnostics_directory is None:
+            return
+        timeline_path = Path(self._diagnostics_directory) / "timeline.md"
+        if timeline_path.is_file():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(timeline_path)))
+
+    def _copy_diagnostics_path(self) -> None:
+        if self._diagnostics_directory is None:
+            return
+        QApplication.clipboard().setText(self._diagnostics_directory)
+        self.copy_diagnostics_path_button.setText(translate("answer.copied"))
+        self.copy_diagnostics_path_button.setToolTip(translate("answer.copy_path_tooltip"))

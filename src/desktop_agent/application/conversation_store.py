@@ -1,0 +1,33 @@
+"""Backend-independent contract for conversation history."""
+
+from dataclasses import dataclass
+from typing import Protocol
+
+
+class HistoryStorageError(Exception):
+    """A conversation store could not complete an operation."""
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationMessage:
+    """Stable identity and text for one persisted conversation message."""
+
+    id: str
+    role: str
+    content: str
+    created_at: str
+
+
+class ConversationStore(Protocol):
+    """Persist completed turns and manage the active conversation."""
+
+    def current_id(self) -> str | None: ...
+    def new_conversation(self) -> str: ...
+    def ensure_current(self) -> str: ...
+    def select(self, conversation_id: str) -> bool: ...
+    def list_conversations(self) -> list[tuple[str, str, str]]: ...
+    def messages(self, conversation_id: str, *, limit: int | None = None) -> list[tuple[str, str]]: ...
+    def messages_with_timestamps(self, conversation_id: str) -> list[tuple[str, str, str]]: ...
+    def message_records(self, conversation_id: str) -> list[ConversationMessage]: ...
+    def append_turn(self, conversation_id: str, request: str, answer: str) -> None: ...
+    def delete(self, conversation_id: str) -> None: ...

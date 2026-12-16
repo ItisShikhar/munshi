@@ -1,0 +1,245 @@
+"""Shared logical-pixel metrics for Munshi's reusable UI patterns.
+
+Colors live in theme.py. Reusable component appearance and layout values are
+grouped here, including values unique to a component. Values are unscaled;
+existing UI zoom is applied by the consuming widgets.
+"""
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Spacing:
+    micro: int = 2
+    related: int = 4
+    icon_gap: int = 6
+    medium: int = 12
+    compact: int = 8
+    standard: int = 16
+    settings_section: int = 48
+    settings_page_horizontal: int = 32
+    settings_page_vertical: int = 26
+    sidebar_horizontal: int = 12
+    sidebar_top: int = 22
+    sidebar_bottom: int = 12
+    sidebar_item_gap: int = 8
+    message_horizontal: int = 8
+    message_vertical: int = 16
+    message_gap: int = 20
+    composer_horizontal: int = 8
+    composer_top: int = 10
+    composer_bottom: int = 8
+    control_horizontal: int = 12
+    control_vertical: int = 8
+    settings_button_horizontal: int = 11
+    settings_button_vertical: int = 5
+    keycap_horizontal: int = 5
+    keycap_vertical: int = 1
+    input_horizontal: int = 9
+    input_vertical: int = 6
+
+
+@dataclass(frozen=True)
+class Typography:
+    body: int = 13
+    keycap_family: str = "Consolas"
+    keycap_size: int = 12
+    supporting: int = 12
+    metadata: int = 11
+    section_heading: int = 14
+    page_heading: int = 17
+    title: int = 22
+    medium: int = 500
+    semibold: int = 600
+    bold: int = 700
+    dialog_heading: int = 20
+    dialog_heading_weight: int = 650
+    conversation_heading: int = 15
+    tiny: int = 10
+
+
+@dataclass(frozen=True)
+class Corners:
+    window: int = 9
+    panel: int = 16
+    squircle: int = 14
+    sidebar_item: int = 18
+    input: int = 5
+    settings_button: int = 11
+    spinbox: int = 8
+    button: int = 9
+    menu: int = 8
+    menu_item: int = 5
+    circular_button: int = 16
+    toast: int = 10
+    keycap: int = 4
+    dropdown_item: int = 6
+
+
+@dataclass(frozen=True)
+class ControlSize:
+    compact_icon_padding: int = 5
+    composer_button: int = 32
+    composer_input_height: int = 60
+    composer_waveform_height: int = 30
+    switch_width: int = 40
+    switch_height: int = 26
+    delete_button: int = 36
+    warmup_spinner: int = 14
+    warmup_footer: int = 32
+    sidebar_brand_width: int = 150
+    sidebar_brand_height: int = 29
+    response_brand_width: int = 162
+    response_brand_height: int = 28
+    action_button: int = 26
+    microphone_meter_height: int = 24
+    sidebar_default_width: int = 250
+    activation_order_height: int = 168
+    title_bar_height: int = 32
+    title_bar_sidebar_width: int = 38
+    title_bar_button_width: int = 44
+    title_bar_button_inset: int = 8
+    overflow_button: int = 30
+    about_icon: int = 16
+    reorder_item_height: int = 44
+    approval_card_max_width: int = 640
+
+
+@dataclass(frozen=True)
+class DialogMetrics:
+    minimum_width: int = 480
+    outer_padding: int = 24
+    gap: int = 14
+    panel_horizontal: int = 18
+    panel_vertical: int = 14
+    icon_gap: int = 12
+    icon_size: int = 24
+    button_horizontal: int = 18
+    button_vertical: int = 9
+
+
+@dataclass(frozen=True)
+class ToastMetrics:
+    horizontal_padding: int = 7
+    vertical_padding: int = 5
+    text_vertical_padding: int = 2
+    background_opacity: int = 230
+
+
+@dataclass(frozen=True)
+class TooltipMetrics:
+    max_text_width: int = 300
+    horizontal_padding: int = 10
+    vertical_padding: int = 6
+    shadow_offset: int = 2
+
+
+@dataclass(frozen=True)
+class ScreenshotMetrics:
+    width: int = 324
+    height: int = 222
+    navigation_button: int = 28
+    navigation_icon: int = 14
+
+
+@dataclass(frozen=True)
+class PointerTrailMetrics:
+    lifetime_seconds: float = 0.42
+    max_segments: int = 120
+    layers: tuple[tuple[int, int], ...] = ((14, 22), (8, 55), (3, 210))
+
+
+@dataclass(frozen=True)
+class SettingsMetrics:
+    sidebar_horizontal: int = 14
+    sidebar_top: int = 20
+    sidebar_bottom: int = 16
+    group_item_gap: int = 2
+    microphone_gap: int = 8
+    key_action_gap: int = 10
+    row_control_gap: int = 16
+    dropdown_item_vertical: int = 4
+    dropdown_item_horizontal: int = 10
+    dropdown_vertical: int = 6
+    dropdown_right: int = 27
+    dropdown_left: int = 11
+    dropdown_height: int = 18
+    slider_track_height: int = 6
+    slider_track_radius: int = 3
+    slider_thumb_size: int = 16
+    slider_thumb_radius: int = 9
+    slider_focused_thumb_size: int = 14
+    slider_thumb_margin: int = -6
+    dropdown_popup_padding: int = 5
+    model_popup_frame_allowance: int = 14
+
+
+@dataclass(frozen=True)
+class WindowMetrics:
+    content_horizontal: int = 16
+    content_vertical: int = 12
+    content_gap: int = 12
+    brand_gap: int = 6
+    conversation_indent: int = 10
+    conversation_chevron_size: int = 12
+    conversation_chevron_gap: int = 6
+    queue_horizontal: int = 8
+    queue_top: int = 2
+    queue_bottom: int = 16
+    queue_row_height: int = 38
+    shortcut_separator_gap: int = 3
+    menu_item_vertical: int = 7
+    menu_item_left: int = 12
+    menu_item_right: int = 28
+    title_bar_left_padding: int = 4
+    queue_action_gap: int = 8
+    menu_outer_padding: int = 5
+    approval_row_vertical: int = 6
+    approval_row_horizontal: int = 10
+    diagnostics_radius: int = 7
+    diagnostics_vertical: int = 6
+    diagnostics_horizontal: int = 8
+    about_outer: int = 28
+    about_bottom: int = 24
+    about_item_gap: int = 5
+    activation_hint_gap: int = 6
+    tooltip_left: int = 9
+    tooltip_right: int = 6
+    tooltip_vertical: int = 5
+    tooltip_gap: int = 7
+    empty_hint_vertical: int = 6
+    empty_hint_horizontal: int = 8
+    conversation_item_vertical: int = 1
+    conversation_item_horizontal: int = 10
+    nav_item_top: int = 7
+    nav_item_bottom: int = 8
+    queue_action_padding: int = 4
+    approval_menu_padding: int = 4
+    approval_heading_top: int = 4
+    approval_heading_horizontal: int = 8
+    approval_heading_bottom: int = 3
+    message_text_vertical: int = 8
+    message_text_horizontal: int = 2
+    menu_bar_vertical: int = 3
+    menu_bar_horizontal: int = 12
+    menu_separator_vertical: int = 5
+    menu_separator_horizontal: int = 8
+    approval_card_horizontal: int = 16
+    approval_card_vertical: int = 14
+    approval_card_gap: int = 10
+    activity_horizontal: int = 8
+    activity_bottom: int = 4
+
+
+SPACING = Spacing()
+TYPE = Typography()
+CORNERS = Corners()
+CONTROL_SIZE = ControlSize()
+
+DIALOG = DialogMetrics()
+TOAST = ToastMetrics()
+TOOLTIP = TooltipMetrics()
+SCREENSHOT = ScreenshotMetrics()
+POINTER_TRAIL = PointerTrailMetrics()
+SETTINGS = SettingsMetrics()
+WINDOW = WindowMetrics()

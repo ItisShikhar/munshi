@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Munshi companion - animation study</title>
+<style>
+  :root { color-scheme: dark; font-family: Inter, "Segoe UI", sans-serif; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #171717; color: #f2f1ef; min-height: 100vh;
+    display: grid; place-items: center; padding: 32px; }
+  main { width: min(900px, 100%); }
+  header { display: flex; justify-content: space-between; align-items: end; gap: 24px;
+    border-bottom: 1px solid #343332; padding-bottom: 22px; }
+  h1 { font-size: clamp(24px, 4vw, 40px); margin: 0; letter-spacing: -.04em; }
+  header p { color: #999795; margin: 8px 0 0; font-size: 14px; }
+  .tag { font-size: 11px; color: #b8b5b2; border: 1px solid #444240;
+    border-radius: 20px; padding: 7px 10px; white-space: nowrap; }
+  .stage { height: min(60vh, 500px); min-height: 340px; display: grid; place-items: center;
+    background: radial-gradient(ellipse at center, #242326 0%, #1c1b1c 70%);
+    border-radius: 20px; margin: 24px 0; overflow: hidden; }
+  canvas { width: min(440px, 90%, 50vh); min-width: 250px; aspect-ratio: 1; display: block; }
+  .controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .label { color: #9d9b99; font-size: 13px; margin-right: 8px; }
+  .motion-option { display: inline-flex; gap: 7px; align-items: center; color: #aaa8a5;
+    font-size: 13px; margin-left: 8px; cursor: pointer; }
+  .motion-option input { accent-color: #7777ff; }
+  button { color: #d2d0cd; border: 1px solid #403e3c; background: #272625;
+    border-radius: 12px; padding: 10px 15px; cursor: pointer; font: inherit; font-size: 13px; }
+  button:hover { background: #33312f; }
+  button[aria-pressed="true"] { background: #f1f0ec; border-color: #f1f0ec; color: #161616; }
+  button:focus-visible { outline: 2px solid #7777ff; outline-offset: 3px; }
+  .eye-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+    gap: 16px; margin-top: 24px; padding: 18px; border: 1px solid #393736;
+    border-radius: 16px; background: #211f1f; }
+  .eye-control { display: grid; gap: 10px; align-content: start; color: #d2d0cd; font-size: 13px; }
+  .eye-control span { display: flex; justify-content: space-between; gap: 8px; }
+  .eye-control output { color: #a5a3a0; font-variant-numeric: tabular-nums; }
+  input[type="range"] { width: 100%; margin: 0; accent-color: #7777ff; cursor: pointer; }
+  input[type="color"] { width: 100%; height: 24px; padding: 2px; background: #302e2d;
+    border: 1px solid #4a4846; border-radius: 7px; cursor: pointer; }
+  .pointer-study { margin-top: 30px; }
+  .pointer-study h2 { font-size: 18px; margin: 0 0 8px; }
+  .pointer-study p { color: #aaa8a5; font-size: 13px; line-height: 1.5; }
+  .pointer-stage { position: relative; height: 260px; border: 1px solid #393736;
+    border-radius: 18px; overflow: hidden; background: #211f1f; }
+  .pointer-stage canvas { width: 100%; height: 100%; min-width: 0; cursor: crosshair; }
+  .pointer-settings { display: flex; align-items: center; gap: 14px; margin-top: 14px; color: #aaa8a5; font-size: 13px; }
+  .pointer-settings input { max-width: 180px; }
+  .note { color: #888684; line-height: 1.5; font-size: 13px; margin-top: 20px; }
+  @media (max-width: 500px) { header { align-items: start; } .tag { display: none; } }
+</style>
+</head>
+<body>
+<main>
+  <header><div><h1>Munshi, in motion</h1><p>A little space companion with a soft side.</p></div>
+    <span class="tag">ANIMATION STUDY</span></header>
+  <div class="stage"><canvas id="mascot" aria-label="Animated Munshi companion"></canvas></div>
+  <div class="controls" role="group" aria-label="Companion expression">
+    <span class="label">Expression</span>
+    <button type="button" data-state="idle" aria-pressed="true">Relaxed</button>
+    <button type="button" data-state="curious" aria-pressed="false">Curious</button>
+    <button type="button" data-state="listening" aria-pressed="false">Listening</button>
+    <button type="button" data-state="thinking" aria-pressed="false">Thinking</button>
+    <button type="button" data-state="suspicious" aria-pressed="false">Suspicious</button>
+    <button type="button" data-state="confused" aria-pressed="false">Confused</button>
+    <button type="button" data-state="surprised" aria-pressed="false">Surprised</button>
+    <button type="button" data-state="happy" aria-pressed="false">Happy</button>
+    <button type="button" data-state="sad" aria-pressed="false">Sad</button>
+    <button type="button" data-state="frustrated" aria-pressed="false">Frustrated / Error</button>
+    <button type="button" data-state="sleepy" aria-pressed="false">Sleepy</button>
+    <button type="button" data-state="focused" aria-pressed="false">Focused</button>
+    <button type="button" data-state="scanning" aria-pressed="false">Searching</button>
+    <button type="button" id="blink">Blink</button>
+    <label class="motion-option"><input type="checkbox" id="motion-enabled"> Animate</label>
+    <button type="button" id="pause-animation" aria-pressed="false">Pause animation</button>
+    <button type="button" id="export-frame">Download SVG frame</button>
+  </div>
+  <div class="eye-controls" role="group" aria-label="Eye appearance">
+    <label class="eye-control"><span>Eye width <output id="eye-width-value">24</output></span>
+      <input id="eye-width" type="range" min="5" max="38" step="1" value="24"></label>
+    <label class="eye-control"><span>Eye height <output id="eye-height-value">40</output></span>
+      <input id="eye-height" type="range" min="10" max="68" step="1" value="40"></label>
+    <label class="eye-control"><span>Eye spacing <output id="eye-spacing-value">64</output></span>
+      <input id="eye-spacing" type="range" min="20" max="110" step="1" value="64"></label>
+    <label class="eye-control"><span>Eye color <output id="eye-color-value">#0100ff</output></span>
+      <input id="eye-color" type="color" value="#0100ff"></label>
+    <label class="eye-control"><span>Companion scale <output id="companion-scale-value">24 px</output></span>
+      <input id="companion-scale" type="range" min="2" max="150" step="0.1" value="13.2"></label>
+    <label class="eye-control"><span>Blue outline <input id="outline-enabled" type="checkbox" checked></span></label>
+    <label class="eye-control"><span>Outline at 24 px <output id="outline-width-value">1 px</output></span>
+      <input id="outline-width" type="range" min="1" max="16" step="1" value="1"></label>
+  </div>
+  <section class="pointer-study" aria-label="Responsive pointer movement preview">
+    <h2>Moving and clicking</h2>
+    <p>Click anywhere in the area to send Munshi to that point. The eyes look ahead, the body stretches and trails, then squishes on click.</p>
+    <div class="pointer-stage"><canvas id="pointer-demo" aria-label="Click to move the companion to a target"></canvas></div>
+    <div class="pointer-settings"><label for="demo-zoom">Preview zoom</label>
+      <input id="demo-zoom" type="range" min="1" max="5" step="0.25" value="3">
+      <output id="demo-zoom-value">3×</output><button id="demo-replay" type="button">Replay</button></div>
+    <p>At 1× the companion is its actual 24 px size. The movement preview is enlarged by default.</p>
+  </section>
+  <p class="note">Move your pointer around the preview. This is a visual prototype; the expression buttons let you review the animation.</p>
+</main>
+<script>
+(() => {
+  const canvas = document.querySelector('#mascot');
+  const ctx = canvas.getContext('2d');
+  const states = [...document.querySelectorAll('[data-state]')];
+  const eyeWidth = document.querySelector('#eye-width');
+  const eyeHeight = document.querySelector('#eye-height');
+  const eyeSpacing = document.querySelector('#eye-spacing');
+  const eyeColor = document.querySelector('#eye-color');
+  const companionScale = document.querySelector('#companion-scale');
+  const outlineEnabled = document.querySelector('#outline-enabled');
+  const outlineWidth = document.querySelector('#outline-width');
+  outlineEnabled.addEventListener('change', () => { outlineWidth.disabled = !outlineEnabled.checked; });
+  outlineWidth.addEventListener('input', () => {
+    document.querySelector('#outline-width-value').textContent = `${outlineWidth.value} px`;
+  });
+  [eyeWidth, eyeHeight, eyeSpacing, eyeColor].forEach(input => {
+    input.addEventListener('input', () => {
+      document.querySelector(`#${input.id}-value`).textContent = input.value;
+    });
+  });
+  function updateScaleLabel() {
+    const pixels = Math.round(182 * canvas.getBoundingClientRect().width / 440 * Number(companionScale.value) / 100);
+    document.querySelector('#companion-scale-value').textContent = `${companionScale.value}% · ${pixels} px`;
+  }
+  companionScale.addEventListener('input', updateScaleLabel);
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const motionEnabled = document.querySelector('#motion-enabled');
+  motionEnabled.checked = !reduceMotion.matches;
+  const pauseButton = document.querySelector('#pause-animation');
+  let paused = false, pausedAt = 0, lastRealFrame = performance.now();
+  let frameSnapshot = null;
+  pauseButton.addEventListener('click', () => {
+    paused = !paused;
+    const now = performance.now();
+    if (paused) pausedAt = now;
+    else {
+      const elapsed = now - pausedAt;
+      demoStarted += elapsed;
+      demoClickAt += elapsed;
+      lastRealFrame = now;
+    }
+    pauseButton.textContent = paused ? 'Resume animation' : 'Pause animation';
+    pauseButton.setAttribute('aria-pressed', String(paused));
+  });
+  let state = 'idle', nextBlink = 2.3, blinkAt = -100, mouseX = 0, mouseY = 0;
+  let xLook = 0, yLook = 0, start = performance.now(), previousFrame = start, animationTime = start;
+  let stateStartedAt = start, scanStartX = 0, scanStartY = 0, scaleInitialized = false;
+  function resize() {
+    const size = Math.max(1, Math.round(canvas.getBoundingClientRect().width));
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    canvas.width = Math.round(size * dpr); canvas.height = Math.round(size * dpr);
+    ctx.setTransform(dpr * size / 440, 0, 0, dpr * size / 440, 0, 0);
+    if (!scaleInitialized) {
+      companionScale.value = String(24 * 440 / (182 * canvas.getBoundingClientRect().width) * 100);
+      scaleInitialized = true;
+    }
+    updateScaleLabel();
+  }
+  addEventListener('resize', resize); resize();
+  states.forEach(button => button.addEventListener('click', () => {
+    scanStartX = xLook; scanStartY = yLook; stateStartedAt = animationTime;
+    state = button.dataset.state;
+    states.forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+  }));
+  document.querySelector('#blink').addEventListener('click', () => {
+    blinkAt = (animationTime - start) / 1000;
+  });
+  canvas.addEventListener('pointermove', event => {
+    const rect = canvas.getBoundingClientRect();
+    mouseX = Math.max(-1, Math.min(1, (event.clientX - rect.left - rect.width / 2) / (rect.width / 2)));
+    mouseY = Math.max(-1, Math.min(1, (event.clientY - rect.top - rect.height / 2) / (rect.height / 2)));
+  });
+  canvas.addEventListener('pointerleave', () => { mouseX = 0; mouseY = 0; });
+  function frame(now, schedule = true) {
+    const realDelta = Math.max(0, now - lastRealFrame);
+    lastRealFrame = now;
+    if (!paused) animationTime += realDelta;
+    now = animationTime;
+    const t = (now - start) / 1000;
+    const dt = Math.min(.05, Math.max(0, (now - previousFrame) / 1000));
+    previousFrame = now;
+    const animate = motionEnabled.checked;
+    const motion = animate ? t : 0;
+    ctx.clearRect(0, 0, 440, 440);
+    if (animate && t > nextBlink) {
+      blinkAt = t; nextBlink = t + 2.6 + (Math.sin(t * 1.4) + 1) * .8;
+    }
+    const bt = t - blinkAt;
+    let blink = 0;
+    if (bt >= 0 && bt < .075) {
+      const p = bt / .075;
+      blink = p * p * (3 - 2 * p);
+    } else if (bt >= .075 && bt < .23) {
+      const p = (bt - .075) / .155;
+      blink = (1 - p) ** 3;
+    }
+    const thinkingLook = state === 'thinking' && animate;
+    const scanningLook = state === 'scanning' && animate;
+    const scanTime = (now - stateStartedAt) / 1000;
+    if (scanningLook) {
+      const points = [[-11, -9], [11, -9], [11, 16], [-11, 16]];
+      const step = Math.floor(scanTime / .78);
+      const from = step === 0 ? [scanStartX, scanStartY] : points[(step - 1) % points.length];
+      const to = points[step % points.length];
+      const p = Math.min(1, (scanTime % .78) / .13);
+      const ease = 1 - (1 - p) ** 3;
+      xLook = from[0] + (to[0] - from[0]) * ease;
+      yLook = from[1] + (to[1] - from[1]) * ease;
+    } else {
+      const targetX = thinkingLook ? (Math.floor(motion / 1.55) % 2 ? 10 : -10) :
+        state === 'suspicious' ? 11 : state === 'confused' ? -5 :
+        ['focused', 'surprised', 'listening'].includes(state) ? 0 : mouseX * 7;
+      const targetY = thinkingLook ? -6 : state === 'sad' ? 11 :
+        state === 'confused' ? -5 : ['focused', 'surprised', 'listening'].includes(state) ? 0 : mouseY * 5;
+      const eyeEase = 1 - Math.exp(-(thinkingLook ? 30 : 20) * dt);
+      xLook += (targetX - xLook) * eyeEase;
+      yLook += (targetY - yLook) * eyeEase;
+    }
+    const upset = state === 'sad' || state === 'frustrated';
+    const shakePhase = scanTime % 1.8;
+    const shakeEnvelope = upset && animate && shakePhase < 1.05 ?
+      (1 - .65 * (shakePhase / 1.05) ** 2) : 0;
+    const shake = Math.sin(shakePhase * (state === 'frustrated' ? 32 : 24)) * shakeEnvelope;
+    const eyeShake = Math.sin(shakePhase * (state === 'frustrated' ? 39 : 30) + .6) * shakeEnvelope;
+    const bob = Math.sin(motion * 2.3) * 4;
+    const breath = Math.sin(motion * 2.8);
+    ctx.save(); ctx.translate(220 + shake * (state === 'frustrated' ? 9 : 5), 220 + bob);
+    const scale = Number(companionScale.value) / 100;
+    ctx.scale(scale, scale);
+    ctx.scale(1 + breath * .018, 1 - breath * .018);
+    const turnProgress = state === 'happy' && animate ? Math.min(1, scanTime / (1.3 / 3)) : 0;
+    const easedTurn = turnProgress < .5 ? 4 * turnProgress ** 3 : 1 - (-2 * turnProgress + 2) ** 3 / 2;
+    const turnAngle = easedTurn * Math.PI * 2;
+    const headX = xLook + shake * (state === 'frustrated' ? 22 : 16);
+    const headY = yLook;
+    const gazeDistance = Math.hypot(headX, headY);
+    // Listening turns the head left while the eyes look straight ahead.
+    const listeningTurn = animate ? 1 - (1 - Math.min(1, scanTime / .3)) ** 3 : 1;
+    const headAngle = state === 'listening' ? Math.PI / 4 * 1.3 * 1.25 * listeningTurn :
+      state === 'happy' ? turnAngle : Math.min(.65, gazeDistance * .036);
+    const headAxis = state === 'listening' ? Math.PI :
+      state === 'happy' || gazeDistance < .001 ? 0 : Math.atan2(headY, headX);
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath(); ctx.arc(0, 0, 91, 0, Math.PI * 2); ctx.fill();
+    if (outlineEnabled.checked) {
+      ctx.strokeStyle = eyeColor.value;
+      ctx.lineWidth = Number(outlineWidth.value) * 182 / 24;
+      ctx.stroke();
+    }
+    if (Math.cos(headAngle) < .9999) {
+      ctx.save(); ctx.beginPath(); ctx.arc(0, 0, 91, 0, Math.PI * 2); ctx.clip();
+      ctx.rotate(headAxis);
+      const direction = state === 'happy' && Math.sin(headAngle) < 0 ? -1 : 1;
+      ctx.fillStyle = eyeColor.value; ctx.beginPath(); ctx.moveTo(-direction * 91, -91);
+      for (let y = -91; y <= 91; y += 1) {
+        const edge = Math.sqrt(Math.max(0, 91 * 91 - y * y));
+        ctx.lineTo(-Math.cos(headAngle) * direction * edge, y);
+      }
+      ctx.lineTo(0, 91); ctx.lineTo(-direction * 91, 91); ctx.closePath(); ctx.fill();
+      ctx.restore();
+    }
+    if (upset) {
+      ctx.save(); ctx.beginPath(); ctx.arc(0, 0, 91, 0, Math.PI * 2); ctx.clip();
+      const shade = ctx.createLinearGradient(0, -91, 0, 91);
+      shade.addColorStop(0, 'rgba(44, 48, 80, 0.10)');
+      shade.addColorStop(1, 'rgba(44, 48, 80, 0.02)');
+      ctx.fillStyle = shade; ctx.fillRect(-91, -91, 182, 182); ctx.restore();
+    }
+    ctx.save();
+    ctx.beginPath(); ctx.arc(0, 0, 91, 0, Math.PI * 2); ctx.clip();
+    const eyeTravel = Math.min(24, (state === 'frustrated' ? 2.5 : 1.5) * 182 / 24);
+    ctx.translate(state === 'happy' ? 0 : xLook + eyeShake * eyeTravel,
+                  state === 'happy' ? 0 : yLook + eyeShake * eyeTravel * .2);
+    ctx.fillStyle = eyeColor.value; ctx.strokeStyle = eyeColor.value; ctx.lineCap = 'round';
+    ctx.globalAlpha = state === 'sleepy' ? .35 : state === 'sad' ? .6 : 1;
+    const eyeY = state === 'thinking' ? -14.1 : -9.1;
+    const exportedEyes = [];
+    for (const side of [-1, 1]) {
+      let eyeX = side * Number(eyeSpacing.value) / 2;
+      let width = Number(eyeWidth.value) * (state === 'surprised' ? 1.12 : 1);
+      if (state === 'listening') {
+        // Foreshorten the pair and shift it with the turned head; the near eye
+        // stays slightly larger while both eyes continue looking forward.
+        eyeX = eyeX * (1 - .33 * listeningTurn) - Number(eyeSpacing.value) * .48 * listeningTurn;
+        width *= 1 - .10 * listeningTurn;
+        if (side < 0) width *= (1 - .15 * listeningTurn) * (1 - .05 * listeningTurn);
+      }
+      let foreshortening = 1;
+      let shakeX = 0, shakeY = 0, eyeScale = 1;
+      if (state === 'happy') {
+        const energy = animate ? (1 - turnProgress) ** 2 : 0;
+        eyeScale = 1 + .2 * energy;
+        width *= eyeScale;
+        shakeX = 1.2 * Math.sin(scanTime * 85) * energy;
+        shakeY = .8 * Math.cos(scanTime * 73) * energy;
+        const angle = Math.asin(Math.max(-.95, Math.min(.95, eyeX / 88))) +
+          turnAngle;
+        if (Math.cos(angle) <= 0) continue;
+        eyeX = 88 * Math.sin(angle);
+        foreshortening = Math.cos(angle);
+      }
+      ctx.save(); ctx.translate(eyeX + shakeX, shakeY); ctx.scale(foreshortening, 1);
+      let factor = 1;
+      if (state === 'listening' || state === 'curious') factor = 1.18;
+      else if (state === 'surprised') factor = 1.35;
+      else if (state === 'suspicious') factor = side < 0 ? .48 : .6;
+      else if (state === 'confused') factor = side < 0 ? 1.12 : .62;
+      else if (state === 'focused') factor = .62;
+      else if (state === 'frustrated') factor = .78;
+      if (state === 'listening' && side < 0) factor *= (1 - .1 * listeningTurn) * (1 - .05 * listeningTurn);
+      const baseHeight = Number(eyeHeight.value) * factor * eyeScale;
+      const height = Math.max(2, baseHeight * (1 - blink));
+      exportedEyes.push({x: eyeX + shakeX, y: shakeY, width, height, eyeY, foreshortening});
+      ctx.beginPath(); ctx.roundRect(-width / 2, eyeY - height / 2, width, height, width / 2); ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore(); ctx.restore(); ctx.globalAlpha = 1;
+    frameSnapshot = {
+      state, xLook, yLook, eyeShake, eyeTravel, headAngle, headAxis,
+      breath, upset, eyes: exportedEyes, color: eyeColor.value,
+      opacity: state === 'sleepy' ? .35 : state === 'sad' ? .6 : 1,
+      outline: outlineEnabled.checked ? Number(outlineWidth.value) * 182 / 24 : 0,
+    };
+    if (schedule) requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  // Interactive pointer-motion study, kept separate from the expression preview.
+  const demo = document.querySelector('#pointer-demo');
+  const demoCtx = demo.getContext('2d');
+  const demoZoom = document.querySelector('#demo-zoom');
+  const zoomValue = document.querySelector('#demo-zoom-value');
+  let demoWidth = 1, demoHeight = 1, demoPosition = {x: 70, y: 130};
+  let demoFrom = {...demoPosition}, demoTo = {...demoPosition};
+  let demoStarted = 0, demoLast = performance.now(), demoLastX = demoPosition.x, demoLastY = demoPosition.y;
+  let demoVx = 0, demoVy = 0, demoClickAt = -10000, demoMoving = false;
+  function resizeDemo() {
+    const rect = demo.getBoundingClientRect();
+    demoWidth = rect.width; demoHeight = rect.height;
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    demo.width = Math.round(rect.width * dpr); demo.height = Math.round(rect.height * dpr);
+    demoCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  function moveDemo(x, y, now = performance.now()) {
+    demoFrom = {...demoPosition}; demoTo = {x, y}; demoStarted = now; demoMoving = true;
+  }
+  demo.addEventListener('pointerdown', event => {
+    const rect = demo.getBoundingClientRect();
+    moveDemo(event.clientX - rect.left, event.clientY - rect.top);
+  });
+  document.querySelector('#demo-replay').addEventListener('click', () => {
+    demoPosition = {x: 55, y: demoHeight * .65};
+    demoLastX = demoPosition.x; demoLastY = demoPosition.y;
+    demoVx = demoVy = 0;
+    moveDemo(Math.max(60, demoWidth - 160), demoHeight * .42);
+  });
+  demoZoom.addEventListener('input', () => { zoomValue.textContent = `${demoZoom.value}×`; });
+  addEventListener('resize', resizeDemo); resizeDemo();
+  demoPosition = {x: 55, y: demoHeight * .65};
+  demoLastX = demoPosition.x; demoLastY = demoPosition.y;
+  moveDemo(Math.max(60, demoWidth - 160), demoHeight * .42);
+  function pointerFrame(now) {
+    if (paused) { demoLast = now; requestAnimationFrame(pointerFrame); return; }
+    const dt = Math.max(.001, Math.min(.1, (now - demoLast) / 1000)); demoLast = now;
+    if (demoMoving) {
+      const t = Math.min(1, (now - demoStarted) / 1000);
+      const eased = 1 - (1 - t) ** 3;
+      const dx = demoTo.x - demoFrom.x, dy = demoTo.y - demoFrom.y;
+      const length = Math.hypot(dx, dy) || 1, arc = Math.min(55, length * .15);
+      demoPosition = {x: demoFrom.x + dx * eased - dy / length * arc * 4 * eased * (1 - eased),
+                      y: demoFrom.y + dy * eased + dx / length * arc * 4 * eased * (1 - eased)};
+      if (t >= 1) { demoMoving = false; demoClickAt = now; }
+    }
+    const blend = 1 - Math.exp(-dt / .075);
+    demoVx += ((demoPosition.x - demoLastX) / dt - demoVx) * blend;
+    demoVy += ((demoPosition.y - demoLastY) / dt - demoVy) * blend;
+    demoLastX = demoPosition.x; demoLastY = demoPosition.y;
+    const speed = Math.hypot(demoVx, demoVy), strength = Math.min(1, speed / 650);
+    const ux = speed > 20 ? demoVx / speed : 0, uy = speed > 20 ? demoVy / speed : 0;
+    const zoom = Number(demoZoom.value), radius = 12 * zoom;
+    demoCtx.clearRect(0, 0, demoWidth, demoHeight);
+    demoCtx.fillStyle = '#777'; demoCtx.beginPath(); demoCtx.arc(demoTo.x, demoTo.y, 4, 0, Math.PI * 2); demoCtx.fill();
+    demoCtx.save(); demoCtx.translate(demoPosition.x, demoPosition.y);
+    demoCtx.fillStyle = '#fff'; demoCtx.strokeStyle = '#111'; demoCtx.lineWidth = 1.4;
+    demoCtx.beginPath(); demoCtx.moveTo(0, 0); demoCtx.lineTo(1, 19); demoCtx.lineTo(6, 14); demoCtx.lineTo(10, 22);
+    demoCtx.lineTo(13, 20); demoCtx.lineTo(9, 12); demoCtx.lineTo(16, 12); demoCtx.closePath(); demoCtx.fill(); demoCtx.stroke();
+    demoCtx.restore();
+    demoCtx.save(); demoCtx.translate(demoPosition.x + 30 * zoom - ux * strength * 1.2 * zoom,
+                                     demoPosition.y + 28 * zoom - uy * strength * 1.2 * zoom);
+    const angle = Math.atan2(uy, ux); demoCtx.rotate(angle);
+    demoCtx.scale(1 + .11 * strength, 1 - .08 * strength); demoCtx.rotate(-angle);
+    const clickAge = (now - demoClickAt) / 1000;
+    if (clickAge >= 0 && clickAge < .24) { const squish = Math.sin(Math.PI * clickAge / .24) * .16;
+      demoCtx.scale(1 + squish, 1 - squish); }
+    demoCtx.fillStyle = '#fff'; demoCtx.beginPath(); demoCtx.arc(0, 0, radius, 0, Math.PI * 2); demoCtx.fill();
+    if (outlineEnabled.checked) {
+      demoCtx.strokeStyle = eyeColor.value;
+      demoCtx.lineWidth = Number(outlineWidth.value) * zoom;
+      demoCtx.stroke();
+    }
+    demoCtx.save(); demoCtx.beginPath(); demoCtx.arc(0, 0, radius, 0, Math.PI * 2); demoCtx.clip();
+    const gazeX = 17 * ux * strength, gazeY = 17 * uy * strength;
+    const headAngle = Math.min(.65, Math.hypot(gazeX, gazeY) * .036);
+    if (headAngle > .01) {
+      demoCtx.save(); demoCtx.rotate(Math.atan2(gazeY, gazeX)); demoCtx.fillStyle = eyeColor.value;
+      demoCtx.beginPath(); demoCtx.moveTo(-radius, -radius);
+      for (let y = -radius; y <= radius; y += Math.max(1, zoom / 2)) {
+        demoCtx.lineTo(-Math.cos(headAngle) * Math.sqrt(Math.max(0, radius * radius - y * y)), y);
+      }
+      demoCtx.lineTo(-radius, radius); demoCtx.closePath(); demoCtx.fill(); demoCtx.restore();
+    }
+    demoCtx.fillStyle = eyeColor.value;
+    for (const side of [-1, 1]) {
+      const unit = radius / 91, width = 24 * unit, height = 40 * unit;
+      demoCtx.beginPath(); demoCtx.roundRect((side * 32 + gazeX) * unit - width / 2,
+        (-9.1 + gazeY) * unit - height / 2, width, height, width / 2); demoCtx.fill();
+    }
+    demoCtx.restore(); demoCtx.restore(); requestAnimationFrame(pointerFrame);
+  }
+  requestAnimationFrame(pointerFrame);
+
+  // Export the same vector geometry as the currently displayed expression.
+  function mascotFrameSVG() {
+    const f = frameSnapshot;
+    if (!f) return '';
+    const n = value => Number(value).toFixed(4).replace(/\.?0+$/, '');
+    const pad = Math.ceil((91 + f.outline / 2) * 1.02 + 3);
+    const stroke = f.outline ? ` stroke="${f.color}" stroke-width="${n(f.outline)}"` : '';
+    let back = '';
+    if (Math.cos(f.headAngle) < .9999) {
+      const direction = f.state === 'happy' && Math.sin(f.headAngle) < 0 ? -1 : 1;
+      const points = [];
+      for (let y = -91; y <= 91; y += 1) {
+        const edge = Math.sqrt(Math.max(0, 91 * 91 - y * y));
+        points.push([-(direction * edge), y]);
+      }
+      for (let y = 91; y >= -91; y -= 1) {
+        const edge = Math.sqrt(Math.max(0, 91 * 91 - y * y));
+        points.push([-(Math.cos(f.headAngle) * direction * edge), y]);
+      }
+      const path = points.map(([x, y], index) => `${index ? 'L' : 'M'} ${n(x)} ${n(y)}`).join(' ');
+      back = `<path d="${path} Z" transform="rotate(${n(f.headAxis * 180 / Math.PI)})" fill="${f.color}"/>`;
+    }
+    const dx = f.state === 'happy' ? 0 : f.xLook + f.eyeShake * f.eyeTravel;
+    const dy = f.state === 'happy' ? 0 : f.yLook + f.eyeShake * f.eyeTravel * .2;
+    const eyes = f.eyes.map(eye =>
+      `<rect x="${n(-eye.width / 2)}" y="${n(eye.eyeY - eye.height / 2)}" width="${n(eye.width)}" height="${n(eye.height)}" rx="${n(Math.min(eye.width / 2, eye.height / 2))}" transform="translate(${n(dx + eye.x)} ${n(dy + eye.y)}) scale(${n(eye.foreshortening)} 1)" fill="${f.color}" fill-opacity="${n(f.opacity)}"/>`
+    ).join('');
+    const shade = f.upset ? '<circle r="91" fill="url(#shade)"/>' : '';
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${-pad} ${-pad} ${pad * 2} ${pad * 2}" width="512" height="512"><title>Munshi mascot</title><defs><clipPath id="face"><circle r="91"/></clipPath><linearGradient id="shade" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#2c3050" stop-opacity=".10"/><stop offset="1" stop-color="#2c3050" stop-opacity=".02"/></linearGradient></defs><g transform="scale(${n(1 + f.breath * .018)} ${n(1 - f.breath * .018)})"><circle r="91" fill="white"${stroke}/>${back}${shade}<g clip-path="url(#face)">${eyes}</g></g></svg>`;
+  }
+  window.getMascotFrameSVG = mascotFrameSVG;
+  window.renderMascotFrame = () => frame(performance.now(), false);
+  document.querySelector('#export-frame').addEventListener('click', () => {
+    window.renderMascotFrame();
+    const svg = mascotFrameSVG();
+    if (!svg) return;
+    const url = URL.createObjectURL(new Blob([svg], {type: 'image/svg+xml'}));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `munshi-${state}-frame.svg`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+})();
+</script>
+</body>
+</html>

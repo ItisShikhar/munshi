@@ -1,0 +1,34 @@
+flowchart TD
+    A[User activates Munshi] --> B[Preflight and capture foreground identity]
+    B --> C[Transcribe voice or use queued text]
+    C --> D[Planner interprets task scope and proposes one action]
+    D -->|Clarify| E[Ask one concise question]
+    D -->|No named app| F[Skip app selection and use current or Windows UI]
+    D -->|Named app| G[Decision-1 selects from local app catalog]
+    G --> H{App match is confident?}
+    H -->|No| E
+    H -->|Yes| I[Validate selected app name locally]
+    F --> J[Observe bounded UI Automation controls]
+    I --> J
+    J --> K[Planner selects action type and risk]
+    K --> L[Decision-1 selects one fresh control ID]
+    L --> M{Match and confidence pass?}
+    M -->|No, no match, or semantic error| N[Capture screenshot and invoke vision planner]
+    N --> O[Validate confidence, bounds, risk, and foreground]
+    O -->|Valid navigation target| P[Animate Munshi cursor and click]
+    O -->|Unclear or unsafe| Q[Stop or clarify]
+    M -->|Yes| R[Validate target freshness and local policy]
+    R -->|Valid navigation target| S[Animate Munshi cursor and invoke or click]
+    R -->|Unclear or unsafe| Q
+    P --> P1{Did the click only activate a background app?}
+    P1 -->|Yes, same target remains| P2[Allow one fresh, re-grounded click]
+    P1 -->|No| T[Capture fresh UI Automation state and verify]
+    P2 --> T
+    S --> T
+    T --> U{Goal complete?}
+    U -->|No, within step limit| J
+    U -->|Yes| V[Show result and save prompts, responses, and diagnostics]
+    U -->|Unclear or unsafe| Q
+
+    E --> V
+    Q --> V

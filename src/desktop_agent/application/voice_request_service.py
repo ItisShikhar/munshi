@@ -1,0 +1,299 @@
+"""Preflight and execute action-only voice or text requests."""
+
+import time
+
+from desktop_agent.application.conversation_store import ConversationStore, HistoryStorageError
+from desktop_agent.application.errors import SettingsError, VoiceRequestError
+from desktop_agent.application.ports import (
+    DesktopActionHandler,
+    SecretStore,
+    SettingsRepository,
+    SpeechTranscriber,
+    VoiceRequestDiagnostics,
+)
+from desktop_agent.application.usage_context import provider_request
+from desktop_agent.domain.audio_device import AudioInputDevice
+from desktop_agent.domain.providers import PROVIDERS, Provider
+from desktop_agent.domain.settings import AppSettings
+from desktop_agent.domain.voice_request import VoiceAnswer, VoiceRequestProfile
+from desktop_agent.i18n import translate
+
+
+class VoiceRequestService:
+    """Coordinate settings, credentials, and the LangGraph action request run."""
+
+    def __init__(
+        self,
+        *,
+        settings_repository: SettingsRepository,
+        secret_store: SecretStore,
+        transcriber: SpeechTranscriber,
+        transcribers: dict[Provider, SpeechTranscriber] | None = None,
+        diagnostics: VoiceRequestDiagnostics,
+        desktop_action_handler: DesktopActionHandler,
+        cancel_requested=None,
+        conversation_history: ConversationStore | None = None,
+        steering_inbox=None,
+    ) -> None:
+        self._settings_repository = settings_repository
+        self._secret_store = secret_store
+        self._transcribers = transcribers or {Provider.OPENROUTER: transcriber}
+        self._diagnostics = diagnostics
+        self._desktop_action_handler = desktop_action_handler
+        self._cancel_requested = cancel_requested
+        self._conversation_history = conversation_history
+        self._steering_inbox = steering_inbox
+
+    def prepare(self) -> VoiceRequestProfile:
+        """Validate provider, key, and model capabilities before a request starts."""
+        settings = self._settings_repository.load()
+        provider = settings.selected_provider
+        if provider not in PROVIDERS:
+            raise VoiceRequestError(
+                "Choose OpenAI or OpenRouter as the provider platform in Settings."
+            )
+
+        model_id = settings.model_for(provider)
+        if not model_id:
+            raise VoiceRequestError(
+                f"Choose a {provider.display_name} chat model in Settings first."
+            )
+
+        try:
+            api_key = self._secret_store.get(provider)
+        except SettingsError:
+            raise VoiceRequestError(
+                "Windows secure storage is unavailable. Munshi cannot use the saved key."
+            ) from None
+        if not api_key:
+            raise VoiceRequestError(f"Save an {provider.display_name} API key in Settings first.")
+
+        if provider not in self._transcribers:
+            raise VoiceRequestError(f"{provider.display_name} audio transcription is unavailable.")
+
+        capture_pointer_window = getattr(
+            type(self._desktop_action_handler), "capture_pointer_window", None
+        )
+        return VoiceRequestProfile(
+            model_id=model_id,
+            transcription_model=settings.transcription_model_for(provider),
+            provider=provider,
+            pointer_animation_enabled=settings.pointer_animation_enabled,
+            use_native_cursor=settings.use_native_cursor,
+            screenshot_foreground_retry_count=(
+                settings.automation_limits.foreground_activation_retries
+            ),
+            foreground_identity=self._desktop_action_handler.capture_foreground_identity(),
+            pointer_window=(
+                capture_pointer_window(self._desktop_action_handler)
+                if callable(capture_pointer_window)
+                else None
+            ),
+            audio_input_device=(
+                AudioInputDevice(
+                    index=settings.microphone_device_index,
+                    name=settings.microphone_device_name or "",
+                    host_api=settings.microphone_host_api or "",
+                )
+                if settings.microphone_device_index is not None
+                else None
+            ),
+        )
+
+    def process(
+        self,
+        profile: VoiceRequestProfile,
+        audio_wav: bytes,
+        request_id: str,
+    ) -> VoiceAnswer:
+        """Transcribe audio, then route the request through the client-side agent graph."""
+        return self._process_request(
+            profile,
+            request_id,
+            audio_wav=audio_wav,
+            transcript=None,
+        )
+
+    def process_text(
+        self,
+        profile: VoiceRequestProfile,
+        text: str,
+        request_id: str,
+    ) -> VoiceAnswer:
+        """Send typed text directly to the planner without opening or transcribing a mic."""
+        transcript = text.strip()
+        if not transcript:
+            raise VoiceRequestError("Enter a text request before sending it to Munshi.")
+        if len(transcript) > 2_000:
+            raise VoiceRequestError("Text requests must be 2,000 characters or fewer.")
+        self._diagnostics.record_event(
+            request_id,
+            "text_request_received",
+            character_count=len(transcript),
+        )
+        self._diagnostics.save_transcript(request_id, transcript)
+        return self._process_request(
+            profile,
+            request_id,
+            audio_wav=None,
+            transcript=transcript,
+        )
+
+    def _process_request(
+        self,
+        profile: VoiceRequestProfile,
+        request_id: str,
+        *,
+        audio_wav: bytes | None,
+        transcript: str | None,
+    ) -> VoiceAnswer:
+        """Validate current settings and invoke the audio or direct-text graph entry."""
+        if (audio_wav is None) == (transcript is None):
+            raise ValueError("Provide exactly one audio recording or transcript.")
+        if self._steering_inbox is not None:
+            self._steering_inbox.begin_request()
+        conversation_id = None
+        previous_turns = ()
+        history_error = None
+        if self._conversation_history is not None:
+            try:
+                conversation_id = self._conversation_history.ensure_current()
+                previous_turns = tuple(
+                    (role, content[:2000])
+                    for role, content in self._conversation_history.messages(
+                        conversation_id, limit=12
+                    )
+                )
+            except HistoryStorageError:
+                conversation_id = None
+                history_error = "Could not load or save conversation history."
+        wait_for_catalog = getattr(
+            type(self._desktop_action_handler), "wait_for_application_catalog", None
+        )
+        if callable(wait_for_catalog):
+            wait_for_catalog(self._desktop_action_handler, self._cancel_requested)
+        settings: AppSettings = self._settings_repository.load()
+        if (
+            settings.selected_provider is not profile.provider
+            or settings.model_for(profile.provider) != profile.model_id
+            or settings.transcription_model_for(profile.provider) != profile.transcription_model
+            or settings.pointer_animation_enabled != profile.pointer_animation_enabled
+            or settings.use_native_cursor != profile.use_native_cursor
+            or settings.automation_limits.foreground_activation_retries
+            != profile.screenshot_foreground_retry_count
+        ):
+            raise VoiceRequestError(
+                "Provider settings changed during the request. Use your activation gesture to retry."
+            )
+
+        try:
+            api_key = self._secret_store.get(profile.provider)
+        except SettingsError:
+            raise VoiceRequestError(
+                "Windows secure storage is unavailable. Munshi cannot use the saved key."
+            ) from None
+        if not api_key:
+            raise VoiceRequestError(
+                f"The {profile.provider.display_name} key is missing. Add it in Settings."
+            )
+
+        try:
+            self._diagnostics.record_event(
+                request_id,
+                "voice_processing_started" if audio_wav is not None else "text_processing_started",
+                input_mode="voice" if audio_wav is not None else "text",
+                provider=profile.provider.value,
+                model_id=profile.model_id,
+                **(
+                    {
+                        "transcription_model": profile.transcription_model,
+                        "audio_byte_count": len(audio_wav),
+                    }
+                    if audio_wav is not None
+                    else {}
+                ),
+            )
+            graph_import_started = time.perf_counter()
+            from desktop_agent.agent.voice_graph import build_voice_request_graph
+
+            self._diagnostics.record_event(
+                request_id,
+                "agent_graph_module_loaded",
+                duration_ms=round((time.perf_counter() - graph_import_started) * 1000),
+            )
+
+            graph_started = time.perf_counter()
+            graph = build_voice_request_graph(
+                diagnostics=self._diagnostics,
+                request_id=request_id,
+                transcriber=self._transcribers[profile.provider],
+                api_key=api_key,
+                model_id=profile.model_id,
+                transcription_model=profile.transcription_model,
+                desktop_action_handler=self._desktop_action_handler,
+                expected_foreground_identity=profile.foreground_identity,
+                pointer_window=profile.pointer_window,
+                pointer_animation_enabled=profile.pointer_animation_enabled,
+                use_native_cursor=profile.use_native_cursor,
+                screenshot_foreground_retry_count=profile.screenshot_foreground_retry_count,
+                cancel_requested=self._cancel_requested,
+                **({"conversation_history": previous_turns} if previous_turns else {}),
+                **({"steering_inbox": self._steering_inbox} if self._steering_inbox else {}),
+            )
+            self._diagnostics.record_event(
+                request_id,
+                "agent_graph_built",
+                duration_ms=round((time.perf_counter() - graph_started) * 1000),
+            )
+            graph_input = (
+                {"audio_wav": audio_wav} if audio_wav is not None else {"transcript": transcript}
+            )
+            factory = getattr(type(self._desktop_action_handler), "create_request_session", None)
+            with provider_request(profile.provider):
+                if callable(factory):
+                    from desktop_agent.application.window_tool_session import window_tool_session
+
+                    session = factory(self._desktop_action_handler)
+                    session_token = window_tool_session.set(session)
+                    try:
+                        result = graph.invoke(graph_input, config={"recursion_limit": 5})
+                    finally:
+                        session.close()
+                        window_tool_session.reset(session_token)
+                else:
+                    result = graph.invoke(graph_input, config={"recursion_limit": 5})
+        except VoiceRequestError:
+            raise
+        except Exception as exc:
+            try:
+                self._diagnostics.record_event(
+                    request_id,
+                    "request_pipeline_unhandled_exception",
+                    exception_type=type(exc).__name__,
+                )
+            except OSError:
+                pass
+            raise VoiceRequestError(
+                translate(
+                    "error.unexpected_request_failure",
+                    exception_type=type(exc).__name__,
+                )
+            ) from None
+
+        if conversation_id is not None:
+            try:
+                self._conversation_history.append_turn(
+                    conversation_id, result.get("transcript", ""), result.get("answer", "")
+                )
+            except HistoryStorageError:
+                history_error = "Could not save this conversation."
+        diagnostic_path = self._diagnostics.request_directory(request_id)
+        return VoiceAnswer(
+            transcript=result.get("transcript", ""),
+            answer=result.get("answer", ""),
+            diagnostics_directory=str(diagnostic_path) if diagnostic_path is not None else None,
+            visual_cursor_route=result.get("visual_cursor_route"),
+            input_mode="voice" if audio_wav is not None else "text",
+            history_error=history_error,
+            failure_stage=result.get("failure_stage"),
+        )

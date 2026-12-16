@@ -1,0 +1,648 @@
+"""Coordinate the activation, bounded audio capture, and voice request workers."""
+
+import logging
+from collections.abc import Callable
+from dataclasses import replace
+from time import monotonic
+from uuid import uuid4
+
+from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
+
+from desktop_agent.application.errors import VoiceRequestError
+from desktop_agent.application.ports import DesktopPointerInput, VoiceRequestDiagnostics
+from desktop_agent.application.voice_request_service import VoiceRequestService
+from desktop_agent.domain.interaction import InteractionState
+from desktop_agent.domain.voice_request import VoiceAnswer, VoiceRequestProfile
+from desktop_agent.i18n import translate
+from desktop_agent.ui.response_window import ResponseWindow
+from desktop_agent.ui.settings_window import SettingsWindow
+
+
+class _PrepareWorker(QThread):
+    """Check provider credentials and image capability off the UI thread."""
+
+    ready = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, service: VoiceRequestService) -> None:
+        super().__init__()
+        self._service = service
+
+    def run(self) -> None:
+        try:
+            self.ready.emit(self._service.prepare())
+        except VoiceRequestError as exc:
+            self.failed.emit(str(exc))
+        except Exception as exc:
+            self.failed.emit(
+                translate("error.prepare_unexpected", exception_type=type(exc).__name__)
+            )
+
+
+class _ProcessWorker(QThread):
+    """Transcribe and answer off the UI thread, then release the audio reference."""
+
+    completed = Signal(object)
+    failed = Signal(str)
+
+    def __init__(
+        self,
+        service: VoiceRequestService,
+        profile: VoiceRequestProfile,
+        audio_wav: bytes,
+        request_id: str,
+    ) -> None:
+        super().__init__()
+        self._service = service
+        self._profile = profile
+        self._audio_wav = audio_wav
+        self._request_id = request_id
+
+    def run(self) -> None:
+        try:
+            self.completed.emit(
+                self._service.process(self._profile, self._audio_wav, self._request_id)
+            )
+        except VoiceRequestError as exc:
+            self.failed.emit(str(exc))
+        except Exception as exc:
+            self.failed.emit(translate("error.voice_unexpected", exception_type=type(exc).__name__))
+        finally:
+            self._audio_wav = b""
+
+
+class _TextProcessWorker(QThread):
+    """Run a direct-text request through the same planner without microphone use."""
+
+    completed = Signal(object)
+    failed = Signal(str)
+    profile_ready = Signal(object)
+
+    def __init__(
+        self,
+        service: VoiceRequestService,
+        text: str,
+        request_id: str,
+        target_hint: VoiceRequestProfile | None = None,
+    ) -> None:
+        super().__init__()
+        self._service = service
+        self._text = text
+        self._request_id = request_id
+        self._target_hint = target_hint
+
+    def run(self) -> None:
+        try:
+            profile = self._service.prepare()
+            if self._target_hint is not None:
+                profile = replace(
+                    profile,
+                    foreground_identity=self._target_hint.foreground_identity,
+                    pointer_window=self._target_hint.pointer_window,
+                )
+            self.profile_ready.emit(profile)
+            self.completed.emit(
+                self._service.process_text(
+                    profile,
+                    self._text,
+                    self._request_id,
+                )
+            )
+        except VoiceRequestError as exc:
+            self.failed.emit(str(exc))
+        except Exception as exc:
+            self.failed.emit(translate("error.text_unexpected", exception_type=type(exc).__name__))
+        finally:
+            self._text = ""
+
+
+class VoiceRequestController(QObject):
+    """Enforce the interaction lifecycle and reset after no input or any failure."""
+
+    _COOLDOWN_MILLISECONDS = 750
+    activity_received = Signal(str, object)
+    companion_activity = Signal(str, object)
+    interaction_state_changed = Signal(str)
+
+    def __init__(
+        self,
+        *,
+        service: VoiceRequestService,
+        cursor_session: object,
+        response_window: ResponseWindow,
+        settings_window: SettingsWindow,
+        diagnostics: VoiceRequestDiagnostics,
+        pointer_input: DesktopPointerInput,
+        audio_capture_worker_factory: Callable[[object], object],
+        cancel_event=None,
+        steering_inbox=None,
+    ) -> None:
+        super().__init__()
+        self._service = service
+        self._cancel_event = cancel_event
+        self._steering_inbox = steering_inbox
+        self._cursor_session = cursor_session
+        self._response_window = response_window
+        self._settings_window = settings_window
+        self._diagnostics = diagnostics
+        if callable(getattr(type(diagnostics), "request_usage", None)):
+            response_window.set_request_usage_provider(diagnostics.request_usage)
+        self._pointer_input = pointer_input
+        self._audio_capture_worker_factory = audio_capture_worker_factory
+        self._state = InteractionState.IDLE
+        self._prepare_worker: _PrepareWorker | None = None
+        self._capture_worker: object | None = None
+        self._finishing_recording = False
+        self._process_worker: _ProcessWorker | _TextProcessWorker | None = None
+        self._active_profile: VoiceRequestProfile | None = None
+        self._active_request_id: str | None = None
+        self._queued_text_requests: list[tuple[str, str]] = []
+        self._auto_run_queue = False
+        self._last_activation_at = 0.0
+        self.activity_received.connect(response_window.append_activity)
+        if callable(getattr(type(diagnostics), "set_activity_listener", None)):
+            diagnostics.set_activity_listener(self.activity_received.emit)
+        settings_window.set_close_guard(self.is_busy)
+        settings_window.text_request_submitted.connect(self.handle_text_request)
+        settings_window.text_request_cancelled.connect(self.handle_cancel_text_request)
+        response_window.queued_request_deleted.connect(self._delete_queued_request)
+        response_window.queued_request_steered.connect(self._steer_queued_request)
+        response_window.queued_request_edited.connect(self._edit_queued_request)
+        response_window.steer_text_submitted.connect(self._steer_text)
+        response_window.stop_requested.connect(self.handle_cancel_activation)
+        response_window.microphone_requested.connect(self.handle_microphone_request)
+        response_window.finish_recording_requested.connect(self.handle_finish_recording)
+
+    def is_busy(self) -> bool:
+        """Tell the Settings window whether closing would destroy active work."""
+        state_is_busy = self._state in {
+            InteractionState.PREPARING,
+            InteractionState.LISTENING,
+            InteractionState.CANCELLING,
+            InteractionState.PROCESSING,
+        }
+        worker_is_running = any(
+            worker is not None and worker.isRunning()
+            for worker in (
+                self._prepare_worker,
+                self._capture_worker,
+                self._process_worker,
+            )
+        )
+        return state_is_busy or worker_is_running or bool(self._queued_text_requests)
+
+    @Slot()
+    def handle_cancel_activation(self) -> None:
+        """Cancel preparation or recording when the cancel gesture is used."""
+        if self._state in {InteractionState.PREPARING, InteractionState.LISTENING}:
+            self.handle_activation()
+        elif self._state is InteractionState.PROCESSING and self._cancel_event is not None:
+            self._auto_run_queue = False
+            self._cancel_event.set()
+            self._state = InteractionState.CANCELLING
+            self._sync_request_ui()
+            self._record_diagnostic("cancel_requested", stage="processing")
+        elif self._state is InteractionState.IDLE:
+            self.handle_cancel_text_request()
+
+    @Slot()
+    def handle_microphone_request(self) -> None:
+        """Start voice capture without consuming a paused queued text request."""
+        self.handle_activation(voice_only=True)
+
+    @Slot()
+    def handle_finish_recording(self) -> None:
+        """Stop listening and process the utterance already captured."""
+        if (
+            self._state is not InteractionState.LISTENING
+            or self._capture_worker is None
+            or self._finishing_recording
+        ):
+            return
+        self._finishing_recording = True
+        self._record_diagnostic("recording_finish_requested")
+        self._sync_request_ui()
+        self._capture_worker.finish()
+
+    @Slot()
+    def handle_activation(self, *, voice_only: bool = False) -> None:
+        """Start a request, cancel active recording, or ignore a busy activation."""
+        if self._state is InteractionState.PREPARING:
+            self._auto_run_queue = False
+            self._record_diagnostic("cancel_requested", stage="preflight")
+            self._state = InteractionState.CANCELLING
+            self._sync_request_ui()
+            return
+
+        if self._state is InteractionState.LISTENING:
+            self._auto_run_queue = False
+            self._record_diagnostic("cancel_requested", stage="microphone")
+            self._state = InteractionState.CANCELLING
+            self._sync_request_ui()
+            self._response_window.dismiss_voice_capture()
+            if self._capture_worker is not None:
+                self._capture_worker.cancel()
+            return
+
+        if self._state is not InteractionState.IDLE:
+            return
+
+        now = monotonic()
+        if now - self._last_activation_at < self._COOLDOWN_MILLISECONDS / 1000:
+            return
+
+        if self._cancel_event is not None:
+            self._cancel_event.clear()
+
+        if self._queued_text_requests and not voice_only:
+            item = self._queued_text_requests.pop(0)
+            _, request_text = item
+            self._auto_run_queue = True
+            self._last_activation_at = now
+            self._sync_request_ui()
+            if not self._start_text_request(request_text):
+                self._queued_text_requests.insert(0, item)
+                self._auto_run_queue = False
+                self._sync_request_ui()
+            return
+
+        if self._settings_window.microphone_test_is_running():
+            self._response_window.show_notice(
+                "Microphone test active",
+                "Stop the microphone test in Munshi Settings before asking a question.",
+            )
+            return
+
+        try:
+            self._active_request_id = self._diagnostics.begin_request()
+        except OSError:
+            self._response_window.show_notice(
+                "Could not save diagnostics",
+                "Munshi could not create temp\\diagnostics. Check repository folder access.",
+            )
+            return
+        try:
+            pointer_x, pointer_y = self._pointer_input.position()
+        except OSError:
+            self._record_diagnostic("activation_received", pointer_position_available=False)
+        else:
+            self._record_diagnostic(
+                "activation_received",
+                pointer_position_available=True,
+                pointer_x=pointer_x,
+                pointer_y=pointer_y,
+            )
+        self._last_activation_at = now
+        self._state = InteractionState.PREPARING
+        self._sync_request_ui()
+        self._settings_window.set_text_request_enabled(False)
+        self._cursor_session.activate()
+
+        worker = _PrepareWorker(self._service)
+        self._prepare_worker = worker
+        worker.ready.connect(self._on_request_prepared)
+        worker.failed.connect(self._on_request_failed)
+        worker.finished.connect(lambda current=worker: self._release_prepare_worker(current))
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    @Slot(str)
+    def handle_text_request(self, text: str) -> None:
+        """Start typed requests immediately, or queue them while another task runs."""
+        request_text = text.strip()
+        if not request_text:
+            return
+        if len(request_text) > 2_000:
+            self._response_window.show_notice(
+                "Message too long", "Enter 2,000 characters or fewer."
+            )
+            return
+        self._queued_text_requests.append((uuid4().hex, request_text))
+        self._auto_run_queue = True
+        self._sync_request_ui()
+        if self._state is InteractionState.IDLE:
+            if self._cancel_event is not None:
+                self._cancel_event.clear()
+            item = self._queued_text_requests.pop(0)
+            self._sync_request_ui()
+            if not self._start_text_request(item[1]):
+                self._auto_run_queue = False
+
+    @Slot(str)
+    def handle_immediate_text_request(self, text: str) -> None:
+        self.handle_text_request(text)
+
+    @Slot()
+    def handle_cancel_text_request(self) -> None:
+        """Discard a queued request before it reaches the model or desktop planner."""
+        if not self._queued_text_requests:
+            return
+        self._queued_text_requests.pop(0)
+        self._sync_request_ui()
+
+    def _sync_request_ui(self) -> None:
+        self.interaction_state_changed.emit(self._state.value)
+        first = self._queued_text_requests[0][1] if self._queued_text_requests else None
+        self._settings_window.set_text_request_queued(first is not None, first)
+        self._response_window.set_pending_requests(self._queued_text_requests)
+        self._response_window.set_task_active(
+            self._state
+            in {
+                InteractionState.PREPARING,
+                InteractionState.LISTENING,
+                InteractionState.PROCESSING,
+                InteractionState.CANCELLING,
+            },
+            self._state is InteractionState.CANCELLING,
+            recording=self._state is InteractionState.LISTENING,
+            finishing_recording=self._finishing_recording,
+        )
+
+    def _delete_queued_request(self, request_id: str) -> None:
+        self._queued_text_requests = [
+            item for item in self._queued_text_requests if item[0] != request_id
+        ]
+        self._sync_request_ui()
+
+    def _edit_queued_request(self, request_id: str, text: str) -> None:
+        self._queued_text_requests = [
+            (key, text if key == request_id else value) for key, value in self._queued_text_requests
+        ]
+        self._sync_request_ui()
+
+    def _steer_text(self, text: str) -> None:
+        if self._steering_inbox is not None and self._state in {
+            InteractionState.PREPARING,
+            InteractionState.LISTENING,
+            InteractionState.PROCESSING,
+        }:
+            self._steering_inbox.put(text)
+            self._record_diagnostic("user_steering_received", character_count=len(text))
+        else:
+            self.handle_text_request(text)
+
+    def _steer_queued_request(self, request_id: str) -> None:
+        selected = next(
+            (item for item in self._queued_text_requests if item[0] == request_id), None
+        )
+        if selected is not None and self._state in {
+            InteractionState.PREPARING,
+            InteractionState.LISTENING,
+            InteractionState.PROCESSING,
+        }:
+            self._steer_text(selected[1])
+            self._delete_queued_request(request_id)
+
+    def _remember_profile(self, profile: VoiceRequestProfile) -> None:
+        self._active_profile = profile
+
+    def _start_text_request(self, request_text: str, target_hint=None) -> bool:
+        """Start the same request graph from a saved transcript, without audio capture."""
+        try:
+            request_id = self._diagnostics.begin_request()
+        except OSError:
+            self._response_window.show_notice(
+                "Could not save diagnostics",
+                "Munshi could not create temp\\diagnostics. Check repository folder access.",
+            )
+            return False
+
+        self._active_request_id = request_id
+        self._response_window.begin_activity(request_id, request_text)
+        self._state = InteractionState.PROCESSING
+        self._sync_request_ui()
+        self._settings_window.set_text_request_enabled(False)
+        self._record_diagnostic("text_request_submitted", character_count=len(request_text))
+        self._cursor_session.activate()
+        worker = _TextProcessWorker(self._service, request_text, request_id, target_hint)
+        self._process_worker = worker
+        worker.profile_ready.connect(self._remember_profile)
+        worker.completed.connect(self._on_request_completed)
+        worker.failed.connect(self._on_request_failed)
+        worker.finished.connect(lambda current=worker: self._release_process_worker(current))
+        worker.finished.connect(self._settings_window.refresh_token_usage)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+        return True
+
+    def _on_request_prepared(self, profile: VoiceRequestProfile) -> None:
+        if self._state is InteractionState.CANCELLING:
+            self._record_diagnostic("request_cancelled", stage="preflight")
+            diagnostic_path = self._current_diagnostics_directory()
+            self._response_window.show_notice(
+                "Request cancelled",
+                "The microphone did not open. Use your activation gesture to try again.",
+                diagnostic_path,
+            )
+            self._finish_cycle()
+            return
+        if self._state is not InteractionState.PREPARING:
+            return
+        self._state = InteractionState.LISTENING
+        self._record_diagnostic(
+            "provider_preflight_completed",
+            provider=profile.provider.value,
+            model_id=profile.model_id,
+            microphone=(
+                profile.audio_input_device.display_name
+                if profile.audio_input_device is not None
+                else "Windows default"
+            ),
+        )
+        worker = self._audio_capture_worker_factory(profile.audio_input_device)
+        self._capture_worker = worker
+        self._finishing_recording = False
+        self._sync_request_ui()
+        worker.ready.connect(self._on_microphone_ready)
+        if hasattr(worker, "level_changed"):
+            worker.level_changed.connect(self._response_window.set_voice_level)
+        worker.captured.connect(self._on_audio_captured)
+        worker.no_speech.connect(self._on_no_speech)
+        worker.cancelled.connect(self._on_recording_cancelled)
+        worker.failed.connect(self._on_request_failed)
+        worker.finished.connect(lambda current=worker: self._release_capture_worker(current))
+        worker.finished.connect(worker.deleteLater)
+        self._active_profile = profile
+        worker.start()
+
+    def _on_microphone_ready(self) -> None:
+        if self._state is InteractionState.LISTENING:
+            self._record_diagnostic("microphone_opened")
+            visible = self._response_window.show_voice_capture()
+            self._record_diagnostic("composer_waveform_shown" if visible else "composer_waveform_hidden")
+
+    def _on_audio_captured(self, audio_wav: bytes) -> None:
+        if self._state is not InteractionState.LISTENING:
+            return
+        profile = self._active_profile
+        if profile is None:
+            self._finish_cycle()
+            return
+        self._state = InteractionState.PROCESSING
+        self._response_window.dismiss_voice_capture()
+        self._finishing_recording = False
+        self._sync_request_ui()
+        self._record_diagnostic("audio_capture_completed", byte_count=len(audio_wav))
+        request_id = self._active_request_id
+        if request_id is None:
+            self._finish_cycle()
+            return
+        self._response_window.begin_activity(request_id)
+        worker = _ProcessWorker(self._service, profile, audio_wav, request_id)
+        self._process_worker = worker
+        worker.completed.connect(self._on_request_completed)
+        worker.failed.connect(self._on_request_failed)
+        worker.finished.connect(lambda current=worker: self._release_process_worker(current))
+        worker.finished.connect(self._settings_window.refresh_token_usage)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _on_request_completed(self, answer: VoiceAnswer) -> None:
+        if self._state is InteractionState.CANCELLING or (
+            self._state is InteractionState.PROCESSING
+            and self._cancel_event is not None
+            and self._cancel_event.is_set()
+        ):
+            self._show_processing_cancelled()
+            return
+        if self._state is not InteractionState.PROCESSING:
+            return
+        self.companion_activity.emit(
+            self._active_request_id or "",
+            {
+                "type": "companion_event",
+                "event": "task_failed" if answer.failure_stage else "task_completed",
+            },
+        )
+        self._record_diagnostic("request_completed")
+        self._response_window.show_answer(answer)
+        self._finish_cycle()
+
+    def _on_no_speech(self) -> None:
+        self._response_window.dismiss_voice_capture()
+        self._record_diagnostic("no_speech_detected")
+        diagnostic_path = self._current_diagnostics_directory()
+        self._response_window.show_notice(
+            "No speech detected",
+            "Munshi did not detect speech, so it did not send audio or capture a screenshot. "
+            "Check the selected microphone and try again.",
+            diagnostic_path,
+        )
+        self._finish_cycle()
+
+    def _on_recording_cancelled(self) -> None:
+        self._response_window.dismiss_voice_capture()
+        self._record_diagnostic("request_cancelled", stage="microphone")
+        diagnostic_path = self._current_diagnostics_directory()
+        self._response_window.show_notice(
+            "Request cancelled",
+            "The recording was discarded. Use your activation gesture to try again.",
+            diagnostic_path,
+        )
+        self._finish_cycle()
+
+    def _show_processing_cancelled(self) -> None:
+        self._record_diagnostic("request_cancelled", stage="processing")
+        self._response_window.show_notice(
+            "Request cancelled",
+            "The request stopped after the current operation.",
+            self._current_diagnostics_directory(),
+        )
+        self._finish_cycle()
+
+    def _on_request_failed(self, message: str) -> None:
+        self._response_window.dismiss_voice_capture()
+        if (
+            self._state in (InteractionState.PROCESSING, InteractionState.CANCELLING)
+            and self._cancel_event is not None
+            and self._cancel_event.is_set()
+        ):
+            self._auto_run_queue = False
+            self._show_processing_cancelled()
+            return
+        self._record_diagnostic("request_failed", message=message)
+        self.companion_activity.emit(
+            self._active_request_id or "",
+            {
+                "type": "companion_event",
+                "event": "task_failed",
+            },
+        )
+        diagnostic_path = self._current_diagnostics_directory()
+        if self._state is InteractionState.CANCELLING:
+            self._response_window.show_notice(
+                "Request cancelled",
+                "The microphone did not open. Use your activation gesture to try again.",
+                diagnostic_path,
+            )
+            self._finish_cycle()
+            return
+        self._response_window.show_notice("Request failed", message, diagnostic_path)
+        self._finish_cycle()
+
+    def _record_diagnostic(self, event: str, **details: object) -> None:
+        """Append metadata without allowing a log write failure to crash the UI thread."""
+        if self._active_request_id is None:
+            return
+        try:
+            self._diagnostics.record_event(self._active_request_id, event, **details)
+        except OSError:
+            logging.getLogger(__name__).warning("Could not write request diagnostics")
+
+    def _current_diagnostics_directory(self) -> str | None:
+        """Return the active request folder for the response window."""
+        if self._active_request_id is None:
+            return None
+        try:
+            path = self._diagnostics.request_directory(self._active_request_id)
+            return str(path) if path is not None else None
+        except OSError:
+            return None
+
+    def _finish_cycle(self) -> None:
+        """End the persistent cursor session only after the request flow has resolved."""
+        self._response_window.finish_activity(self._active_request_id)
+        self._response_window.dismiss_voice_capture()
+        self._finishing_recording = False
+        remaining_steering = ()
+        if self._steering_inbox is not None:
+            remaining_steering = self._steering_inbox.take_all()
+            for text in remaining_steering:
+                self._queued_text_requests.append((uuid4().hex, text))
+            if remaining_steering and not (self._cancel_event and self._cancel_event.is_set()):
+                self._auto_run_queue = True
+        self._state = InteractionState.COOLDOWN
+        self._sync_request_ui()
+        self._cursor_session.end_session()
+        QTimer.singleShot(self._COOLDOWN_MILLISECONDS, self._return_to_idle)
+
+    def _return_to_idle(self) -> None:
+        if self._state is InteractionState.COOLDOWN:
+            if self._process_worker is not None and self._process_worker.isRunning():
+                QTimer.singleShot(100, self._return_to_idle)
+                return
+            self._state = InteractionState.IDLE
+            self._settings_window.set_text_request_enabled(True)
+            self._sync_request_ui()
+            if self._auto_run_queue and self._queued_text_requests:
+                if self._cancel_event is not None:
+                    self._cancel_event.clear()
+                item = self._queued_text_requests.pop(0)
+                _, text = item
+                self._sync_request_ui()
+                if not self._start_text_request(text, self._active_profile):
+                    self._queued_text_requests.insert(0, item)
+                    self._auto_run_queue = False
+                    self._sync_request_ui()
+
+    def _release_prepare_worker(self, worker: _PrepareWorker) -> None:
+        if self._prepare_worker is worker:
+            self._prepare_worker = None
+
+    def _release_capture_worker(self, worker: object) -> None:
+        if self._capture_worker is worker:
+            self._capture_worker = None
+
+    def _release_process_worker(self, worker: _ProcessWorker | _TextProcessWorker) -> None:
+        if self._process_worker is worker:
+            self._process_worker = None
