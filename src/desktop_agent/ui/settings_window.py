@@ -297,7 +297,11 @@ class _ResponsiveSettingsRow(QWidget):
         return True
 
     def heightForWidth(self, width: int) -> int:
-        return self._row_layout.totalHeightForWidth(width)
+        height = self._row_layout.totalHeightForWidth(width)
+        field = self._wide_control or self._control_field
+        if field is not None:
+            height = max(height, field.minimumSizeHint().height(), field.minimumHeight())
+        return height
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -336,7 +340,7 @@ class _ResponsiveSettingsRow(QWidget):
                 )
             self._control_layout.invalidate()
         self._row_layout.invalidate()
-        required = self._row_layout.totalHeightForWidth(event.size().width())
+        required = self.heightForWidth(event.size().width())
         if required >= 0 and self.minimumHeight() != required:
             self.setMinimumHeight(required)
             self.updateGeometry()
@@ -1573,7 +1577,7 @@ class SettingsWindow(QMainWindow):
             self.cursor_duration: "Time taken to reach a target.",
             self.cursor_easing: "",
             self.native_cursor_checkbox: "Keep the pointer at its last target after an action.",
-            self.local_diagnostics_checkbox: "Save screenshots, request text, model responses and request details for new requests in temp\\diagnostics.",
+            self.local_diagnostics_checkbox: "Save screenshots, request text, model responses and request details for new requests in the local diagnostics folder.",
             self.capture_indicator_checkbox: "Show the Windows capture border when Munshi captures a window. "
             "Windows can require the border even with this switch off.",
             self.debug_checkbox: "Display debug information over the desktop.",
@@ -2825,14 +2829,26 @@ class SettingsWindow(QMainWindow):
             from desktop_agent.application.mobileclip2_icon_classifier import MobileClip2IconClassifier
             text = "Installed" if MobileClip2IconClassifier.available() else "Not installed. Template matching will be used."
         self.icon_model_status.setText(translate(text))
-        self.icon_model_controls.layout().invalidate()
-        self.icon_model_controls.setMinimumHeight(self.icon_model_controls.layout().sizeHint().height())
+        controls_layout = self.icon_model_controls.layout()
+        controls_layout.invalidate()
+        visible_controls = [
+            widget for widget in (
+                self.icon_model_combo, self.icon_model_repository,
+                self.icon_model_download_button, self.icon_model_status, self.icon_model_link,
+            ) if not widget.isHidden()
+        ]
+        controls_height = sum(
+            max(widget.minimumSizeHint().height(), widget.sizeHint().height())
+            for widget in visible_controls
+        ) + max(0, len(visible_controls) - 1) * controls_layout.spacing()
+        self.icon_model_controls.setMinimumHeight(controls_height)
         self.icon_model_controls.updateGeometry()
         parent = self.icon_model_controls.parentWidget()
         while parent is not None and not isinstance(parent, _ResponsiveSettingsRow):
             parent = parent.parentWidget()
         if parent is not None:
-            parent.setMinimumHeight(max(parent.layout().totalHeightForWidth(parent.width()), self.icon_model_controls.minimumHeight()))
+            parent.layout().invalidate()
+            parent.setMinimumHeight(parent.heightForWidth(max(1, parent.width())))
             parent.updateGeometry()
 
     def _download_icon_model(self) -> None:

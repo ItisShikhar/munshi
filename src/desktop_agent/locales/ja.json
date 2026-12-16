@@ -517,7 +517,6 @@
   "Highlight pointed targets": "ポイントしたターゲットを強調表示",
   "Show target labels": "ターゲットラベルを表示",
   "Data sent to providers": "プロバイダーに送信されるデータ",
-  "Save screenshots, request text, model responses and request details for new requests in temp\\diagnostics.": "新しいリクエストのスクリーンショット、テキスト、モデルの応答、詳細を temp\\diagnostics に保存します。",
   "Local diagnostics": "ローカル診断",
   "Share previous screenshot": "直前のスクリーンショットを共有",
   "Vision models": "ビジョンモデル",
@@ -526,5 +525,7 @@
   "Where did my downloaded file go?": "ダウンロードしたファイルはどこにありますか？",
   "Why isn’t my sound working?": "音が出ないのはなぜですか？",
   "Enable Local Diagnostics": "ローカル診断を有効にする",
-  "Local diagnostics disabled": "ローカル診断は無効です。"
+  "Local diagnostics disabled": "ローカル診断は無効です。",
+  "Save screenshots, request text, model responses and request details for new requests in the local diagnostics folder.": "新しいリクエストのスクリーンショット、テキスト、モデルの応答、詳細をローカル診断フォルダーに保存します。",
+  "Diagnostics unavailable for this response": "この応答の診断情報はありません"
 }

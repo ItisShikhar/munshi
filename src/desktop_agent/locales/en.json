@@ -517,7 +517,6 @@
   "Highlight pointed targets": "Highlight pointed targets",
   "Show target labels": "Show target labels",
   "Data sent to providers": "Data sent to providers",
-  "Save screenshots, request text, model responses and request details for new requests in temp\\diagnostics.": "Save screenshots, request text, model responses and request details for new requests in temp\\diagnostics.",
   "Local diagnostics": "Local diagnostics",
   "Share previous screenshot": "Share previous screenshot",
   "Vision models": "Vision models",
@@ -541,5 +540,7 @@
   "Where did my downloaded file go?": "Where did my downloaded file go?",
   "Why isn’t my sound working?": "Why isn’t my sound working?",
   "Enable Local Diagnostics": "Enable local diagnostics",
-  "Local diagnostics disabled": "Local diagnostics are disabled."
+  "Local diagnostics disabled": "Local diagnostics are disabled.",
+  "Save screenshots, request text, model responses and request details for new requests in the local diagnostics folder.": "Save screenshots, request text, model responses and request details for new requests in the local diagnostics folder.",
+  "Diagnostics unavailable for this response": "Diagnostics unavailable for this response"
 }

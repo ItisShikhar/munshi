@@ -517,7 +517,6 @@
   "Highlight pointed targets": "Surligner les cibles pointées",
   "Show target labels": "Afficher les étiquettes des cibles",
   "Data sent to providers": "Données envoyées aux fournisseurs",
-  "Save screenshots, request text, model responses and request details for new requests in temp\\diagnostics.": "Enregistrer les captures, textes, réponses du modèle et détails des nouvelles demandes dans temp\\diagnostics.",
   "Local diagnostics": "Diagnostics locaux",
   "Share previous screenshot": "Partager la capture d'écran précédente",
   "Vision models": "Modèles de vision",
@@ -526,5 +525,7 @@
   "Where did my downloaded file go?": "Où est passé le fichier que j’ai téléchargé ?",
   "Why isn’t my sound working?": "Pourquoi mon son ne fonctionne-t-il pas ?",
   "Enable Local Diagnostics": "Activer les diagnostics locaux",
-  "Local diagnostics disabled": "Les diagnostics locaux sont désactivés."
+  "Local diagnostics disabled": "Les diagnostics locaux sont désactivés.",
+  "Save screenshots, request text, model responses and request details for new requests in the local diagnostics folder.": "Enregistrer les captures, textes, réponses du modèle et détails des nouvelles demandes dans le dossier de diagnostics local.",
+  "Diagnostics unavailable for this response": "Diagnostics indisponibles pour cette réponse"
 }

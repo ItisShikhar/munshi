@@ -60,6 +60,7 @@ class Typography:
 
 @dataclass(frozen=True)
 class Corners:
+    user_message: int = 20
     window: int = 9
     panel: int = 16
     squircle: int = 14
@@ -219,8 +220,10 @@ class WindowMetrics:
     approval_heading_top: int = 4
     approval_heading_horizontal: int = 8
     approval_heading_bottom: int = 3
-    message_text_vertical: int = 8
+    message_text_vertical: int = 4
     message_text_horizontal: int = 2
+    user_message_vertical: int = 12
+    user_message_horizontal: int = 14
     menu_bar_vertical: int = 3
     menu_bar_horizontal: int = 12
     menu_separator_vertical: int = 5

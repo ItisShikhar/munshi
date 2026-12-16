@@ -69,6 +69,7 @@ from PySide6.QtWidgets import (
     QStylePainter,
     QVBoxLayout,
     QWidget,
+    QWidgetAction,
 )
 from shiboken6 import isValid
 from pyside6_shadcn_widgets.components import Switch as ShadcnSwitch
@@ -131,7 +132,7 @@ class _MessageBubble(QLabel):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillPath(_continuous_rect(QRectF(self.rect()), 16), self._bubble_background)
+        painter.fillPath(_continuous_rect(QRectF(self.rect()), CORNERS.user_message), self._bubble_background)
         painter.end()
         super().paintEvent(event)
 
@@ -145,7 +146,8 @@ class _MessageActionButton(QPushButton):
         self._icon_name = icon
         self.setObjectName("messageAction")
         self.setFixedSize(CONTROL_SIZE.action_button, CONTROL_SIZE.action_button)
-        self.setIcon(owner._lucide_icon(icon, muted=True))
+        dark = getattr(owner, "_dark", True)
+        self.setIcon(lucide_icon(icon, feature_color("metadata", dark)))
         self.setIconSize(QSize(16, 16))
         self.setToolTip(translate(tooltip))
         self.setAccessibleName(translate(tooltip))
@@ -164,7 +166,6 @@ class _MessageActionButton(QPushButton):
         super().leaveEvent(event)
 
     def paintEvent(self, event) -> None:
-        del event
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         if self.underMouse() or self.isDown():
@@ -212,13 +213,13 @@ class _UserMessage(QWidget):
             if text:
                 time_label = QLabel(text)
                 time_label.setStyleSheet(
-                    f"color: {feature_color('metadata', owner._dark)}; background: transparent; font-size: {TYPE.metadata}px;"
+                    f"color: {feature_color('metadata', owner._dark)}; background: transparent; font-size: {TYPE.metadata}px; font-weight: {TYPE.medium};"
                 )
                 actions_layout.addWidget(time_label)
                 self._controls.append(time_label)
         for icon, tooltip, callback in (
             ("copy", "Copy message", lambda: QApplication.clipboard().setText(content)),
-            ("pencil-simple", "Edit and resend", lambda: owner._edit_user_message(content)),
+            ("pencil-simple", "Edit", lambda: owner._edit_user_message(content)),
         ):
             button = _MessageActionButton(owner, icon, tooltip, callback)
             actions_layout.addWidget(button)
@@ -245,31 +246,48 @@ class _UserMessage(QWidget):
 
 
 class _AssistantMessage(QWidget):
-    """Show reported usage on hover without moving the response."""
+    """Show response details alongside its diagnostics menu."""
 
-    def __init__(self, label, dark):
+    def __init__(self, label, dark, timestamp=None):
         super().__init__()
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(SPACING.micro)
         layout.addWidget(label)
+        self.metadata_layout = QHBoxLayout()
+        self.metadata_layout.setContentsMargins(0, 0, 0, 0)
+        self.metadata_layout.setSpacing(SPACING.compact)
+        layout.addLayout(self.metadata_layout)
+        self.time_label = QLabel()
+        self.time_label.setStyleSheet(
+            f"color: {feature_color('metadata', dark)}; background: transparent; font-size: {TYPE.metadata}px; font-weight: {TYPE.medium};"
+        )
+        if timestamp:
+            try:
+                local = datetime.fromisoformat(timestamp).astimezone()
+                self.time_label.setText(local.strftime("%I:%M %p").lstrip("0"))
+            except (TypeError, ValueError, OSError):
+                pass
+        self.time_label.setVisible(bool(self.time_label.text()))
+        self.metadata_layout.addWidget(self.time_label)
         self.usage_label = QLabel()
         self.usage_label.setObjectName("responseTokenUsage")
         self.usage_label.setStyleSheet(
-            f"color: {feature_color('metadata', dark)}; background: transparent; font-size: {TYPE.metadata}px;"
+            f"color: {feature_color('metadata', dark)}; background: transparent; font-size: {TYPE.metadata}px; font-weight: {TYPE.medium};"
         )
         self.usage_label.hide()
-        layout.addWidget(self.usage_label)
+        self.metadata_layout.addWidget(self.usage_label)
+        self.metadata_layout.addStretch(1)
         self._usage = ""
         self._diagnostics_widget = None
 
     def set_diagnostics_widget(self, widget):
         if self._diagnostics_widget is not None:
-            self.layout().removeWidget(self._diagnostics_widget)
+            self.metadata_layout.removeWidget(self._diagnostics_widget)
         self._diagnostics_widget = widget
-        self.layout().addWidget(widget)
-        widget.setVisible(self.underMouse() or self.hasFocus())
+        self.metadata_layout.insertWidget(0, widget)
+        widget.show()
 
     def set_usage(self, usage):
         parts = []
@@ -281,32 +299,18 @@ class _AssistantMessage(QWidget):
         if usage.get("incomplete") and self._usage:
             self._usage = translate("Reported usage (partial): {usage}", usage=self._usage)
         self.usage_label.setText(self._usage)
-        self.usage_label.setVisible(bool(self._usage) and (self.underMouse() or self.hasFocus()))
+        self.usage_label.setVisible(bool(self._usage))
 
     def enterEvent(self, event):
-        self.usage_label.setVisible(bool(self._usage))
-        if self._diagnostics_widget is not None:
-            self._diagnostics_widget.show()
         super().enterEvent(event)
 
     def leaveEvent(self, event):
-        if not self.hasFocus():
-            self.usage_label.hide()
-            if self._diagnostics_widget is not None:
-                self._diagnostics_widget.hide()
         super().leaveEvent(event)
 
     def focusInEvent(self, event):
-        self.usage_label.setVisible(bool(self._usage))
-        if self._diagnostics_widget is not None:
-            self._diagnostics_widget.show()
         super().focusInEvent(event)
 
     def focusOutEvent(self, event):
-        if not self.underMouse():
-            self.usage_label.hide()
-            if self._diagnostics_widget is not None:
-                self._diagnostics_widget.hide()
         super().focusOutEvent(event)
 
 
@@ -1516,20 +1520,47 @@ class ResponseWindow(QDialog):
 
         self.diagnostics_container = QWidget(self.message_body)
         self.diagnostics_container.setObjectName("responseDiagnostics")
+        self.diagnostics_container.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         diagnostics_row = QHBoxLayout(self.diagnostics_container)
         diagnostics_row.setContentsMargins(0, 0, 0, 0)
+        self.diagnostics_menu_button = _MessageActionButton(
+            self, "dots-three", "More options", lambda: None
+        )
+        diagnostics_row.addWidget(self.diagnostics_menu_button)
+        self.diagnostics_menu = QMenu(self)
+        self.diagnostics_menu_button.clicked.connect(
+            lambda: self.diagnostics_menu.popup(
+                self.diagnostics_menu_button.mapToGlobal(
+                    QPoint(0, self.diagnostics_menu_button.height())
+                )
+            )
+        )
+        menu_content = QWidget()
+        menu_layout = QVBoxLayout(menu_content)
+        menu_layout.setContentsMargins(SPACING.related, SPACING.related, SPACING.related, SPACING.related)
+        menu_layout.setSpacing(SPACING.micro)
+        menu_action = QWidgetAction(self.diagnostics_menu)
+        menu_action.setDefaultWidget(menu_content)
+        self.diagnostics_menu.addAction(menu_action)
+        self.diagnostics_unavailable_label = QLabel(translate("Diagnostics unavailable for this response"))
+        self.diagnostics_unavailable_label.setObjectName("diagnosticsUnavailable")
+        self.diagnostics_unavailable_label.setWordWrap(True)
+        menu_layout.addWidget(self.diagnostics_unavailable_label)
         self.open_diagnostics_button = _TertiaryButton(translate("answer.open_diagnostics"))
         self.open_diagnostics_button.clicked.connect(self._open_diagnostics_folder)
+        self.open_diagnostics_button.clicked.connect(self.diagnostics_menu.close)
         self.open_diagnostics_button.setEnabled(False)
-        diagnostics_row.addWidget(self.open_diagnostics_button)
+        menu_layout.addWidget(self.open_diagnostics_button)
         self.open_timeline_button = _TertiaryButton(translate("answer.open_timeline"))
         self.open_timeline_button.clicked.connect(self._open_timeline)
+        self.open_timeline_button.clicked.connect(self.diagnostics_menu.close)
         self.open_timeline_button.setEnabled(False)
-        diagnostics_row.addWidget(self.open_timeline_button)
+        menu_layout.addWidget(self.open_timeline_button)
         self.copy_diagnostics_path_button = _TertiaryButton(translate("answer.copy_path"))
         self.copy_diagnostics_path_button.clicked.connect(self._copy_diagnostics_path)
+        self.copy_diagnostics_path_button.clicked.connect(self.diagnostics_menu.close)
         self.copy_diagnostics_path_button.setEnabled(False)
-        diagnostics_row.addWidget(self.copy_diagnostics_path_button)
+        menu_layout.addWidget(self.copy_diagnostics_path_button)
         self.enable_diagnostics_switch = _InlineDiagnosticsSwitch(
             translate("Enable Local Diagnostics")
         )
@@ -1538,13 +1569,13 @@ class ResponseWindow(QDialog):
         self.enable_diagnostics_switch.toggled.connect(
             self.local_diagnostics_toggle_requested.emit
         )
-        diagnostics_row.addWidget(self.enable_diagnostics_switch)
+        menu_layout.addWidget(self.enable_diagnostics_switch)
         for button in (
             self.open_diagnostics_button,
             self.open_timeline_button,
             self.copy_diagnostics_path_button,
         ):
-            button.setObjectName("diagnosticsAction")
+            button.setObjectName("diagnosticsMenuAction")
         diagnostics_row.addStretch(1)
         self.diagnostics_container.hide()
 
@@ -1659,7 +1690,7 @@ class ResponseWindow(QDialog):
                 border-radius: {button_radius}px; padding: {icon_padding}px; }}
             QPushButton#sendRequestButton:hover {{ background: {BRAND_BLUE}; }}
             QPushButton#stopRequestButton {{ background: {text}; border: none;
-                border-radius: {button_radius}px; padding: {icon_padding}px; }}
+                border-radius: {button_radius}px; padding: 0; }}
             QPushButton#microphoneButton {{ background: transparent; border: none;
                 border-radius: {button_radius}px; padding: {icon_padding}px; }}
             QPushButton#microphoneButton:hover {{ background: {composer_control_hover}; }}
@@ -1674,6 +1705,12 @@ class ResponseWindow(QDialog):
             QPushButton#diagnosticsAction {{ background: transparent; border: none;
                 color: {diagnostics_color}; border-radius: {WINDOW.diagnostics_radius}px; padding: {WINDOW.diagnostics_vertical}px {WINDOW.diagnostics_horizontal}px; }}
             QPushButton#diagnosticsAction:hover {{ background: transparent; color: {text}; }}
+            QPushButton#diagnosticsMenuAction {{ text-align: left; background: transparent;
+                color: {text}; border: none; border-radius: {CORNERS.menu_item}px;
+                padding: {SPACING.related}px {SPACING.compact}px; }}
+            QPushButton#diagnosticsMenuAction:hover {{ background: {hover}; }}
+            QPushButton#diagnosticsMenuAction:disabled {{ color: {muted}; }}
+            QLabel#diagnosticsUnavailable {{ color: {muted}; padding: {SPACING.related}px {SPACING.compact}px; }}
             QLabel#inlineApprovalDetail {{ color: {muted}; }}
             QPushButton#allowApproval {{ background: {feature_color("approval_button", dark)}; color: {WHITE};
                 border: none; border-radius: {CORNERS.button}px; padding: {WINDOW.menu_item_vertical}px {WINDOW.menu_item_left}px; }}
@@ -2437,7 +2474,7 @@ class ResponseWindow(QDialog):
                 color_override=icon_color,
             )
         )
-        icon_size = round((14 if active else 18) * self._ui_zoom)
+        icon_size = round((12 if active else 18) * self._ui_zoom)
         self.microphone_button.setIconSize(QSize(icon_size, icon_size))
         self.microphone_button.style().unpolish(self.microphone_button)
         self.microphone_button.style().polish(self.microphone_button)
@@ -2622,6 +2659,8 @@ class ResponseWindow(QDialog):
             )
         elif self._conversation_history is None:
             self._render_messages((("user", result.transcript), ("assistant", result.answer)))
+        if self._latest_assistant_message is not None:
+            self._latest_assistant_message._diagnostics_record["diagnostics_directory"] = result.diagnostics_directory
         self._set_diagnostics_directory(result.diagnostics_directory)
         if self._hidden_to_tray:
             return
@@ -3198,7 +3237,7 @@ class ResponseWindow(QDialog):
             if role == "user":
                 foreground = feature_color("user_message_text", self._dark)
                 label.setStyleSheet(
-                    f"background: transparent; color: {foreground}; padding: 14px 16px;"
+                    f"background: transparent; color: {foreground}; padding: {WINDOW.user_message_vertical}px {WINDOW.user_message_horizontal}px;"
                 )
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -3209,8 +3248,14 @@ class ResponseWindow(QDialog):
             if role == "user":
                 row_layout.addWidget(_UserMessage(self, label, content, timestamp))
             else:
-                response = _AssistantMessage(label, self._dark)
+                response = _AssistantMessage(label, self._dark, timestamp)
                 self._latest_assistant_message = response
+                response._diagnostics_record = matched_record if matched_record is not None else {}
+                menu_button = _MessageActionButton(self, "dots-three", "More options", lambda: None)
+                menu_button.clicked.connect(
+                    lambda _checked=False, button=menu_button, record=response._diagnostics_record: self._open_response_diagnostics(button, record)
+                )
+                response.set_diagnostics_widget(menu_button)
                 if matched_record is not None:
                     matched_record["_usage_widget"] = response
                     if matched_record.get("usage"):
@@ -3325,6 +3370,8 @@ class ResponseWindow(QDialog):
         self.transcript_label.show()
         self.answer_text.setPlainText(translate(detail))
         self._render_messages((("assistant", translate(detail)),))
+        if self._latest_assistant_message is not None:
+            self._latest_assistant_message._diagnostics_record["diagnostics_directory"] = diagnostics_directory
         self._set_diagnostics_directory(diagnostics_directory)
         if self._hidden_to_tray:
             return
@@ -3335,10 +3382,9 @@ class ResponseWindow(QDialog):
 
     def _set_diagnostics_directory(self, directory: str | None) -> None:
         self._diagnostics_directory = directory
-        self.message_layout.removeWidget(self.diagnostics_container)
-        if self.diagnostics_container.parentWidget() is not self.message_body:
-            self.diagnostics_container.setParent(self.message_body)
-        self.diagnostics_container.hide()
+        self.diagnostics_unavailable_label.setVisible(directory is None)
+        for button in (self.open_diagnostics_button, self.open_timeline_button, self.copy_diagnostics_path_button):
+            button.setVisible(directory is not None)
         self.copy_diagnostics_path_button.setText(translate("answer.copy_path"))
         self.copy_diagnostics_path_button.setToolTip(
             translate("Local diagnostics disabled")
@@ -3355,22 +3401,16 @@ class ResponseWindow(QDialog):
             self.open_diagnostics_button.setEnabled(False)
             self.open_timeline_button.setEnabled(False)
             self.copy_diagnostics_path_button.setEnabled(False)
-            if not self._local_diagnostics_enabled and self._latest_assistant_message is not None:
-                self._latest_assistant_message.set_diagnostics_widget(self.diagnostics_container)
             return
         self.open_diagnostics_button.setToolTip(directory)
         self.open_diagnostics_button.setEnabled(True)
         self.open_timeline_button.setEnabled((Path(directory) / "timeline.md").is_file())
-        self.copy_diagnostics_path_button.setEnabled(True)
-        if self._latest_assistant_message is not None:
-            self._latest_assistant_message.set_diagnostics_widget(self.diagnostics_container)
-        else:
-            self.message_layout.insertWidget(
-                max(0, self.message_layout.count() - 1),
-                self.diagnostics_container,
-                alignment=Qt.AlignmentFlag.AlignLeft,
-            )
-            self.diagnostics_container.show()
+        self.copy_diagnostics_path_button.setEnabled(self._local_diagnostics_enabled)
+
+    def _open_response_diagnostics(self, button, record) -> None:
+        directory = record.get("diagnostics_directory") if record else None
+        self._set_diagnostics_directory(directory)
+        self.diagnostics_menu.popup(button.mapToGlobal(QPoint(0, button.height())))
 
     def set_local_diagnostics_enabled(self, enabled: bool) -> None:
         self._local_diagnostics_enabled = bool(enabled)

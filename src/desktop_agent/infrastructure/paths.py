@@ -1,7 +1,6 @@
 """Application data paths for local, non-secret state."""
 
 import os
-import sys
 from pathlib import Path
 
 
@@ -23,13 +22,8 @@ def conversation_history_path() -> Path:
 
 
 def diagnostics_root_path() -> Path:
-    """Return the ignored, repository-local folder used for development artifacts."""
+    """Store diagnostics next to local user data unless explicitly overridden."""
     configured_path = os.environ.get("MUNSHI_DIAGNOSTICS_DIR")
     if configured_path:
         return Path(configured_path).expanduser().resolve()
-    if getattr(sys, "frozen", False):
-        local_app_data = os.environ.get("LOCALAPPDATA")
-        base = Path(local_app_data) if local_app_data else Path.home() / "AppData" / "Local"
-        return base / "munshi" / "diagnostics"
-    repository_root = Path(__file__).resolve().parents[3]
-    return repository_root / "temp" / "diagnostics"
+    return settings_file_path().parent / "diagnostics"

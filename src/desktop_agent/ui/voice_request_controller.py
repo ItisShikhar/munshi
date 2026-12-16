@@ -279,7 +279,7 @@ class VoiceRequestController(QObject):
         except OSError:
             self._response_window.show_notice(
                 "Could not save diagnostics",
-                "Munshi could not create temp\\diagnostics. Check repository folder access.",
+                "Munshi could not create the diagnostics folder. Check access to the app data folder.",
             )
             return
         try:
@@ -404,7 +404,7 @@ class VoiceRequestController(QObject):
         except OSError:
             self._response_window.show_notice(
                 "Could not save diagnostics",
-                "Munshi could not create temp\\diagnostics. Check repository folder access.",
+                "Munshi could not create the diagnostics folder. Check access to the app data folder.",
             )
             return False
 
