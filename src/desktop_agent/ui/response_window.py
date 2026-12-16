@@ -77,6 +77,7 @@ from pyside6_shadcn_widgets.components import Switch as ShadcnSwitch
 from desktop_agent.application.conversation_store import HistoryStorageError
 from desktop_agent.domain.text_limits import MAX_REQUEST_CHARACTERS
 from desktop_agent.domain.voice_request import VoiceAnswer
+from desktop_agent.infrastructure.paths import diagnostics_root_path
 from desktop_agent.product_metadata import (
     DEKHO_MODEL_URL, READINESS_MODEL_URL, SOCIAL_LINKS, UI_TAG_MODEL_URL, repository_links,
 )
@@ -86,6 +87,7 @@ from desktop_agent.ui.approval_menu import ApprovalMenu
 from desktop_agent.ui.design_tokens import CONTROL_SIZE, CORNERS, SPACING, TOOLTIP, TYPE, WINDOW
 from desktop_agent.ui.flow_layout import WrappingButtonLayout
 from desktop_agent.ui.icons import lucide_icon
+from desktop_agent.ui.in_app_toast import InAppToast
 from desktop_agent.ui.motion import CHEVRON_DURATION_MS, reduce_motion
 from desktop_agent.ui.settings_controls import (
     SettingsButton,
@@ -906,6 +908,25 @@ class _ConversationItemDelegate(QStyledItemDelegate):
         super().paint(painter, clean, index)
 
 
+class _DiagnosticsMenu(QMenu):
+    """A compact popup painted with the shared squircle shape."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
+        self.setWindowFlag(Qt.WindowType.NoDropShadowWindowHint, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        dark = getattr(self.parentWidget(), "_dark", True)
+        painter.setBrush(QColor(theme_for(dark).field))
+        painter.setPen(QColor(feature_color("approval_menu_border", dark)))
+        painter.drawPath(_continuous_rect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), CORNERS.squircle))
+        painter.end()
+
+
 class _TooltipController(QObject):
     """Display compact tooltips with an optional keyboard shortcut."""
 
@@ -1340,6 +1361,7 @@ class ResponseWindow(QDialog):
         root.setSpacing(0)
         self._title_bar = _TitleBar(self)
         self._tooltip_controller = _TooltipController(self)
+        self._in_app_toast = InAppToast(self)
         self._tooltip_controller.register(
             self._title_bar.sidebar_button, translate("Collapse sidebar"), "Ctrl+B"
         )
@@ -1527,7 +1549,8 @@ class ResponseWindow(QDialog):
             self, "dots-three", "More options", lambda: None
         )
         diagnostics_row.addWidget(self.diagnostics_menu_button)
-        self.diagnostics_menu = QMenu(self)
+        self.diagnostics_menu = _DiagnosticsMenu(self)
+        self.diagnostics_menu.setObjectName("responseDiagnosticsMenu")
         self.diagnostics_menu_button.clicked.connect(
             lambda: self.diagnostics_menu.popup(
                 self.diagnostics_menu_button.mapToGlobal(
@@ -1537,14 +1560,14 @@ class ResponseWindow(QDialog):
         )
         menu_content = QWidget()
         menu_layout = QVBoxLayout(menu_content)
-        menu_layout.setContentsMargins(SPACING.related, SPACING.related, SPACING.related, SPACING.related)
+        menu_layout.setContentsMargins(SPACING.micro, SPACING.micro, SPACING.micro, SPACING.micro)
         menu_layout.setSpacing(SPACING.micro)
         menu_action = QWidgetAction(self.diagnostics_menu)
         menu_action.setDefaultWidget(menu_content)
         self.diagnostics_menu.addAction(menu_action)
         self.diagnostics_unavailable_label = QLabel(translate("Diagnostics unavailable for this response"))
         self.diagnostics_unavailable_label.setObjectName("diagnosticsUnavailable")
-        self.diagnostics_unavailable_label.setWordWrap(True)
+        self.diagnostics_unavailable_label.setWordWrap(False)
         menu_layout.addWidget(self.diagnostics_unavailable_label)
         self.open_diagnostics_button = _TertiaryButton(translate("answer.open_diagnostics"))
         self.open_diagnostics_button.clicked.connect(self._open_diagnostics_folder)
@@ -1711,6 +1734,8 @@ class ResponseWindow(QDialog):
             QPushButton#diagnosticsMenuAction:hover {{ background: {hover}; }}
             QPushButton#diagnosticsMenuAction:disabled {{ color: {muted}; }}
             QLabel#diagnosticsUnavailable {{ color: {muted}; padding: {SPACING.related}px {SPACING.compact}px; }}
+            QMenu#responseDiagnosticsMenu {{ background: transparent; border: none; padding: {SPACING.micro}px; }}
+            QMenu#responseDiagnosticsMenu::item {{ padding: 0; }}
             QLabel#inlineApprovalDetail {{ color: {muted}; }}
             QPushButton#allowApproval {{ background: {feature_color("approval_button", dark)}; color: {WHITE};
                 border: none; border-radius: {CORNERS.button}px; padding: {WINDOW.menu_item_vertical}px {WINDOW.menu_item_left}px; }}
@@ -3251,6 +3276,8 @@ class ResponseWindow(QDialog):
                 response = _AssistantMessage(label, self._dark, timestamp)
                 self._latest_assistant_message = response
                 response._diagnostics_record = matched_record if matched_record is not None else {}
+                if timestamp and index > 0 and messages[index - 1][0] == "user":
+                    response._diagnostics_record.setdefault("lookup", (messages[index - 1][1], content, timestamp))
                 menu_button = _MessageActionButton(self, "dots-three", "More options", lambda: None)
                 menu_button.clicked.connect(
                     lambda _checked=False, button=menu_button, record=response._diagnostics_record: self._open_response_diagnostics(button, record)
@@ -3409,8 +3436,37 @@ class ResponseWindow(QDialog):
 
     def _open_response_diagnostics(self, button, record) -> None:
         directory = record.get("diagnostics_directory") if record else None
+        if directory is None and record and record.get("lookup"):
+            directory = self._find_response_diagnostics(*record["lookup"])
+            if directory:
+                record["diagnostics_directory"] = directory
         self._set_diagnostics_directory(directory)
         self.diagnostics_menu.popup(button.mapToGlobal(QPoint(0, button.height())))
+
+    @staticmethod
+    def _find_response_diagnostics(request: str, answer: str, timestamp: str) -> str | None:
+        """Reconnect only a unique matching saved request and response near its timestamp."""
+        try:
+            message_time = datetime.fromisoformat(timestamp).timestamp()
+            root = diagnostics_root_path()
+            matches = []
+            for folder in root.iterdir():
+                if not folder.is_dir():
+                    continue
+                try:
+                    started = datetime.strptime(folder.name[:15], "%Y%m%dT%H%M%S").timestamp()
+                    if not 0 <= message_time - started <= 600:
+                        continue
+                    if (folder / "transcript.txt").read_text(encoding="utf-8").strip() != request.strip():
+                        continue
+                    if (folder / "answer.txt").read_text(encoding="utf-8").strip() != answer.strip():
+                        continue
+                    matches.append(str(folder))
+                except (OSError, UnicodeError, ValueError):
+                    continue
+            return matches[0] if len(matches) == 1 else None
+        except (OSError, TypeError, ValueError, OverflowError):
+            return None
 
     def set_local_diagnostics_enabled(self, enabled: bool) -> None:
         self._local_diagnostics_enabled = bool(enabled)
@@ -3433,3 +3489,4 @@ class ResponseWindow(QDialog):
         QApplication.clipboard().setText(self._diagnostics_directory)
         self.copy_diagnostics_path_button.setText(translate("answer.copied"))
         self.copy_diagnostics_path_button.setToolTip(translate("answer.copy_path_tooltip"))
+        self._in_app_toast.show_message(translate("answer.copied"), dark=self._dark)

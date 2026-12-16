@@ -80,7 +80,7 @@
   "answer.heard": "聞き取り内容",
   "answer.open_diagnostics": "診断フォルダー",
   "answer.open_timeline": "タイミングタイムライン",
-  "answer.copy_path": "診断フォルダーのパスをコピー",
+  "answer.copy_path": "診断パスをコピー",
   "answer.copy_path_action_tooltip": "このリクエストの診断フォルダーへのパスをコピーします。",
   "answer.copied": "コピーしました",
   "answer.no_diagnostics": "このリクエストで利用可能な診断フォルダーはありません。",

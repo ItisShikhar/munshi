@@ -80,7 +80,7 @@
   "answer.heard": "मैंने सुना",
   "answer.open_diagnostics": "डायग्नोस्टिक्स फ़ोल्डर",
   "answer.open_timeline": "टाइमिंग टाइमलाइन",
-  "answer.copy_path": "डायग्नोस्टिक्स फ़ोल्डर का पाथ कॉपी करें",
+  "answer.copy_path": "डायग्नोस्टिक्स पाथ कॉपी करें",
   "answer.copy_path_action_tooltip": "इस अनुरोध के डायग्नोस्टिक्स फ़ोल्डर का पाथ कॉपी करें।",
   "answer.copied": "कॉपी किया गया",
   "answer.no_diagnostics": "इस अनुरोध के लिए कोई डायग्नोस्टिक्स फ़ोल्डर उपलब्ध नहीं है।",

@@ -80,7 +80,7 @@
   "answer.heard": "수신 내용",
   "answer.open_diagnostics": "진단 폴더",
   "answer.open_timeline": "타이밍 타임라인",
-  "answer.copy_path": "진단 폴더 경로 복사",
+  "answer.copy_path": "진단 경로 복사",
   "answer.copy_path_action_tooltip": "이 요청의 진단 폴더 경로를 복사합니다.",
   "answer.copied": "복사됨",
   "answer.no_diagnostics": "이 요청에 사용할 수 있는 진단 폴더가 없습니다.",

@@ -80,7 +80,7 @@
   "answer.heard": "He escuchado",
   "answer.open_diagnostics": "Carpeta de diagnóstico",
   "answer.open_timeline": "Cronología de tiempos",
-  "answer.copy_path": "Copiar ruta de la carpeta de diagnóstico",
+  "answer.copy_path": "Copiar ruta de diagnóstico",
   "answer.copy_path_action_tooltip": "Copiar la ruta a la carpeta de diagnóstico de esta solicitud.",
   "answer.copied": "Copiado",
   "answer.no_diagnostics": "No hay una carpeta de diagnóstico disponible para esta solicitud.",

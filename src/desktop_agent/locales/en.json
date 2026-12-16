@@ -79,7 +79,7 @@
   "answer.heard": "I heard",
   "answer.open_diagnostics": "Diagnostics folder",
   "answer.open_timeline": "Timing timeline",
-  "answer.copy_path": "Copy diagnostics folder path",
+  "answer.copy_path": "Copy diagnostics path",
   "answer.copy_path_action_tooltip": "Copy the path to this request's diagnostics folder.",
   "answer.copied": "Copied",
   "answer.no_diagnostics": "No diagnostics folder is available for this request.",

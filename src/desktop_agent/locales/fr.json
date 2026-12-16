@@ -80,7 +80,7 @@
   "answer.heard": "J'ai entendu",
   "answer.open_diagnostics": "Dossier de diagnostic",
   "answer.open_timeline": "Chronologie du minutage",
-  "answer.copy_path": "Copier le chemin du dossier de diagnostic",
+  "answer.copy_path": "Copier le chemin du diagnostic",
   "answer.copy_path_action_tooltip": "Copier le chemin d'accès au dossier de diagnostic de cette requête.",
   "answer.copied": "Copié",
   "answer.no_diagnostics": "Aucun dossier de diagnostic n'est disponible pour cette requête.",
