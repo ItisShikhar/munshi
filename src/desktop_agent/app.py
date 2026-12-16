@@ -492,6 +492,7 @@ def main() -> int:
         settings.cursor_companion_visibility,
     )
     companion_message._mascot = companion
+    companion_message.visibility_changed.connect(companion.set_message_visible)
     mouse_trail = MouseTrail(
         settings.mouse_trail_enabled,
         parent=application,

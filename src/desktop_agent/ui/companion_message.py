@@ -39,6 +39,7 @@ class CompanionMessage(QWidget):
     _PADDING_Y = TOOLTIP.vertical_padding
     _SHADOW_OFFSET = TOOLTIP.shadow_offset
     message_shown = Signal(str)
+    visibility_changed = Signal(bool)
 
     def __init__(self, mascot=None):
         super().__init__()
@@ -226,6 +227,14 @@ class CompanionMessage(QWidget):
         self._fade.stop()
         self._hide_at = None
         self.hide()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.visibility_changed.emit(True)
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self.visibility_changed.emit(False)
 
     def closeEvent(self, event) -> None:
         self.dismiss()

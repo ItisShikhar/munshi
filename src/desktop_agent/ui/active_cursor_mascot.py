@@ -44,6 +44,7 @@ class CursorMascot(QWidget):
         self._visibility = visibility
         self._running = False
         self._session_active = False
+        self._message_visible = False
         self._work_state = "idle"
         self._resume_state = "idle"
         self._reaction_queue = deque()
@@ -162,7 +163,7 @@ class CursorMascot(QWidget):
         self._sync_visibility()
 
     def _begin_exit(self) -> None:
-        if self._session_active:
+        if self._session_active or self._message_visible:
             return
         if reduce_motion():
             for timer in (
@@ -354,6 +355,7 @@ class CursorMascot(QWidget):
     def _sync_visibility(self) -> None:
         visible = (
             self._session_active
+            or self._message_visible
             or self._visibility == "always"
             or self._preview_timer.isActive()
             or self._happy_timer.isActive()
@@ -369,6 +371,19 @@ class CursorMascot(QWidget):
         else:
             self._timer.stop()
             self.hide()
+
+    @Slot(bool)
+    def set_message_visible(self, visible: bool) -> None:
+        if visible == self._message_visible:
+            return
+        self._message_visible = visible
+        if visible:
+            self._exit_timer.stop()
+            self._sync_visibility()
+        elif not self._session_active:
+            self._begin_exit()
+        else:
+            self._sync_visibility()
 
     def _tick(self) -> None:
         cursor = QCursor.pos()
