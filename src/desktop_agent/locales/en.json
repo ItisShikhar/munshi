@@ -545,5 +545,7 @@
   "Diagnostics unavailable for this response": "Diagnostics unavailable for this response",
   "Microphone unavailable": "Microphone unavailable",
   "Choose microphone": "Choose microphone",
-  "Couldn’t open microphone. Choose another input.": "Couldn’t open microphone. Choose another input."
+  "Couldn’t open microphone. Choose another input.": "Couldn’t open microphone. Choose another input.",
+  "Double-tap {key}": "Double-tap {key}",
+  "Hold {key}": "Hold {key}"
 }

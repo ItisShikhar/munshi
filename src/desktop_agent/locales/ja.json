@@ -530,5 +530,7 @@
   "Diagnostics unavailable for this response": "この応答の診断情報はありません",
   "Microphone unavailable": "マイクを使用できません",
   "Choose microphone": "マイクを選択",
-  "Couldn’t open microphone. Choose another input.": "マイクを開けませんでした。別の入力を選択してください。"
+  "Couldn’t open microphone. Choose another input.": "マイクを開けませんでした。別の入力を選択してください。",
+  "Double-tap {key}": "{key} を2回押す",
+  "Hold {key}": "{key} を長押し"
 }

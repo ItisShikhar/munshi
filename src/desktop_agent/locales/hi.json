@@ -545,5 +545,7 @@
   "Diagnostics unavailable for this response": "इस जवाब के लिए डायग्नोस्टिक्स उपलब्ध नहीं हैं",
   "Microphone unavailable": "माइक्रोफ़ोन उपलब्ध नहीं है",
   "Choose microphone": "माइक्रोफ़ोन चुनें",
-  "Couldn’t open microphone. Choose another input.": "माइक्रोफ़ोन नहीं खुल सका। दूसरा इनपुट चुनें।"
+  "Couldn’t open microphone. Choose another input.": "माइक्रोफ़ोन नहीं खुल सका। दूसरा इनपुट चुनें।",
+  "Double-tap {key}": "{key} को दो बार दबाएं",
+  "Hold {key}": "{key} को दबाए रखें"
 }

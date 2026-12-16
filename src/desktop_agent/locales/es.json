@@ -530,5 +530,7 @@
   "Diagnostics unavailable for this response": "Diagnóstico no disponible para esta respuesta",
   "Microphone unavailable": "Micrófono no disponible",
   "Choose microphone": "Elegir micrófono",
-  "Couldn’t open microphone. Choose another input.": "No se pudo abrir el micrófono. Elige otra entrada."
+  "Couldn’t open microphone. Choose another input.": "No se pudo abrir el micrófono. Elige otra entrada.",
+  "Double-tap {key}": "Pulsar dos veces {key}",
+  "Hold {key}": "Mantener pulsado {key}"
 }

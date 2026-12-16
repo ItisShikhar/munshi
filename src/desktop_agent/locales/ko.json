@@ -530,5 +530,7 @@
   "Diagnostics unavailable for this response": "이 응답에 대한 진단 정보를 사용할 수 없습니다",
   "Microphone unavailable": "마이크를 사용할 수 없습니다",
   "Choose microphone": "마이크 선택",
-  "Couldn’t open microphone. Choose another input.": "마이크를 열 수 없습니다. 다른 입력을 선택하세요."
+  "Couldn’t open microphone. Choose another input.": "마이크를 열 수 없습니다. 다른 입력을 선택하세요.",
+  "Double-tap {key}": "{key} 두 번 누르기",
+  "Hold {key}": "{key} 길게 누르기"
 }

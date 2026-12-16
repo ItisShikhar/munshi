@@ -988,10 +988,16 @@ class _TooltipController(QObject):
         row.setSpacing(WINDOW.tooltip_gap)
         self.label = QLabel()
         self.label.setObjectName("tooltipText")
+        self.gesture_before = QLabel()
+        self.gesture_before.setObjectName("tooltipText")
         self.shortcut = QLabel()
         self.shortcut.setObjectName("tooltipShortcut")
+        self.gesture_after = QLabel()
+        self.gesture_after.setObjectName("tooltipText")
         row.addWidget(self.label)
+        row.addWidget(self.gesture_before)
         row.addWidget(self.shortcut)
+        row.addWidget(self.gesture_after)
 
     def register(self, widget: QWidget, label: str, shortcut: str = "") -> None:
         widget.setProperty("munshiTooltip", label)
@@ -1049,10 +1055,22 @@ class _TooltipController(QObject):
             return
         self.label.setText(self._tooltip_text(target))
         shortcut = str(target.property("munshiTooltipShortcut") or "")
+        before = after = ""
         if target is self._owner.microphone_button and not (
             self._owner._recording or self._owner._task_active or self._owner._stopping
         ):
-            shortcut = self._owner._activation_gesture_label()
+            gesture = self._owner._activation_gesture_provider()
+            template = {"double-left-ctrl": "Double-tap {key}", "hold-left-ctrl": "Hold {key}"}.get(gesture)
+            if template and self._owner._microphone_available:
+                marker = "__MUNSHI_KEY__"
+                before, _, after = translate(template, key=marker).partition(marker)
+                shortcut = translate("Left Ctrl")
+            else:
+                shortcut = ""
+        self.gesture_before.setText(before.strip())
+        self.gesture_before.setVisible(bool(before.strip()))
+        self.gesture_after.setText(after.strip())
+        self.gesture_after.setVisible(bool(after.strip()))
         self.shortcut.setText(shortcut)
         self.shortcut.setVisible(bool(shortcut))
         target_window = target.window()
