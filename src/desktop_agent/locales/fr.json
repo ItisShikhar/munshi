@@ -1,4 +1,7 @@
 {
+  "Enter {count:,} characters or fewer.": "Saisissez {count:,} caractères au maximum.",
+  "Play sounds": "Jouer les sons",
+  "Play sounds for activation, permission requests, errors and completed tasks.": "Joue des sons pour l’activation, les demandes d’autorisation, les erreurs et les tâches terminées.",
   "Could not load or save conversation history.": "Impossible de charger ou enregistrer l’historique des conversations.",
   "Could not save this conversation.": "Impossible d’enregistrer cette conversation.",
   "Could not load conversations. Collapse and expand Conversations to retry.": "Impossible de charger les conversations. Réduisez puis développez Conversations pour réessayer.",

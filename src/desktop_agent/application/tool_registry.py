@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 from desktop_agent.domain.desktop_action import LaunchReadinessQuestion
 from desktop_agent.domain.platform_capabilities import PlatformCapabilityReport
 from desktop_agent.domain.screen_capture import CapturedScreen, OcrLine
+from desktop_agent.domain.text_limits import MAX_DESKTOP_TEXT_CHARACTERS
 
 if TYPE_CHECKING:
     from desktop_agent.application.ocr_decisions import OcrDecisionResolver
@@ -445,7 +446,7 @@ class WaitResult(ToolModel):
 
 
 class TypeTextInput(ToolModel):
-    text: str
+    text: str = Field(min_length=1, max_length=MAX_DESKTOP_TEXT_CHARACTERS)
     mode: Literal["update", "append", "prepend"]
 
 

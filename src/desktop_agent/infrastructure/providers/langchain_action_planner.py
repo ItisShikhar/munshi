@@ -74,6 +74,8 @@ from desktop_agent.domain.screen_capture import (
     VisualTargetProposal,
 )
 from desktop_agent.domain.settings import AppSettings
+from desktop_agent.domain.text_limits import MAX_DESKTOP_TEXT_CHARACTERS, MAX_REQUEST_CHARACTERS
+from desktop_agent.domain.text_reference import UserTextReference, resolve_user_text
 from desktop_agent.infrastructure.prompt_templates import render_prompt, render_prompt_section
 from desktop_agent.infrastructure.providers.model_adapters import MODEL_ADAPTERS, ProgramScope
 from desktop_agent.infrastructure.providers.planner_tool_filter import (
@@ -515,15 +517,16 @@ class _RequestPlanningResponse(BaseModel):
             "Ask only for the missing choice or context. Do not ask the user to act manually."
         ),
     )
-    corrected_request: str | None = Field(default=None, max_length=2000)
+    corrected_request: str | None = Field(default=None, max_length=MAX_REQUEST_CHARACTERS)
     text_to_enter: str | None = Field(
         default=None,
-        max_length=120,
+        max_length=MAX_DESKTOP_TEXT_CHARACTERS,
         description=(
             "Exact phrase from the original or corrected request. For search, use only the search "
             "terms."
         ),
     )
+    text_reference: UserTextReference | None = None
     text_edit_mode: Literal["update", "append", "prepend"] = Field(
         default="update",
         description="Omit for replacement. Use append or prepend only when explicitly requested.",
@@ -552,10 +555,13 @@ class _RequestPlanningResponse(BaseModel):
                 or self.local_plan is not None
                 or self.playback_is_complete_goal
                 or self.text_to_enter is not None
+                or self.text_reference is not None
             ):
                 raise ValueError("clarify cannot include an executable action plan")
             return self
 
+        if self.text_to_enter is not None and self.text_reference is not None:
+            raise ValueError("Choose text_to_enter or text_reference, not both")
         if (
             not self.target_description
             or not self.success_message
@@ -1213,7 +1219,7 @@ class LangChainActionPlanner:
 
             spelling_policy = "Trusted spelling policy: " + (
                 "Correct obvious spelling mistakes without changing intent or numbers; "
-                "preserve uncertain names and return the corrected request."
+                "preserve uncertain names and exact text. Omit corrected_request if it would repeat a long passage."
                 if auto_correct
                 else "Omit corrected_request."
             )
@@ -1663,8 +1669,17 @@ class LangChainActionPlanner:
                     "corrected_request_invalid",
                     details={"model_id": active_model_id},
                 )
-        prepared_text = structured.text_to_enter.strip() if structured.text_to_enter else None
-        if prepared_text and not self._text_is_user_provided(prepared_text, effective_request):
+        if structured.text_reference is not None:
+            try:
+                prepared_text = structured.text_reference.resolve(transcript)
+            except ValueError as exc:
+                raise ActionPlanningError("prepared_text_reference_invalid", details={"model_id": active_model_id}) from exc
+        else:
+            prepared_text = structured.text_to_enter if structured.text_to_enter else None
+        if prepared_text and not (
+            self._text_is_user_provided(prepared_text, transcript)
+            or self._text_is_user_provided(prepared_text, effective_request)
+        ):
             raise ActionPlanningError(
                 "prepared_text_not_in_request",
                 details={"model_id": active_model_id},
@@ -1748,6 +1763,7 @@ class LangChainActionPlanner:
                 execution_strategy=ExecutionStrategy.CLARIFY,
                 message=structured.clarification_question.strip(),
                 effective_request=effective_request,
+                original_request=transcript,
             )
         if application_resolution.get("status") == "no_match":
             raise ActionPlanningError(
@@ -1783,6 +1799,7 @@ class LangChainActionPlanner:
             local_plan=local_plan,
             playback_is_complete_goal=structured.playback_is_complete_goal,
             effective_request=effective_request,
+            original_request=transcript,
             prepared_text=prepared_text,
             text_edit_mode=TextEditMode(structured.text_edit_mode),
             verification_artifact=VerificationArtifact(structured.verification_artifact),
@@ -2097,15 +2114,16 @@ class LangChainActionPlanner:
                     str | None,
                     Field(
                         min_length=1,
-                        max_length=120,
+                        max_length=MAX_DESKTOP_TEXT_CHARACTERS,
                         description="Exact user text to enter after clicking an editable field.",
                     ),
                 ] = None,
+                click_then_text_reference: UserTextReference | None = None,
                 submit_after_typing: Annotated[
                     bool,
                     Field(
                         description=(
-                            "Set only with click_then_type when the requested search needs "
+                            "Set only with click_then_type or click_then_text_reference when the requested search needs "
                             "submitting."
                         ),
                     ),
@@ -2133,13 +2151,14 @@ class LangChainActionPlanner:
                     str | None,
                     Field(
                         min_length=1,
-                        max_length=120,
+                        max_length=MAX_DESKTOP_TEXT_CHARACTERS,
                         description=(
                             "Use hover on a focused editable field with exact user text. Omit "
                             "hover_then_keys."
                         ),
                     ),
                 ] = None,
+                hover_then_text_reference: UserTextReference | None = None,
                 scroll_amount: Literal["fine", "medium", "coarse"] | None = None,
                 drag_destination_box_1000: Annotated[
                     list[Annotated[int, Field(ge=0, le=1000)]],
@@ -2237,7 +2256,7 @@ class LangChainActionPlanner:
 
             @tool
             def type_user_text(
-                text: Annotated[str, Field(min_length=1, max_length=120)],
+                text: Annotated[str | None, Field(min_length=1, max_length=MAX_DESKTOP_TEXT_CHARACTERS)],
                 field_description: Annotated[InternalEnglishText, Field(max_length=240)],
                 wait_before_next_screenshot_seconds: _PostActionWait,
                 grounding_method: Literal["ocr_first", "visual_only"],
@@ -2249,8 +2268,9 @@ class LangChainActionPlanner:
                     "ocr_unavailable",
                 ]
                 | None,
+                text_reference: UserTextReference | None = None,
             ) -> str:
-                """Type an exact user-provided phrase into a visibly focused field."""
+                """Type exact user text, or use unique original-request start and end anchors in text_reference."""
                 return "User-provided text proposed for local validation."
 
             @tool
@@ -3810,16 +3830,19 @@ class LangChainActionPlanner:
                 raise VisualTargetPlanningError("local_sequence_invalid") from exc
             return make_proposal(local_plan=local_plan)
         if call_name == "type_user_text" and allow_text_input:
-            text = arguments.get("text")
+            try:
+                text = resolve_user_text(arguments.get("text"), arguments.get("text_reference"), transcript)
+            except ValueError as exc:
+                raise VisualTargetPlanningError("typed_text_reference_invalid") from exc
             description = arguments.get("field_description")
             if (
-                not self._valid_text(text, 120)
+                not self._valid_text(text, MAX_DESKTOP_TEXT_CHARACTERS)
                 or not is_internal_text(description, self._MAX_TARGET_DESCRIPTION_LENGTH)
                 or not self._text_is_user_provided(text, transcript)
             ):
                 raise VisualTargetPlanningError("typed_text_not_user_provided")
             return make_proposal(
-                text_to_type=text.strip(),
+                text_to_type=text,
                 description=description.strip(),
                 grounding_method=arguments.get("grounding_method"),
                 visual_only_reason=arguments.get("visual_only_reason"),
@@ -3905,6 +3928,12 @@ class LangChainActionPlanner:
         }:
             raise VisualTargetPlanningError("action_kind_invalid: unsupported pointer action")
         click_then_type = arguments.get("click_then_type")
+        click_reference = arguments.get("click_then_text_reference")
+        if click_reference is not None:
+            try:
+                click_then_type = resolve_user_text(click_then_type, click_reference, transcript)
+            except ValueError as exc:
+                raise VisualTargetPlanningError("click_then_text_reference_invalid") from exc
         submit_after_typing = arguments.get("submit_after_typing", False)
         if type(submit_after_typing) is not bool:
             raise VisualTargetPlanningError("chain_submit_invalid")
@@ -3913,7 +3942,7 @@ class LangChainActionPlanner:
                 not allow_text_input
                 or action_kind != "click"
                 or target_kind != "text_input"
-                or not self._valid_text(click_then_type, 120)
+                or not self._valid_text(click_then_type, MAX_DESKTOP_TEXT_CHARACTERS)
                 or not self._text_is_user_provided(click_then_type, transcript)
             ):
                 raise VisualTargetPlanningError("chain_text_invalid")
@@ -3922,6 +3951,12 @@ class LangChainActionPlanner:
         hover_wait = arguments.get("hover_before_action_seconds")
         hover_keys = arguments.get("hover_then_keys")
         hover_text = arguments.get("hover_then_text")
+        hover_reference = arguments.get("hover_then_text_reference")
+        if hover_reference is not None:
+            try:
+                hover_text = resolve_user_text(hover_text, hover_reference, transcript)
+            except ValueError as exc:
+                raise VisualTargetPlanningError("hover_text_reference_invalid") from exc
         if hover_wait is not None and (
             isinstance(hover_wait, bool)
             or not isinstance(hover_wait, (int, float))
@@ -3957,7 +3992,7 @@ class LangChainActionPlanner:
             not allow_text_input
             or action_kind != "hover"
             or target_kind != "text_input"
-            or not self._valid_text(hover_text, 120)
+            or not self._valid_text(hover_text, MAX_DESKTOP_TEXT_CHARACTERS)
             or not self._text_is_user_provided(hover_text, transcript)
         ):
             raise VisualTargetPlanningError("hover_chain_text_invalid")
@@ -4107,7 +4142,7 @@ class LangChainActionPlanner:
                 "human",
                 prompt_csv(
                     {
-                        "request": transcript[:2000],
+                        "request": transcript[:MAX_REQUEST_CHARACTERS],
                         "goal": goal[:240],
                         "application": application,
                         "observation": evidence,

@@ -6,7 +6,7 @@ from math import ceil, floor
 from time import sleep
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from desktop_agent.application.input_checks import (
     input_window_is_current,
@@ -22,6 +22,8 @@ from desktop_agent.application.tool_registry import (
     ToolRegistry,
 )
 from desktop_agent.application.window_tool_session import window_tool_session
+from desktop_agent.domain.text_limits import MAX_DESKTOP_TEXT_CHARACTERS
+from desktop_agent.domain.text_reference import UserTextReference, resolve_user_text
 from desktop_agent.domain.desktop_action import ActionRisk, ExecutionStrategy, RequestPlan
 from desktop_agent.domain.internal_text import InternalEnglishText
 from desktop_agent.domain.screen_capture import VisualTargetProposal
@@ -73,8 +75,15 @@ class SequencePointerResult(ToolModel):
 
 class SequenceTextInput(ToolModel):
     window_id: str
-    text: str = Field(min_length=1, max_length=120)
+    text: str | None = Field(default=None, min_length=1, max_length=MAX_DESKTOP_TEXT_CHARACTERS)
+    text_reference: UserTextReference | None = None
     mode: Literal["update", "append", "prepend"]
+
+    @model_validator(mode="after")
+    def validate_text_choice(self):
+        if (self.text is None) == (self.text_reference is None):
+            raise ValueError("Provide either text or text_reference.")
+        return self
 
 
 class SequenceTextResult(ToolModel):
@@ -371,8 +380,12 @@ def register_sequence_actions(registry: ToolRegistry, service: object) -> None:
 
     def type_text(args: SequenceTextInput, context=None):
         ctx = require_context(context)
+        try:
+            text = resolve_user_text(args.text, args.text_reference, ctx.plan.original_request or ctx.transcript)
+        except ValueError as exc:
+            raise SequenceInputNotStarted("sequence_text_reference_invalid") from exc
         if (
-            not text_is_authorized(args.text, ctx.transcript, ctx.plan.prepared_text)
+            not text_is_authorized(text, ctx.plan.original_request or ctx.transcript, ctx.plan.prepared_text)
             or args.mode != ctx.plan.text_edit_mode.value
         ):
             raise SequenceInputNotStarted("sequence_text_not_authorized")
@@ -381,13 +394,13 @@ def register_sequence_actions(registry: ToolRegistry, service: object) -> None:
         except Exception as exc:
             raise SequenceInputNotStarted("sequence_focus_unconfirmed") from exc
         current = focused(ctx, args.window_id)
-        already_present = text_already_present(args.mode, current.get("value"), args.text)
+        already_present = text_already_present(args.mode, current.get("value"), text)
         sent = 0
         if not already_present:
             sent = registry.call(
-                "type_text", {"text": args.text, "mode": args.mode}
+                "type_text", {"text": text, "mode": args.mode}
             ).characters_sent
-        ctx.typed_text = args.text if args.mode == "update" else None
+        ctx.typed_text = text if args.mode == "update" else None
         ctx.typed_unverified = True
         ctx.typed_sent = True
         ctx.last_action_playback = False

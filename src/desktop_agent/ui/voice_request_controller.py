@@ -12,6 +12,7 @@ from desktop_agent.application.errors import VoiceRequestError
 from desktop_agent.application.ports import DesktopPointerInput, VoiceRequestDiagnostics
 from desktop_agent.application.voice_request_service import VoiceRequestService
 from desktop_agent.domain.interaction import InteractionState
+from desktop_agent.domain.text_limits import MAX_REQUEST_CHARACTERS
 from desktop_agent.domain.voice_request import VoiceAnswer, VoiceRequestProfile
 from desktop_agent.i18n import translate
 from desktop_agent.ui.response_window import ResponseWindow
@@ -309,12 +310,12 @@ class VoiceRequestController(QObject):
     @Slot(str)
     def handle_text_request(self, text: str) -> None:
         """Start typed requests immediately, or queue them while another task runs."""
-        request_text = text.strip()
-        if not request_text:
+        request_text = text
+        if not request_text.strip():
             return
-        if len(request_text) > 2_000:
+        if len(request_text) > MAX_REQUEST_CHARACTERS:
             self._response_window.show_notice(
-                "Message too long", "Enter 2,000 characters or fewer."
+                "Message too long", translate("Enter {count:,} characters or fewer.", count=MAX_REQUEST_CHARACTERS)
             )
             return
         self._queued_text_requests.append((uuid4().hex, request_text))

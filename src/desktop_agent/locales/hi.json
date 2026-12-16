@@ -1,4 +1,7 @@
 {
+  "Enter {count:,} characters or fewer.": "{count:,} या उससे कम अक्षर दर्ज करें।",
+  "Play sounds": "ध्वनियाँ चलाएं",
+  "Play sounds for activation, permission requests, errors and completed tasks.": "सक्रियण, अनुमति अनुरोध, त्रुटि और कार्य पूरा होने पर ध्वनि चलाएं।",
   "Could not load or save conversation history.": "बातचीत का इतिहास लोड या सेव नहीं हो सका।",
   "Could not save this conversation.": "यह बातचीत सेव नहीं हो सकी।",
   "Could not load conversations. Collapse and expand Conversations to retry.": "बातचीत लोड नहीं हो सकीं। फिर कोशिश करने के लिए बातचीत सूची बंद करके खोलें।",

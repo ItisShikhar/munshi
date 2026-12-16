@@ -1,4 +1,7 @@
 {
+  "Enter {count:,} characters or fewer.": "Introduce {count:,} caracteres o menos.",
+  "Play sounds": "Reproducir sonidos",
+  "Play sounds for activation, permission requests, errors and completed tasks.": "Reproduce sonidos al activar, pedir permisos, producirse errores y completar tareas.",
   "Could not load or save conversation history.": "No se pudo cargar o guardar el historial de conversaciones.",
   "Could not save this conversation.": "No se pudo guardar esta conversación.",
   "Could not load conversations. Collapse and expand Conversations to retry.": "No se pudieron cargar las conversaciones. Contrae y expande Conversaciones para reintentar.",

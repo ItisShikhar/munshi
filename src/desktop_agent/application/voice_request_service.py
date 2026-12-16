@@ -15,6 +15,7 @@ from desktop_agent.application.usage_context import provider_request
 from desktop_agent.domain.audio_device import AudioInputDevice
 from desktop_agent.domain.providers import PROVIDERS, Provider
 from desktop_agent.domain.settings import AppSettings
+from desktop_agent.domain.text_limits import MAX_REQUEST_CHARACTERS
 from desktop_agent.domain.voice_request import VoiceAnswer, VoiceRequestProfile
 from desktop_agent.i18n import translate
 
@@ -121,11 +122,11 @@ class VoiceRequestService:
         request_id: str,
     ) -> VoiceAnswer:
         """Send typed text directly to the planner without opening or transcribing a mic."""
-        transcript = text.strip()
-        if not transcript:
+        transcript = text
+        if not transcript.strip():
             raise VoiceRequestError("Enter a text request before sending it to Munshi.")
-        if len(transcript) > 2_000:
-            raise VoiceRequestError("Text requests must be 2,000 characters or fewer.")
+        if len(transcript) > MAX_REQUEST_CHARACTERS:
+            raise VoiceRequestError(translate("Enter {count:,} characters or fewer.", count=MAX_REQUEST_CHARACTERS))
         self._diagnostics.record_event(
             request_id,
             "text_request_received",

@@ -7,6 +7,7 @@ import unicodedata
 from ctypes import wintypes
 
 from desktop_agent.domain.desktop_action import TextEditMode
+from desktop_agent.domain.text_limits import MAX_DESKTOP_TEXT_CHARACTERS
 
 
 class _KeyboardInput(ctypes.Structure):
@@ -69,9 +70,10 @@ if ctypes.sizeof(_Input) != _EXPECTED_INPUT_SIZE:
 class WindowsTextInputError(OSError):
     """Describe a partial SendInput failure without including typed content."""
 
-    def __init__(self, error_code: int, characters_sent: int) -> None:
+    def __init__(self, error_code: int, characters_sent: int, *, input_may_be_partial: bool = False) -> None:
         super().__init__(error_code, "Windows rejected simulated keyboard input.")
         self.characters_sent = characters_sent
+        self.input_may_be_partial = input_may_be_partial or characters_sent > 0
 
 
 class WindowsTextInput:
@@ -105,10 +107,12 @@ class WindowsTextInput:
         "RIGHT": 0x27,
     }
     _SHORT_TEXT_LIMIT = 12
-    _MAX_TEXT_LENGTH = 120
+    _MAX_TEXT_LENGTH = MAX_DESKTOP_TEXT_CHARACTERS
     _SHORT_TEXT_DURATION_SECONDS = 0.5
     _LONG_TEXT_DURATION_CAP_SECONDS = 3.0
     _DURATION_PER_CHARACTER_SECONDS = 0.03
+    _LONG_TEXT_FEEDBACK_INTERVAL_SECONDS = 0.1
+    _SHORT_TEXT_FEEDBACK_LIMIT = 120
 
     def __init__(self) -> None:
         if os.name != "nt":
@@ -142,9 +146,9 @@ class WindowsTextInput:
         within approximately 3 seconds, excluding Windows scheduling delays.
         """
         if not isinstance(text, str) or not text or len(text) > self._MAX_TEXT_LENGTH:
-            raise ValueError("Text input must contain between 1 and 120 characters.")
-        if any(unicodedata.category(character) == "Cc" for character in text):
-            raise ValueError("Text input cannot contain control characters.")
+            raise ValueError(f"Text input must contain between 1 and {self._MAX_TEXT_LENGTH:,} characters.")
+        if any(unicodedata.category(character) == "Cc" and character not in "\n\r\t" for character in text):
+            raise ValueError("Text input supports line breaks and tabs, but not other control characters.")
 
         self._approve_action("Type text", text)
         self._position_caret(mode)
@@ -158,12 +162,14 @@ class WindowsTextInput:
         )
         interval = duration / max(1, len(text) - 1)
         sent_characters = 0
+        next_feedback_at = 0.0
         for index, character in enumerate(text):
             encoded = character.encode("utf-16-le")
             code_units = (
                 int.from_bytes(encoded[offset : offset + 2], "little")
                 for offset in range(0, len(encoded), 2)
             )
+            sent_units = 0
             for code_unit in code_units:
                 inputs = (_Input * 2)(
                     _Input(
@@ -186,9 +192,15 @@ class WindowsTextInput:
                     raise WindowsTextInputError(
                         ctypes.get_last_error(),
                         sent_characters,
+                        input_may_be_partial=sent_units > 0 or inserted > 0,
                     )
+                sent_units += 1
             sent_characters += 1
-            self._show_keys([character])
+            now = time.monotonic()
+            if (len(text) <= self._SHORT_TEXT_FEEDBACK_LIMIT or now >= next_feedback_at
+                    or index + 1 == len(text)):
+                self._show_keys([character])
+                next_feedback_at = now + self._LONG_TEXT_FEEDBACK_INTERVAL_SECONDS
             if index + 1 < len(text):
                 time.sleep(interval)
         return sent_characters

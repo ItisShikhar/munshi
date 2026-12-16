@@ -21,10 +21,11 @@ class ActionApprovalPrompt(QObject):
     _requested = Signal(object)
     _dismiss_requested = Signal(object)
 
-    def __init__(self, window, foreground_provider) -> None:
+    def __init__(self, window, foreground_provider, sound_enabled_provider=None) -> None:
         super().__init__(window)
         self._window = window
         self._foreground_provider = foreground_provider
+        self._sound_enabled_provider = sound_enabled_provider or (lambda: True)
         self._current = None
         self._previous_window_state = None
         self._requested.connect(self._show_request)
@@ -59,7 +60,8 @@ class ActionApprovalPrompt(QObject):
             self._window.show_approval_card(request.title, request.detail, self._decide)
             from desktop_agent.platform.windows.sounds import play_feedback_sound
 
-            play_feedback_sound("permission")
+            if self._sound_enabled_provider():
+                play_feedback_sound("permission")
             if not was_visible or was_minimized:
                 self._window.showNormal()
             self._window.raise_()

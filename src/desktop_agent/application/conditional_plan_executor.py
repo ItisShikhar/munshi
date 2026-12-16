@@ -764,7 +764,9 @@ class ConditionalPlanExecutor:
                     if isinstance(exc, SequenceInputNotStarted):
                         count = 0
                     payload["characters_sent"] = count if type(count) is int else None
-                    payload["input_may_be_partial"] = count != 0
+                    payload["input_may_be_partial"] = count != 0 or bool(
+                        getattr(exc, "input_may_be_partial", False)
+                    )
 
             if step.step_id in outputs:
                 previous_outputs[step.step_id] = outputs[step.step_id]

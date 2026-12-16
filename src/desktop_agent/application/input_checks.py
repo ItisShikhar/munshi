@@ -16,7 +16,7 @@ def text_already_present(mode: str, current: object, requested: str) -> bool:
     return (
         mode == "update"
         and isinstance(current, str)
-        and normalize_text(current) == normalize_text(requested)
+        and current == requested
     )
 
 

@@ -64,6 +64,7 @@ from desktop_agent.application.window_visibility import (
     target_is_on_display,
     window_is_fully_visible,
 )
+from desktop_agent.domain.text_limits import MAX_DESKTOP_TEXT_CHARACTERS
 from desktop_agent.domain.desktop_action import (
     DEFAULT_SETTLE_WAIT_SECONDS,
     MAX_SETTLE_WAIT_SECONDS,
@@ -2007,8 +2008,8 @@ class ScreenshotActionGrounder:
                     text = proposal.text_to_type
                     if (
                         typed_text_count >= 1
-                        or not text_is_authorized(text, transcript, plan.prepared_text)
-                        or len(text) > 120
+                        or not text_is_authorized(text, plan.original_request or transcript, plan.prepared_text)
+                        or len(text) > MAX_DESKTOP_TEXT_CHARACTERS
                     ):
                         return (
                             "Munshi blocked text that was not a new phrase from your request.",
@@ -2120,7 +2121,8 @@ class ScreenshotActionGrounder:
                             ),
                             characters_sent=characters_sent,
                         )
-                        if type(characters_sent) is int and characters_sent == 0:
+                        if (type(characters_sent) is int and characters_sent == 0
+                                and not getattr(exc, "input_may_be_partial", False)):
                             return (
                                 "Windows rejected Munshi's keyboard input before it sent a "
                                 "complete character. Check the field, then retry.",
@@ -2678,8 +2680,8 @@ class ScreenshotActionGrounder:
                     text = proposal.hover_then_text
                     if (
                         typed_text_count
-                        or not text_is_authorized(text, transcript, plan.prepared_text)
-                        or len(text) > 120
+                        or not text_is_authorized(text, plan.original_request or transcript, plan.prepared_text)
+                        or len(text) > MAX_DESKTOP_TEXT_CHARACTERS
                     ):
                         return translate("error.hover_chain_text_invalid"), None
                     try:
@@ -2831,8 +2833,8 @@ class ScreenshotActionGrounder:
                 text = proposal.click_then_type
                 if (
                     typed_text_count
-                    or not text_is_authorized(text, transcript, plan.prepared_text)
-                    or len(text) > 120
+                    or not text_is_authorized(text, plan.original_request or transcript, plan.prepared_text)
+                    or len(text) > MAX_DESKTOP_TEXT_CHARACTERS
                 ):
                     return (
                         "Munshi could not safely enter the requested text. The task stopped.",
@@ -3988,7 +3990,7 @@ class ScreenshotActionGrounder:
                 if ocr_ambiguity is not None:
                     text_options["ocr_ambiguity"] = ocr_ambiguity
             proposal = self._planner.propose_visual_target(
-                transcript,
+                plan.original_request or transcript,
                 plan.target_description or transcript,
                 completed_steps
                 + ((pointer_context,) if pointer_context else ())
@@ -5042,7 +5044,7 @@ class ScreenshotActionGrounder:
                     geometry_replan=0,
                 )
             refined = self._planner.propose_visual_target(
-                transcript,
+                plan.original_request or transcript,
                 plan.target_description or transcript,
                 completed_steps
                 + (

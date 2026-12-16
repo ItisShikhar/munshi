@@ -1,4 +1,7 @@
 {
+  "Enter {count:,} characters or fewer.": "{count:,}자 이하로 입력하세요.",
+  "Play sounds": "소리 재생",
+  "Play sounds for activation, permission requests, errors and completed tasks.": "활성화, 권한 요청, 오류 및 작업 완료 시 소리를 재생합니다.",
   "Could not load or save conversation history.": "대화 기록을 불러오거나 저장할 수 없습니다.",
   "Could not save this conversation.": "이 대화를 저장할 수 없습니다.",
   "Could not load conversations. Collapse and expand Conversations to retry.": "대화를 불러올 수 없습니다. 대화 목록을 접었다가 펼쳐 다시 시도하세요.",

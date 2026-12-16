@@ -72,6 +72,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from desktop_agent.application.conversation_store import HistoryStorageError
+from desktop_agent.domain.text_limits import MAX_REQUEST_CHARACTERS
 from desktop_agent.domain.voice_request import VoiceAnswer
 from desktop_agent.product_metadata import (
     DEKHO_MODEL_URL, READINESS_MODEL_URL, SOCIAL_LINKS, UI_TAG_MODEL_URL, repository_links,
@@ -2474,8 +2475,8 @@ class ResponseWindow(QDialog):
         updated, accepted = QInputDialog.getMultiLineText(
             self, translate("Edit queued message"), translate("Message"), text
         )
-        if accepted and updated.strip() and len(updated.strip()) <= 2000:
-            self.queued_request_edited.emit(request_id, updated.strip())
+        if accepted and updated.strip() and len(updated) <= MAX_REQUEST_CHARACTERS:
+            self.queued_request_edited.emit(request_id, updated)
 
     def _refresh_wordmark(self) -> None:
         theme = theme_for(self._dark)
@@ -3195,10 +3196,10 @@ class ResponseWindow(QDialog):
         self.request_input.moveCursor(QTextCursor.MoveOperation.End)
 
     def _queue_request(self) -> None:
-        text = self.request_input.toPlainText().strip()
-        if text:
-            if len(text) > 2000:
-                self.show_notice("Message too long", "Enter 2,000 characters or fewer.")
+        text = self.request_input.toPlainText()
+        if text.strip():
+            if len(text) > MAX_REQUEST_CHARACTERS:
+                self.show_notice("Message too long", translate("Enter {count:,} characters or fewer.", count=MAX_REQUEST_CHARACTERS))
                 return
             if self._task_active and self._busy_behavior_provider() == "steer":
                 self.steer_text_submitted.emit(text)

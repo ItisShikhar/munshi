@@ -15,6 +15,8 @@ from desktop_agent.application.input_checks import (
 )
 from desktop_agent.application.ports import DesktopUIAutomation
 from desktop_agent.application.tool_registry import ToolDefinition, ToolModel, ToolRegistry
+from desktop_agent.domain.text_limits import MAX_DESKTOP_TEXT_CHARACTERS
+from desktop_agent.domain.text_reference import UserTextReference, resolve_user_text
 from desktop_agent.domain.desktop_action import ControlTarget, TextEditMode
 from desktop_agent.domain.internal_text import InternalEnglishText
 
@@ -264,8 +266,15 @@ class SequenceSystemTextInput(ToolModel):
     """Type authorized request text into the focused system search control."""
 
     control: SystemControlReference
-    text: str = Field(min_length=1, max_length=120)
+    text: str | None = Field(default=None, min_length=1, max_length=MAX_DESKTOP_TEXT_CHARACTERS)
+    text_reference: UserTextReference | None = None
     mode: Literal["update", "append", "prepend"]
+
+    @model_validator(mode="after")
+    def validate_text_choice(self):
+        if (self.text is None) == (self.text_reference is None):
+            raise ValueError("Provide either text or text_reference.")
+        return self
 
 
 class SequenceSystemTextResult(ToolModel):
@@ -428,13 +437,18 @@ def register_system_ui_navigation(
 
     def type_text(args: SequenceSystemTextInput, context=None) -> SequenceSystemTextResult:
         plan = getattr(context, "plan", None)
+        original = getattr(plan, "original_request", None) or str(getattr(context, "transcript", ""))
+        try:
+            text = resolve_user_text(args.text, args.text_reference, original)
+        except ValueError as exc:
+            raise ValueError("system_text_reference_invalid") from exc
         expected_mode = getattr(plan, "text_edit_mode", None)
         application = getattr(plan, "application_reference", None)
         app_search = (
             application
             and getattr(plan, "teaching_mode", False)
             and args.mode == "update"
-            and normalize_text(args.text) == normalize_text(application)
+            and normalize_text(text) == normalize_text(application)
         )
         if (
             expected_mode is None
@@ -442,8 +456,8 @@ def register_system_ui_navigation(
             or not (
                 app_search
                 or text_is_authorized(
-                    args.text,
-                    str(getattr(context, "transcript", "")),
+                    text,
+                    original,
                     getattr(plan, "prepared_text", None),
                 )
             )
@@ -455,7 +469,7 @@ def register_system_ui_navigation(
         current = observer.focused_surface_edit(args.control.surface_identity)
         if current is None or not _same_control(current, args.control):
             raise ValueError("system_text_focus_unconfirmed")
-        already_present = text_already_present(args.mode, current.get("value"), args.text)
+        already_present = text_already_present(args.mode, current.get("value"), text)
         sent = 0
         if not already_present:
             tracker = getattr(context, "surface_tracker", None)
@@ -466,7 +480,7 @@ def register_system_ui_navigation(
                 args.control,
             ):
                 raise ValueError("system_text_focus_unconfirmed")
-            sent = text_input.type_text(args.text, mode=TextEditMode(args.mode))
+            sent = text_input.type_text(text, mode=TextEditMode(args.mode))
         return SequenceSystemTextResult(
             characters_sent=sent,
             already_present=already_present,

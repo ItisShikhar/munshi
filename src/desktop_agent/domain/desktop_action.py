@@ -103,6 +103,7 @@ class RequestPlan:
     text_edit_mode: TextEditMode = TextEditMode.UPDATE
     verification_artifact: VerificationArtifact = VerificationArtifact.SCREENSHOT
     readiness_question: LaunchReadinessQuestion | None = None
+    original_request: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

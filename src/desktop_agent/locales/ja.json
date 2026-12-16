@@ -1,4 +1,7 @@
 {
+  "Enter {count:,} characters or fewer.": "{count:,} 文字以内で入力してください。",
+  "Play sounds": "サウンドを再生",
+  "Play sounds for activation, permission requests, errors and completed tasks.": "起動、許可の要求、エラー、タスクの完了時に音を再生します。",
   "Could not load or save conversation history.": "会話履歴を読み込むか保存できませんでした。",
   "Could not save this conversation.": "この会話を保存できませんでした。",
   "Could not load conversations. Collapse and expand Conversations to retry.": "会話を読み込めませんでした。会話一覧を閉じて開き直してください。",

@@ -55,6 +55,7 @@
   "launch_readiness_attempts": 4,
   "launch_readiness_cycles": 2,
   "activation_hotkey": "double-left-ctrl",
+  "sounds_enabled": true,
   "activation_sound_enabled": true,
   "pointer_animation_enabled": true,
   "mouse_trail_enabled": false,

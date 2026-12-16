@@ -951,7 +951,9 @@ class SettingsWindow(QMainWindow):
         self.hotkey_combo.addItem(translate("Hold Left Ctrl"), "hold-left-ctrl")
         self.hotkey_combo.addItem(translate("Disabled"), "disabled")
         self.hotkey_combo.setToolTip(translate("settings.activation_gesture_help"))
+        self.sounds_enabled_checkbox = _SettingsSwitch("Play sounds")
         self.sound_checkbox = _SettingsSwitch("Play activation sound")
+        self.sounds_enabled_checkbox.toggled.connect(self.sound_checkbox.setEnabled)
         self.pointer_checkbox = _SettingsSwitch("Animate pointer movement")
         self.mouse_trail_checkbox = _SettingsSwitch("Show mouse trail")
         self.local_diagnostics_checkbox = _SettingsSwitch("Local diagnostics")
@@ -1071,6 +1073,7 @@ class SettingsWindow(QMainWindow):
         )
         preferences_form = QFormLayout()
         preferences_form.addRow("Activation gesture", self.hotkey_combo)
+        preferences_form.addRow("Sounds", self.sounds_enabled_checkbox)
         preferences_form.addRow("Sound", self.sound_checkbox)
         preferences_form.addRow("Pointer", self.pointer_checkbox)
         preferences_form.addRow("Mouse trail", self.mouse_trail_checkbox)
@@ -1335,6 +1338,7 @@ class SettingsWindow(QMainWindow):
             preferences_form,
             preferences,
             self.hotkey_combo,
+            self.sounds_enabled_checkbox,
             self.sound_checkbox,
             self.auto_correct_checkbox,
         )
@@ -1552,6 +1556,7 @@ class SettingsWindow(QMainWindow):
             self.toast_monitor_combo: "Choose where keyboard, mouse, and startup toasts appear. "
             "Current monitor follows the active window.",
             self.hotkey_combo: "Choose how to activate Munshi. Restart Munshi after changing this.",
+            self.sounds_enabled_checkbox: "Play sounds for activation, permission requests, errors and completed tasks.",
             self.sound_checkbox: "Hear a sound when Munshi starts listening.",
             self.auto_correct_checkbox: "Correct likely spelling mistakes before planning.",
             microphone_row: "Choose the input device for voice requests.",
@@ -2217,7 +2222,9 @@ class SettingsWindow(QMainWindow):
         hotkey_index = self.hotkey_combo.findData(self._settings.activation_hotkey)
         if hotkey_index >= 0:
             self.hotkey_combo.setCurrentIndex(hotkey_index)
+        self.sounds_enabled_checkbox.setChecked(self._settings.sounds_enabled)
         self.sound_checkbox.setChecked(self._settings.activation_sound_enabled)
+        self.sound_checkbox.setEnabled(self._settings.sounds_enabled)
         self.auto_correct_checkbox.setChecked(self._settings.auto_correct_spelling)
         activation_labels = {
             "native": "Windows activation",
@@ -3035,6 +3042,7 @@ class SettingsWindow(QMainWindow):
                     "llm_retry_count": self.llm_retry_count.value(),
                     "llm_retry_delay_seconds": self.llm_retry_delay.value(),
                     "activation_hotkey": self.hotkey_combo.currentData(),
+                    "sounds_enabled": self.sounds_enabled_checkbox.isChecked(),
                     "activation_sound_enabled": self.sound_checkbox.isChecked(),
                     "auto_correct_spelling": self.auto_correct_checkbox.isChecked(),
                     "foreground_activation_order": tuple(

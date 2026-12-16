@@ -13,6 +13,7 @@ from desktop_agent.application.action_approval_gate import ActionApprovalGate
 from desktop_agent.application.audio_input_device_service import AudioInputDeviceService
 from desktop_agent.application.desktop_action_service import DesktopActionService
 from desktop_agent.application.settings_service import SettingsService
+from desktop_agent.application.sound_policy import SoundPolicy
 from desktop_agent.application.voice_request_service import VoiceRequestService
 from desktop_agent.domain.providers import Provider
 from desktop_agent.i18n import PRODUCT_NAME, translate
@@ -176,9 +177,8 @@ def main() -> int:
     if hasattr(pointer_input, "check_interruption"):
         pointer_input._cancel_requested = cancel_event.is_set
     cursor_session = adapter.create_cursor_session()
-    cursor_session.set_sound_enabled_provider(
-        lambda: settings_repository.load().activation_sound_enabled
-    )
+    sound_policy = SoundPolicy(settings_repository.load)
+    cursor_session.set_sound_enabled_provider(lambda: sound_policy.enabled("activation"))
     highlight = TargetHighlight(getattr(cursor_session, "_native_to_qt_position", None))
     companion_message = CompanionMessage()
     highlight.message_requested.connect(companion_message.show_message)
@@ -356,7 +356,10 @@ def main() -> int:
                 return False
         return True
 
-    approval_prompt = ActionApprovalPrompt(response_window, capture_approval_foreground)
+    approval_prompt = ActionApprovalPrompt(
+        response_window, capture_approval_foreground,
+        sound_enabled_provider=lambda: sound_policy.enabled("permission"),
+    )
     approval_gate = ActionApprovalGate(
         lambda: settings_repository.load().approval_mode,
         approval_prompt.ask,
@@ -482,14 +485,16 @@ def main() -> int:
             return
         event = payload.get("event")
         if event == "task_completed":
-            play_feedback_sound("completed")
+            if sound_policy.enabled("completed"):
+                play_feedback_sound("completed")
         elif event in {
             "task_failed", "llm_call_failed", "llm_retry_scheduled", "request_planning_failed",
             "request_plan_unavailable", "conditional_plan_repair_requested",
             "screenshot_target_planning_failed",
         } or (payload.get("type") in {"model_response", "decision_response"}
               and payload.get("success") is not True):
-            play_feedback_sound("error")
+            if sound_policy.enabled("error"):
+                play_feedback_sound("error")
 
     request_controller.activity_received.connect(update_companion_activity)
     request_controller.companion_activity.connect(update_companion_activity)
