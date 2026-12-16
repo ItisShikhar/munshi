@@ -68,3 +68,19 @@ def resolve_input_device_index(
     if len(matches) == 1:
         return matches[0]
     raise SelectedAudioDeviceUnavailable
+
+
+def supported_input_sample_rate(sounddevice, device_index, preferred=16000):
+    """Use the preferred rate when supported, otherwise the input's native rate."""
+    try:
+        sounddevice.check_input_settings(
+            device=device_index, samplerate=preferred, channels=1, dtype="int16"
+        )
+        return preferred
+    except Exception:
+        device = sounddevice.query_devices(device_index, "input")
+        rate = round(device["default_samplerate"])
+        sounddevice.check_input_settings(
+            device=device_index, samplerate=rate, channels=1, dtype="int16"
+        )
+        return rate

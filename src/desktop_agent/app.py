@@ -121,6 +121,15 @@ def main() -> int:
     application.setApplicationName(PRODUCT_NAME)
     application.setWindowIcon(application_icon())
     application.setFont(medium_ui_font(application.font()))
+    from desktop_agent.ui.single_instance import SingleInstance
+
+    instance = SingleInstance(settings_file_path().parent, application)
+    if not instance.acquire():
+        QMessageBox.warning(
+            None, PRODUCT_NAME,
+            "The previous Munshi instance did not exit. Close it and try again.",
+        )
+        return 1
 
     settings_repository = JsonSettingsRepository(settings_file_path())
     from desktop_agent.infrastructure.development_secrets import DevelopmentSecretStore
@@ -430,6 +439,17 @@ def main() -> int:
         ),
     )
 
+    def replace_existing_instance():
+        if request_controller.is_busy():
+            request_controller.handle_cancel_activation()
+            QTimer.singleShot(250, replace_existing_instance)
+            return
+        response_window._system_tray.exit()
+
+    from PySide6.QtCore import QTimer
+
+    instance.set_shutdown_handler(replace_existing_instance)
+
     hotkey = None
     if microphone_available and adapter.capabilities.is_available("global_hotkey"):
         hotkey = adapter.create_hotkey_listener(
@@ -511,6 +531,8 @@ def main() -> int:
 
     request_controller.activity_received.connect(update_companion_activity)
     request_controller.companion_activity.connect(update_companion_activity)
+    request_controller.clarification_requested.connect(companion_message.show_message)
+    request_controller.microphone_error.connect(companion_message.show_message)
 
     def record_companion_message(message):
         if request_id := request_controller._active_request_id:
@@ -545,4 +567,6 @@ def main() -> int:
     response_window.show_conversations()
     companion.start()
     input_toast.show_hint(format_activation_hint(activation_hint))
-    return application.exec()
+    exit_code = application.exec()
+    instance.release()
+    return exit_code

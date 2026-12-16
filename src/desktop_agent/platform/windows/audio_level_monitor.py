@@ -10,6 +10,7 @@ from desktop_agent.domain.audio_device import AudioInputDevice
 from desktop_agent.platform.windows.audio_devices import (
     SelectedAudioDeviceUnavailable,
     resolve_input_device_index,
+    supported_input_sample_rate,
 )
 
 
@@ -59,9 +60,10 @@ class AudioLevelWorker(QThread):
         import sounddevice as sd
 
         device_index = resolve_input_device_index(sd, self._device)
+        sample_rate = supported_input_sample_rate(sd, device_index, self._SAMPLE_RATE)
         with sd.InputStream(
             device=device_index,
-            samplerate=self._SAMPLE_RATE,
+            samplerate=sample_rate,
             channels=1,
             dtype="int16",
             blocksize=self._BLOCK_FRAMES,

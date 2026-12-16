@@ -39,3 +39,5 @@ class VoiceAnswer:
     input_mode: Literal["voice", "text"] = "voice"
     history_error: str | None = None
     failure_stage: str | None = None
+    clarification_options: tuple[str, ...] = ()
+    needs_clarification: bool = False

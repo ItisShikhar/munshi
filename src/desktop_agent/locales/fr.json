@@ -527,5 +527,7 @@
   "Enable Local Diagnostics": "Activer les diagnostics locaux",
   "Local diagnostics disabled": "Les diagnostics locaux sont désactivés.",
   "Save screenshots, request text, model responses and request details for new requests in the local diagnostics folder.": "Enregistrer les captures, textes, réponses du modèle et détails des nouvelles demandes dans le dossier de diagnostics local.",
-  "Diagnostics unavailable for this response": "Diagnostics indisponibles pour cette réponse"
+  "Diagnostics unavailable for this response": "Diagnostics indisponibles pour cette réponse",
+  "Microphone unavailable": "Microphone indisponible",
+  "Choose microphone": "Choisir un microphone"
 }

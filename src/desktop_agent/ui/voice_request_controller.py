@@ -6,7 +6,7 @@ from dataclasses import replace
 from time import monotonic
 from uuid import uuid4
 
-from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, QSignalBlocker, QThread, QTimer, Signal, Slot
 
 from desktop_agent.application.errors import VoiceRequestError
 from desktop_agent.application.ports import DesktopPointerInput, VoiceRequestDiagnostics
@@ -123,6 +123,8 @@ class VoiceRequestController(QObject):
     _COOLDOWN_MILLISECONDS = 750
     activity_received = Signal(str, object)
     companion_activity = Signal(str, object)
+    clarification_requested = Signal(str)
+    microphone_error = Signal(str)
     interaction_state_changed = Signal(str)
 
     def __init__(
@@ -460,11 +462,50 @@ class VoiceRequestController(QObject):
         worker.captured.connect(self._on_audio_captured)
         worker.no_speech.connect(self._on_no_speech)
         worker.cancelled.connect(self._on_recording_cancelled)
-        worker.failed.connect(self._on_request_failed)
+        worker.failed.connect(self._on_microphone_failed)
         worker.finished.connect(lambda current=worker: self._release_capture_worker(current))
         worker.finished.connect(worker.deleteLater)
         self._active_profile = profile
         worker.start()
+
+    def _on_microphone_failed(self, message: str) -> None:
+        if self._state is InteractionState.CANCELLING:
+            self._on_request_failed(message)
+            return
+        self._record_diagnostic("microphone_open_failed", message=message)
+        self._record_diagnostic("request_failed", message=message)
+        self._response_window.dismiss_voice_capture()
+        with QSignalBlocker(self._settings_window.microphone_combo):
+            self._settings_window._refresh_microphone_devices()
+        combo = self._settings_window.microphone_combo
+        devices = [
+            (combo.itemText(i), combo.itemData(i))
+            for i in range(combo.count())
+            if combo.itemData(i) is None or isinstance(combo.itemData(i), int)
+        ]
+        self._response_window.show_microphone_error(message, devices, combo.currentData(), self._select_microphone)
+        self.microphone_error.emit(message)
+        self._finish_cycle()
+
+    def _select_microphone(self, device_index) -> None:
+        settings = self._settings_window
+        device = settings._audio_input_devices.get(device_index) if device_index is not None else None
+        if device_index is not None and device is None:
+            return
+        try:
+            current = settings._service.load()
+            updated = current.model_copy(update={
+                "microphone_device_index": device.index if device else None,
+                "microphone_device_name": device.name if device else None,
+                "microphone_host_api": device.host_api if device else None,
+            })
+            settings._service.save(updated)
+            settings._settings = updated
+            with QSignalBlocker(settings.microphone_combo):
+                settings.microphone_combo.setCurrentIndex(settings.microphone_combo.findData(device_index))
+            settings._update_microphone_status()
+        except Exception:
+            self._response_window.show_notice("Microphone", "Could not save the microphone selection.")
 
     def _on_microphone_ready(self) -> None:
         if self._state is InteractionState.LISTENING:
@@ -517,6 +558,8 @@ class VoiceRequestController(QObject):
         )
         self._record_diagnostic("request_completed")
         self._response_window.show_answer(answer)
+        if answer.needs_clarification:
+            self.clarification_requested.emit(answer.answer)
         self._finish_cycle()
 
     def _on_no_speech(self) -> None:

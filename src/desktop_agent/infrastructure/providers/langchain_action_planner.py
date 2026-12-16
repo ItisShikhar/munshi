@@ -517,6 +517,11 @@ class _RequestPlanningResponse(BaseModel):
             "Ask only for the missing choice or context. Do not ask the user to act manually."
         ),
     )
+    clarification_options: list[str] = Field(
+        default_factory=list,
+        max_length=4,
+        description="For clarification, provide up to four short, distinct answers when useful; otherwise use an empty list.",
+    )
     corrected_request: str | None = Field(default=None, max_length=MAX_REQUEST_CHARACTERS)
     text_to_enter: str | None = Field(
         default=None,
@@ -545,8 +550,7 @@ class _RequestPlanningResponse(BaseModel):
             if not self.clarification_question or not self.clarification_question.strip():
                 raise ValueError("clarify requires a question")
             if (
-                self.target_description is not None
-                or self.success_message is not None
+                self.success_message is not None
                 or self.application_reference is not None
                 or self.launch_app_if_missing
                 or self.teaching_mode
@@ -1764,6 +1768,7 @@ class LangChainActionPlanner:
                 message=structured.clarification_question.strip(),
                 effective_request=effective_request,
                 original_request=transcript,
+                clarification_options=tuple(option.strip() for option in structured.clarification_options if option.strip()),
             )
         if application_resolution.get("status") == "no_match":
             raise ActionPlanningError(

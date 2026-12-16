@@ -104,6 +104,7 @@ class RequestPlan:
     verification_artifact: VerificationArtifact = VerificationArtifact.SCREENSHOT
     readiness_question: LaunchReadinessQuestion | None = None
     original_request: str | None = None
+    clarification_options: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

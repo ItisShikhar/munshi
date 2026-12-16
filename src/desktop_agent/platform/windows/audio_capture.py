@@ -12,6 +12,7 @@ from desktop_agent.domain.audio_device import AudioInputDevice
 from desktop_agent.platform.windows.audio_devices import (
     SelectedAudioDeviceUnavailable,
     resolve_input_device_index,
+    supported_input_sample_rate,
 )
 
 
@@ -83,6 +84,7 @@ class AudioCaptureWorker(QThread):
         import sounddevice as sd
 
         device_index = resolve_input_device_index(sd, self._device)
+        sample_rate = supported_input_sample_rate(sd, device_index, self._SAMPLE_RATE)
         started_at = time.monotonic()
         speech_started_at: float | None = None
         silence_started_at: float | None = None
@@ -94,7 +96,7 @@ class AudioCaptureWorker(QThread):
 
         with sd.InputStream(
             device=device_index,
-            samplerate=self._SAMPLE_RATE,
+            samplerate=sample_rate,
             channels=1,
             dtype="int16",
             blocksize=self._BLOCK_FRAMES,
@@ -144,7 +146,7 @@ class AudioCaptureWorker(QThread):
             return None
         if speech_started_at is None:
             return None
-        if speech_frames / self._SAMPLE_RATE < self._MIN_SPEECH_SECONDS:
+        if speech_frames / sample_rate < self._MIN_SPEECH_SECONDS:
             return None
 
         samples = np.concatenate(audio_blocks, axis=0).astype("<i2", copy=False)
@@ -152,6 +154,6 @@ class AudioCaptureWorker(QThread):
         with wave.open(buffer, "wb") as wav_file:
             wav_file.setnchannels(1)
             wav_file.setsampwidth(2)
-            wav_file.setframerate(self._SAMPLE_RATE)
+            wav_file.setframerate(sample_rate)
             wav_file.writeframes(samples.tobytes())
         return buffer.getvalue()

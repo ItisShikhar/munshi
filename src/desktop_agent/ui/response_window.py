@@ -2422,6 +2422,48 @@ class ResponseWindow(QDialog):
         self._microphone_available = available
         self.refresh_activation_gesture()
 
+    def show_microphone_error(self, message, devices, selected, on_select) -> None:
+        """Show a microphone error and input choices next to the composer."""
+        if self._hidden_to_tray or not self.isVisible():
+            return
+        if self._settings_page is not None and self._page_stack.currentWidget() is self._settings_page:
+            self._in_app_toast.show_message(translate("Microphone unavailable"), dark=self._dark)
+            return
+        menu = _DiagnosticsMenu(self)
+        menu.setObjectName("responseDiagnosticsMenu")
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        menu.setStyleSheet(self.styleSheet())
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(SPACING.compact, SPACING.compact, SPACING.compact, SPACING.compact)
+        title = QLabel(translate("Microphone unavailable"))
+        title.setWordWrap(True)
+        title.setMaximumWidth(320)
+        layout.addWidget(title)
+        detail = QLabel(translate(message))
+        detail.setWordWrap(True)
+        detail.setMaximumWidth(320)
+        detail.setObjectName("diagnosticsUnavailable")
+        layout.addWidget(detail)
+        layout.addWidget(QLabel(translate("Choose microphone")))
+        for label, device_index in devices:
+            button = QPushButton(label)
+            button.setObjectName("diagnosticsMenuAction")
+            button.setCheckable(True)
+            button.setChecked(device_index == selected)
+            button.clicked.connect(lambda _checked=False, value=device_index: (on_select(value), menu.close()))
+            layout.addWidget(button)
+        action = QWidgetAction(menu)
+        action.setDefaultWidget(content)
+        menu.addAction(action)
+        menu.adjustSize()
+        anchor = self.microphone_button.mapToGlobal(QPoint(0, 0))
+        screen = QGuiApplication.screenAt(anchor) or self.screen()
+        bounds = screen.availableGeometry()
+        x = max(bounds.left(), min(anchor.x(), bounds.right() - menu.sizeHint().width() + 1))
+        y = max(bounds.top(), anchor.y() - menu.sizeHint().height() - 6)
+        menu.popup(QPoint(x, y))
+
     def show_voice_capture(self) -> bool:
         """Show the composer unless the user has hidden Munshi in the tray."""
         self.voice_waveform.reset()
@@ -2661,7 +2703,7 @@ class ResponseWindow(QDialog):
     def show_answer(self, result: VoiceAnswer) -> None:
         """Update the response window and show it without blocking the app loop."""
         self._apply_appearance()
-        self.show_workspace()
+        settings_open = self._settings_page is not None and self._page_stack.currentWidget() is self._settings_page
         self.setWindowTitle(PRODUCT_NAME)
         request_label = (
             translate("answer.request_text")
@@ -2686,13 +2728,32 @@ class ResponseWindow(QDialog):
             self._render_messages((("user", result.transcript), ("assistant", result.answer)))
         if self._latest_assistant_message is not None:
             self._latest_assistant_message._diagnostics_record["diagnostics_directory"] = result.diagnostics_directory
+            if result.needs_clarification and result.clarification_options:
+                self._add_clarification_options(self._latest_assistant_message, result.clarification_options)
         self._set_diagnostics_directory(result.diagnostics_directory)
+        if settings_open:
+            return
         if self._hidden_to_tray:
             return
         self.show()
         self.workspace_presented.emit()
         self.raise_()
         self.activateWindow()
+
+    def _add_clarification_options(self, response, options) -> None:
+        choices = QWidget(response)
+        layout = WrappingButtonLayout()
+        layout.setContentsMargins(0, SPACING.related, 0, 0)
+        choices.setLayout(layout)
+        for option in options:
+            button = SettingsButton(option)
+            button.clicked.connect(lambda _checked=False, text=option: self._submit_clarification(text))
+            layout.addWidget(button)
+        response.layout().addWidget(choices)
+
+    def _submit_clarification(self, text: str) -> None:
+        self.request_input.setPlainText(text)
+        self._queue_request()
 
     def show_conversations(self) -> None:
         self._hidden_to_tray = False
@@ -3390,7 +3451,7 @@ class ResponseWindow(QDialog):
         diagnostics_directory: str | None = None,
     ) -> None:
         """Keep request failures and recording outcomes visible until the user closes them."""
-        self.show_workspace()
+        settings_open = self._settings_page is not None and self._page_stack.currentWidget() is self._settings_page
         localized_title = translate(title)
         self.setWindowTitle(f"{PRODUCT_NAME} - {localized_title}")
         self.transcript_label.setText(localized_title)
@@ -3400,6 +3461,9 @@ class ResponseWindow(QDialog):
         if self._latest_assistant_message is not None:
             self._latest_assistant_message._diagnostics_record["diagnostics_directory"] = diagnostics_directory
         self._set_diagnostics_directory(diagnostics_directory)
+        if settings_open:
+            self._in_app_toast.show_message(localized_title, dark=self._dark)
+            return
         if self._hidden_to_tray:
             return
         self.show()
