@@ -1,8 +1,13 @@
 """Provider-specific model client construction behind a shared interface."""
 
 from dataclasses import dataclass
+from inspect import iscoroutinefunction
 from typing import Protocol
 
+from desktop_agent.application.usage_context import (
+    cancel_requested_context,
+    run_cancellable_provider_call,
+)
 from desktop_agent.domain.providers import Provider
 
 
@@ -77,6 +82,8 @@ class OpenAIModelAdapter:
 
 class OpenRouterModelAdapter:
     def invoke(self, model, messages, *, retry, **_options):
+        if cancel_requested_context.get() is not None and iscoroutinefunction(getattr(model, "ainvoke", None)):
+            return retry(lambda: run_cancellable_provider_call(lambda: model.ainvoke(messages)))
         return retry(lambda: model.invoke(messages))
 
     def create(

@@ -100,6 +100,7 @@ class AppSettings(BaseModel):
     tool_filter_min_probability: float = Field(ge=0, le=1)
     decision_wait_seconds: float = Field(ge=0.1, le=5)
     decision_min_probability: float = Field(ge=0.5, le=1)
+    conversation_min_probability: float = Field(ge=0.5, le=1)
     decision_min_choice_margin: float = Field(ge=0, le=1)
     launch_readiness_mode: Literal["image", "text", "off"]
     launch_readiness_classifier: Literal["mobilenet-v3-small", "mobilenet-v4-small", "off"]

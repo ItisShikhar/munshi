@@ -1,8 +1,9 @@
 """Associate provider calls with the request currently running in a graph node."""
 
+import asyncio
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 
 from desktop_agent.domain.providers import Provider
 
@@ -28,6 +29,32 @@ provider_context: ContextVar[Provider | None] = ContextVar("desktop_agent_provid
 provider_resources: ContextVar[tuple[ExitStack, dict] | None] = ContextVar(
     "provider_resources", default=None
 )
+
+
+async def _await_provider_call(operation):
+    task = asyncio.create_task(operation())
+    try:
+        while not task.done():
+            check_request_cancelled()
+            await asyncio.wait({task}, timeout=0.1)
+        check_request_cancelled()
+        return task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+def run_cancellable_provider_call(operation):
+    """Run async provider I/O in the request's worker and close it on cancellation."""
+    check_request_cancelled()
+    scope = provider_resources.get()
+    if scope is None:
+        return asyncio.run(_await_provider_call(operation))
+    cleanup, cache = scope
+    if asyncio.Runner not in cache:
+        cache[asyncio.Runner] = cleanup.enter_context(asyncio.Runner())
+    return cache[asyncio.Runner].run(_await_provider_call(operation), context=copy_context())
 
 
 @contextmanager

@@ -11,7 +11,7 @@ from langchain_openai.chat_models.base import (
     _create_usage_metadata_responses,
 )
 
-from desktop_agent.application.usage_context import provider_resources
+from desktop_agent.application.usage_context import cancel_requested_context, provider_resources
 from desktop_agent.infrastructure.providers.model_adapters import ProgramScope
 from desktop_agent.infrastructure.providers.openai_program_tools import (
     PROGRAM_GUIDANCE,
@@ -102,6 +102,9 @@ def invoke_responses(model, messages, *, settings, registry, scope, retry, recor
     new_items = []
     program_history = []
     requested_direct = False
+    transport_options = {}
+    if transport_name == "http" and cancel_requested_context.get() is not None:
+        transport_options["async_client"] = getattr(client_model, "root_async_client", None)
     with _transport_context(transport_name) as transport:
         for round_number in range(1, max_rounds + 1):
             started = perf_counter()
@@ -113,6 +116,7 @@ def invoke_responses(model, messages, *, settings, registry, scope, retry, recor
                     request,
                     parent=parent,
                     new_items=new_items,
+                    **transport_options,
                 )
             )
             response_usage = (

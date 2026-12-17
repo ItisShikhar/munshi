@@ -50,6 +50,7 @@
   "tool_filter_min_probability": 0.5,
   "decision_wait_seconds": 3.0,
   "decision_min_probability": 0.75,
+  "conversation_min_probability": 0.60,
   "decision_min_choice_margin": 0.15,
   "launch_readiness_mode": "image",
   "launch_readiness_classifier": "mobilenet-v4-small",

@@ -254,7 +254,8 @@ class WindowMetrics:
     approval_card_horizontal: int = 16
     approval_card_vertical: int = 14
     approval_card_gap: int = 10
-    activity_horizontal: int = 2
+    activity_indent: int = 12
+    activity_detail_max_height: int = 180
     activity_bottom: int = 0
 
 

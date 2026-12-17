@@ -9,6 +9,10 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.client import connect
 
 
+from desktop_agent.application.errors import UserInterruptedPointerMove
+from desktop_agent.application.usage_context import check_request_cancelled, run_cancellable_provider_call
+
+
 class OpenAIResponseError(RuntimeError):
     def __init__(self, code, *, status_code=None, message=None):
         super().__init__(code)
@@ -33,7 +37,18 @@ def response_from_event(event):
 
 
 class HTTPResponses:
-    def complete(self, client, payload, *, parent=None, new_items=()):
+    async def _complete_async(self, client, payload):
+        async with await client.responses.create(**payload, stream=True) as stream:
+            async for event in stream:
+                if event.type in {"response.completed", "response.incomplete"}:
+                    return event.response, False
+                if event.type in {"error", "response.failed"}:
+                    response_from_event(event.model_dump(mode="json", by_alias=True))
+        raise ConnectionError("OpenAI closed the HTTP stream before completing a response")
+
+    def complete(self, client, payload, *, parent=None, new_items=(), async_client=None):
+        if async_client is not None:
+            return run_cancellable_provider_call(lambda: self._complete_async(async_client, payload))
         with client.responses.create(**payload, stream=True) as stream:
             for event in stream:
                 if event.type in {"response.completed", "response.incomplete"}:
@@ -95,7 +110,12 @@ class WebSocketResponses:
                 remaining = deadline - monotonic()
                 if remaining <= 0:
                     raise TimeoutError("OpenAI WebSocket response timed out")
-                response = response_from_event(json.loads(self._socket.recv(timeout=remaining)))
+                check_request_cancelled()
+                try:
+                    message = self._socket.recv(timeout=min(remaining, 0.1))
+                except TimeoutError:
+                    continue
+                response = response_from_event(json.loads(message))
                 if response is not None:
                     if response.status == "completed":
                         self._last_id = response.id
@@ -109,6 +129,6 @@ class WebSocketResponses:
             if isinstance(error, TimeoutError):
                 raise
             raise ConnectionError("OpenAI WebSocket disconnected") from error
-        except (ValueError, TypeError, KeyError):
+        except (UserInterruptedPointerMove, ValueError, TypeError, KeyError):
             self.close()
             raise

@@ -6,6 +6,8 @@ from collections.abc import Callable
 from typing import TypeVar
 from urllib.error import HTTPError, URLError
 
+from desktop_agent.application.usage_context import cancel_requested_context, check_request_cancelled
+
 T = TypeVar("T")
 
 
@@ -26,7 +28,15 @@ def retry_request(
                 raise
             if on_retry is not None:
                 on_retry(attempt + 1, exc)
-            time.sleep(max(0.1, min(float(delay_seconds), 10.0)))
+            delay = max(0.1, min(float(delay_seconds), 10.0))
+            if cancel_requested_context.get() is None:
+                time.sleep(delay)
+                continue
+            deadline = time.monotonic() + delay
+            while (remaining := deadline - time.monotonic()) > 0:
+                check_request_cancelled()
+                time.sleep(min(0.1, remaining))
+            check_request_cancelled()
     raise RuntimeError("Retry loop exited without a result.")
 
 

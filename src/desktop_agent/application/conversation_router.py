@@ -40,7 +40,7 @@ class ConversationRouter:
             )
             check_request_cancelled()
             choice, probability = choice_result(answers.get("route"), criteria)
-            if choice != "conversation" or probability < settings.decision_min_probability:
+            if choice != "conversation" or probability < settings.conversation_min_probability:
                 return None
         except Exception:
             check_request_cancelled()
