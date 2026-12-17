@@ -94,6 +94,11 @@ def build_voice_request_graph(
         if plan is None:
             return {"answer": "Munshi could not choose an action plan. No desktop action was used."}
         transcript = state["transcript"]
+        target_identity = (
+            pointer_window.identity
+            if selected_region is not None and pointer_window is not None
+            else expected_foreground_identity
+        )
         while True:
             try:
                 check_for_steering()
@@ -103,7 +108,7 @@ def build_voice_request_graph(
                     api_key=api_key,
                     model_id=model_id,
                     request_id=request_id,
-                    expected_foreground_identity=expected_foreground_identity,
+                    expected_foreground_identity=target_identity,
                     pointer_animation_enabled=pointer_animation_enabled,
                     use_native_cursor=use_native_cursor,
                     screenshot_foreground_retry_count=screenshot_foreground_retry_count,

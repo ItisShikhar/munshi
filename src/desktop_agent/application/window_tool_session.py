@@ -15,6 +15,7 @@ class WindowToolSession:
     snapshots: SnapshotStore = field(default_factory=SnapshotStore)
     early_application: tuple[str, WindowActivation] | None = None
     hovered_identity: tuple[int, int] | None = None
+    selected_capture_window: tuple[int, int] | None = None
     planner_tool_groups: dict[str, str] = field(default_factory=dict)
     document_snapshots: dict[str, object] = field(default_factory=dict)
 

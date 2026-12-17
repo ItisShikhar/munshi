@@ -3138,6 +3138,7 @@ class ScreenshotActionGrounder:
         step_number: int,
         planning_attempt: int,
         prefer_native: bool,
+        window_only: bool = False,
     ) -> CapturedScreen | None:
         """Capture the target window when its geometry supports a reliable crop."""
         try:
@@ -3206,6 +3207,8 @@ class ScreenshotActionGrounder:
                     exception_type=type(exc).__name__,
                     exception_message=str(exc)[:300],
                 )
+            if window_only:
+                return None
             if (
                 foreground_identity != target_identity
                 and not self._target_window_visible_on_captured_displays(
@@ -3562,8 +3565,18 @@ class ScreenshotActionGrounder:
             )
             return None
 
+        session = window_tool_session.get()
+        selected_window = session.selected_capture_window if session is not None else None
         tracker = self._surface_tracker.get()
         target_unresolved = tracker is not None and tracker.needs_desktop_capture
+        if selected_window is not None and (
+            expected_foreground_identity != selected_window or target_unresolved or desktop_context
+        ):
+            self._diagnostics.record_event(
+                request_id, "screenshot_selection_scope_unavailable",
+                step_number=step_number, planning_attempt=planning_attempt,
+            )
+            return None
         desktop_context = desktop_context or target_unresolved
         if target_unresolved:
             expected_foreground_identity = capture_foreground_identity
@@ -3663,7 +3676,25 @@ class ScreenshotActionGrounder:
         observed_surface = not target_unresolved and self._tracks_surface(
             expected_foreground_identity
         )
-        if observed_surface and not desktop_context and not is_desktop_target:
+        if selected_window is not None:
+            if not is_desktop_target:
+                app_screen = self._capture_app_only(
+                    target_identity=selected_window,
+                    foreground_identity=capture_foreground_identity,
+                    bounds=target_bounds,
+                    request_id=request_id,
+                    step_number=step_number,
+                    planning_attempt=planning_attempt,
+                    prefer_native=use_screen_text,
+                    window_only=True,
+                )
+            if app_screen is None:
+                self._diagnostics.record_event(
+                    request_id, "screenshot_selection_scope_unavailable",
+                    step_number=step_number, planning_attempt=planning_attempt,
+                )
+                return None
+        elif observed_surface and not desktop_context and not is_desktop_target:
             try:
                 if tracker.is_exposed(expected_foreground_identity):
                     bounds = _visible_window_bounds(
@@ -4738,7 +4769,12 @@ class ScreenshotActionGrounder:
             if proposal.window_action:
                 return decision
             if proposal.needs_desktop_context:
-                if desktop_context or planning_attempt == max_attempts:
+                session = window_tool_session.get()
+                if (
+                    desktop_context
+                    or planning_attempt == max_attempts
+                    or (session is not None and session.selected_capture_window is not None)
+                ):
                     self._diagnostics.record_event(
                         request_id,
                         "screenshot_desktop_context_unavailable",
@@ -6075,9 +6111,16 @@ class ScreenshotActionGrounder:
                 )
                 return
 
+        session = window_tool_session.get()
+        selected_window = session.selected_capture_window if session is not None else None
+        views = []
+        if selected_window is None:
+            views.append(("desktop", capture_desktop))
+        if selected_window is None or selected_window == target_identity:
+            views.append(("app", capture_app))
         jobs = []
         try:
-            for view, capture in (("desktop", capture_desktop), ("app", capture_app)):
+            for view, capture in views:
                 try:
                     jobs.append(
                         (view, _dispatch_capture_workers.submit(capture_view, view, capture))
@@ -6651,7 +6694,13 @@ class ScreenshotActionGrounder:
             step_number=step_number,
         )
         try:
-            screens = self._tool_registry.call("capture_displays", {}).screens
+            session = window_tool_session.get()
+            selected_window = session.selected_capture_window if session is not None else None
+            if selected_window is None:
+                screens = self._tool_registry.call("capture_displays", {}).screens
+            else:
+                screen = self._tool_registry.call("capture_window", {"handle": selected_window[0]}).screen
+                screens = (screen,)
         except Exception as exc:
             self._diagnostics.record_event(
                 request_id,

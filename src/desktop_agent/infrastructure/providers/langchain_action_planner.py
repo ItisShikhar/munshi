@@ -2004,6 +2004,9 @@ class LangChainActionPlanner:
 
     @staticmethod
     def _can_expand_app_context(screens: tuple[CapturedScreen, ...]) -> bool:
+        session = window_tool_session.get()
+        if session is not None and session.selected_capture_window is not None:
+            return False
         return len(screens) == 1 and screens[0].label in {
             "Visible target app window region",
             "Target app window (window capture)",

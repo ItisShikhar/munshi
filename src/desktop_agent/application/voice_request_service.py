@@ -336,6 +336,8 @@ class VoiceRequestService:
                     from desktop_agent.application.window_tool_session import window_tool_session
 
                     session = factory(self._desktop_action_handler)
+                    if profile.selected_region is not None and profile.pointer_window is not None:
+                        session.selected_capture_window = profile.pointer_window.identity
                     session_token = window_tool_session.set(session)
                     try:
                         result = graph.invoke(graph_input, config={"recursion_limit": 5})

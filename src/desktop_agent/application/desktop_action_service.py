@@ -575,6 +575,9 @@ class DesktopActionService:
         use_native_cursor: bool,
     ) -> bool:
         """Use screenshot grounding when semantic Task View tile discovery fails."""
+        session = window_tool_session.get()
+        if session is not None and session.selected_capture_window is not None:
+            return False
         application_name = (plan.application_reference or "").strip()
         if not application_name:
             return False

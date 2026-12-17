@@ -19,6 +19,13 @@ from desktop_agent.domain.text_limits import MAX_DESKTOP_TEXT_CHARACTERS
 if TYPE_CHECKING:
     from desktop_agent.application.ocr_decisions import OcrDecisionResolver
 
+_UNSCOPED_CAPTURE_TOOLS = frozenset({
+    "capture_displays", "capture_display_snapshots", "inspect_display", "inspect_region",
+})
+_WINDOW_CAPTURE_TOOLS = frozenset({
+    "capture_window", "capture_window_snapshot", "inspect_window", "recognize_window_text",
+})
+
 KEY_NAME_PATTERN = (
     r"^(?:CTRL|ALT|SHIFT|WIN|ENTER|ESC|ESCAPE|TAB|BACKSPACE|DELETE|INSERT|HOME|END|"
     r"PAGEUP|PAGEDOWN|SPACE|UP|DOWN|LEFT|RIGHT|[A-Z]|[0-9]|F(?:[1-9]|1[0-2]))$"
@@ -594,6 +601,12 @@ class ToolRegistry:
         )
 
     def is_available(self, name: str) -> bool:
+        if name in _UNSCOPED_CAPTURE_TOOLS:
+            from desktop_agent.application.window_tool_session import window_tool_session
+
+            session = window_tool_session.get()
+            if session is not None and session.selected_capture_window is not None:
+                return False
         definition = self._tools.get(name)
         return definition is not None and not self.unavailable_capabilities(definition)
 
@@ -664,6 +677,20 @@ class ToolRegistry:
                 state.reason_code if state is not None else "capability_not_reported",
             )
         inputs = tool.input_model.model_validate(self.recognized_arguments(name, arguments))
+        if name in _UNSCOPED_CAPTURE_TOOLS or name in _WINDOW_CAPTURE_TOOLS:
+            from desktop_agent.application.window_tool_session import window_tool_session
+
+            capture_session = window_tool_session.get()
+            if capture_session is not None and capture_session.selected_capture_window is not None:
+                selected_window = capture_session.selected_capture_window
+                if name in _UNSCOPED_CAPTURE_TOOLS:
+                    raise ValueError("capture_outside_selected_window")
+                if name == "capture_window":
+                    if inputs.handle != selected_window[0]:
+                        raise ValueError("capture_outside_selected_window")
+                    capture_session.manager.agent_window_info(selected_window)
+                elif capture_session.resolve(inputs.window_id) != selected_window:
+                    raise ValueError("capture_outside_selected_window")
         session = None
         if tool.invalidates_snapshots:
             from desktop_agent.application.window_tool_session import window_tool_session
