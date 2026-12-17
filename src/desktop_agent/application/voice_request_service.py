@@ -50,6 +50,24 @@ class VoiceRequestService:
         capture = getattr(self._desktop_action_handler, "capture_window_at", None)
         return capture(((x1 + x2) // 2, (y1 + y2) // 2)) if callable(capture) else None
 
+    def create_live_transcription_worker(self, profile: VoiceRequestProfile):
+        provider = profile.transcription_provider or profile.provider
+        supported = {
+            Provider.OPENAI: {"gpt-live-transcribe"},
+            Provider.OPENROUTER: {"elevenlabs/scribe-v3-live", "elevenlabs/scribe-v2-realtime"},
+        }
+        try:
+            key = self._secret_store.get(provider)
+        except SettingsError:
+            raise VoiceRequestError("Windows secure storage is unavailable.") from None
+        if not key:
+            raise VoiceRequestError(f"Save an {provider.display_name} API key in Settings first.")
+        if profile.transcription_model not in supported.get(provider, set()):
+            return None
+        from desktop_agent.infrastructure.providers.realtime_transcription import RealtimeTranscriptionWorker
+
+        return RealtimeTranscriptionWorker(provider, profile.transcription_model, key)
+
     def capture_selection(self, rectangle):
         window = self.capture_selection_window(rectangle)
         capture = getattr(self._desktop_action_handler, "capture_selection_evidence", None)
@@ -90,8 +108,9 @@ class VoiceRequestService:
         )
         return VoiceRequestProfile(
             model_id=model_id,
-            transcription_model=settings.transcription_model_for(provider),
+            transcription_model=settings.transcription_model_for(settings.transcription_provider or provider),
             provider=provider,
+            transcription_provider=settings.transcription_provider or provider,
             pointer_animation_enabled=settings.pointer_animation_enabled,
             use_native_cursor=settings.use_native_cursor,
             screenshot_foreground_retry_count=(
@@ -119,6 +138,8 @@ class VoiceRequestService:
         profile: VoiceRequestProfile,
         audio_wav: bytes,
         request_id: str,
+        *,
+        live_transcript: str | None = None,
     ) -> VoiceAnswer:
         """Transcribe audio, then route the request through the client-side agent graph."""
         return self._process_request(
@@ -126,6 +147,7 @@ class VoiceRequestService:
             request_id,
             audio_wav=audio_wav,
             transcript=None,
+            live_transcript=live_transcript,
         )
 
     def process_text(
@@ -160,6 +182,7 @@ class VoiceRequestService:
         *,
         audio_wav: bytes | None,
         transcript: str | None,
+        live_transcript: str | None = None,
     ) -> VoiceAnswer:
         """Validate current settings and invoke the audio or direct-text graph entry."""
         if (audio_wav is None) == (transcript is None):
@@ -190,7 +213,8 @@ class VoiceRequestService:
         if (
             settings.selected_provider is not profile.provider
             or settings.model_for(profile.provider) != profile.model_id
-            or settings.transcription_model_for(profile.provider) != profile.transcription_model
+            or (settings.transcription_provider or profile.provider) is not (profile.transcription_provider or profile.provider)
+            or settings.transcription_model_for(profile.transcription_provider or profile.provider) != profile.transcription_model
             or settings.pointer_animation_enabled != profile.pointer_animation_enabled
             or settings.use_native_cursor != profile.use_native_cursor
             or settings.automation_limits.foreground_activation_retries
@@ -211,6 +235,26 @@ class VoiceRequestService:
                 f"The {profile.provider.display_name} key is missing. Add it in Settings."
             )
 
+        voice_provider = profile.transcription_provider or profile.provider
+        voice_key = api_key
+        if audio_wav is not None and voice_provider is not profile.provider:
+            try:
+                voice_key = self._secret_store.get(voice_provider)
+            except SettingsError:
+                raise VoiceRequestError("Windows secure storage is unavailable.") from None
+            if not voice_key:
+                raise VoiceRequestError(f"Save an {voice_provider.display_name} API key in Settings first.")
+
+        transcriber = self._transcribers[voice_provider]
+        transcription_model = profile.transcription_model
+        if live_transcript is not None:
+            class CompletedLiveTranscriber:
+                def transcribe(self, _audio, _key, _model):
+                    return live_transcript
+            transcriber = CompletedLiveTranscriber()
+        elif transcription_model in {"gpt-live-transcribe", "elevenlabs/scribe-v3-live", "elevenlabs/scribe-v2-realtime"}:
+            transcription_model = PROVIDERS[voice_provider].transcription_placeholder
+
         try:
             self._diagnostics.record_event(
                 request_id,
@@ -220,7 +264,9 @@ class VoiceRequestService:
                 model_id=profile.model_id,
                 **(
                     {
-                        "transcription_model": profile.transcription_model,
+                        "transcription_model": transcription_model,
+                        "transcription_provider": voice_provider.value,
+                        "transcription_live": live_transcript is not None,
                         "audio_byte_count": len(audio_wav),
                     }
                     if audio_wav is not None
@@ -240,10 +286,11 @@ class VoiceRequestService:
             graph = build_voice_request_graph(
                 diagnostics=self._diagnostics,
                 request_id=request_id,
-                transcriber=self._transcribers[profile.provider],
+                transcriber=transcriber,
                 api_key=api_key,
+                transcription_api_key=voice_key,
                 model_id=profile.model_id,
-                transcription_model=profile.transcription_model,
+                transcription_model=transcription_model,
                 desktop_action_handler=self._desktop_action_handler,
                 expected_foreground_identity=profile.foreground_identity,
                 pointer_window=profile.pointer_window,

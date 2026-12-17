@@ -987,16 +987,20 @@ class _ConversationItemDelegate(QStyledItemDelegate):
     def paint(self, painter, option, index) -> None:
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        inset_left = SPACING.sidebar_horizontal + WINDOW.conversation_indent
+        inset_right = SPACING.sidebar_horizontal
+        item_rect = option.rect.adjusted(inset_left, 0, -inset_right, 0)
         if selected or hovered:
             dark = getattr(self.parent().window(), "_dark", True)
             painter.save()
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.fillPath(
-                _continuous_rect(QRectF(option.rect).adjusted(0.5, 0.5, -0.5, -0.5), 14),
+                _continuous_rect(QRectF(item_rect).adjusted(0.5, 0.5, -0.5, -0.5), 14),
                 QColor(theme_for(dark).hover),
             )
             painter.restore()
         clean = QStyleOptionViewItem(option)
+        clean.rect = item_rect
         dark = getattr(self.parent().window(), "_dark", True)
         theme = theme_for(dark)
         color = theme.sidebar_selected if selected else theme.sidebar_text
@@ -1471,6 +1475,7 @@ class ResponseWindow(QDialog):
         self._stopping = False
         self._recording = False
         self._voice_window_previous = None
+        self._voice_saved_draft = ""
         self._finishing_recording = False
         self._microphone_available = True
         self._pending_requests = []
@@ -1530,10 +1535,18 @@ class ResponseWindow(QDialog):
         sidebar.setObjectName("conversationSidebar")
         sidebar_layout = QVBoxLayout(sidebar)
         sidebar_layout.setContentsMargins(
-            SPACING.sidebar_horizontal, SPACING.sidebar_top,
-            SPACING.sidebar_horizontal, SPACING.sidebar_bottom,
+            0, SPACING.sidebar_top, 0, SPACING.sidebar_bottom,
         )
         sidebar_layout.setSpacing(SPACING.sidebar_item_gap)
+
+        def add_inset_sidebar_widget(widget: QWidget, *, align_left: bool = False) -> None:
+            row = QHBoxLayout()
+            row.setContentsMargins(SPACING.sidebar_horizontal, 0, SPACING.sidebar_horizontal, 0)
+            row.setSpacing(0)
+            row.addWidget(widget)
+            if align_left:
+                row.addStretch(1)
+            sidebar_layout.addLayout(row)
         self.brand_container = SidebarBrand(sidebar)
         brand_layout = QHBoxLayout(self.brand_container)
         brand_layout.setContentsMargins(0, 0, 0, 0)
@@ -1546,23 +1559,24 @@ class ResponseWindow(QDialog):
         self.brand_label.setFixedSize(CONTROL_SIZE.response_brand_width, CONTROL_SIZE.response_brand_height)
         brand_layout.addWidget(self.brand_label)
         brand_layout.addStretch(1)
-        sidebar_layout.addWidget(self.brand_container)
+        add_inset_sidebar_widget(self.brand_container)
         sidebar_layout.addSpacing(14)
         self.new_chat_button = _SidebarButton(translate("New chat"))
         self.new_chat_button.setObjectName("conversationNavButton")
         self.new_chat_button.clicked.connect(self._new_conversation)
-        sidebar_layout.addWidget(self.new_chat_button)
+        add_inset_sidebar_widget(self.new_chat_button)
         sidebar_layout.addSpacing(18)
         self.conversations_toggle = _ActivityToggle(translate("Conversations"), expanded=True)
         self.conversations_toggle.setObjectName("conversationSection")
-        sidebar_layout.addWidget(self.conversations_toggle, 0, Qt.AlignmentFlag.AlignLeft)
+        add_inset_sidebar_widget(self.conversations_toggle, align_left=True)
         self.conversations_group = QWidget()
         conversations_layout = QVBoxLayout(self.conversations_group)
-        conversations_layout.setContentsMargins(WINDOW.conversation_indent, 0, 0, 0)
+        conversations_layout.setContentsMargins(0, 0, 0, 0)
         conversations_layout.setSpacing(0)
         self.empty_conversations_label = QLabel(translate("Your conversations will appear here."))
         self.empty_conversations_label.setObjectName("emptyConversations")
         self.empty_conversations_label.setWordWrap(True)
+        self.empty_conversations_label.setContentsMargins(SPACING.sidebar_horizontal + WINDOW.conversation_indent, 0, SPACING.sidebar_horizontal, 0)
         conversations_layout.addWidget(self.empty_conversations_label)
         self.conversation_list = QListWidget()
         self.conversation_list.setItemDelegate(_ConversationItemDelegate(self.conversation_list))
@@ -1584,7 +1598,7 @@ class ResponseWindow(QDialog):
         self.settings_button = _SidebarButton(translate("Settings"))
         self.settings_button.setObjectName("conversationNavButton")
         self.settings_button.clicked.connect(self.settings_requested.emit)
-        sidebar_layout.addWidget(self.settings_button)
+        add_inset_sidebar_widget(self.settings_button)
         sidebar.setVisible(conversation_history is not None)
         outer.addWidget(sidebar)
         content = QWidget()
@@ -1668,9 +1682,10 @@ class ResponseWindow(QDialog):
         request_row.addWidget(self.approval_mode_button, 0, Qt.AlignmentFlag.AlignVCenter)
         request_row.addWidget(self.voice_waveform, 0, Qt.AlignmentFlag.AlignVCenter)
         request_row.addStretch(1)
-        self.screen_area_button = QPushButton()
+        self.screen_area_button = _TertiaryButton()
         self.screen_area_button.setObjectName("screenAreaButton")
-        self.screen_area_button.setText(translate("Select screen area"))
+        self.screen_area_button.setFixedSize(CONTROL_SIZE.composer_button, CONTROL_SIZE.composer_button)
+        self.screen_area_button.setIconSize(QSize(18, 18))
         self.screen_area_button.setAccessibleName(translate("Select screen area"))
         self.screen_area_button.clicked.connect(self.screen_area_requested.emit)
         self._tooltip_controller.register(self.screen_area_button, translate("Select screen area"))
@@ -1887,7 +1902,7 @@ class ResponseWindow(QDialog):
             QPushButton#microphoneButton {{ background: transparent; border: none;
                 border-radius: {button_radius}px; padding: {icon_padding}px; }}
             QPushButton#microphoneButton:hover {{ background: {composer_control_hover}; }}
-            QPushButton#screenAreaButton {{ background: transparent; border: none; color: {muted}; padding: {WINDOW.approval_row_vertical}px {WINDOW.approval_row_horizontal}px; border-radius: {CORNERS.squircle}px; }}
+            QPushButton#screenAreaButton {{ background: transparent; border: none; color: {muted}; padding: 0; border-radius: {button_radius}px; }}
             QPushButton#screenAreaButton:hover {{ background: {composer_control_hover}; color: {text}; }}
             QPushButton#approvalModeButton {{ background: transparent; border: none;
                 color: {muted}; padding: {WINDOW.approval_row_vertical}px {WINDOW.approval_row_horizontal}px; border-radius: {CORNERS.squircle}px; }}
@@ -2018,6 +2033,7 @@ class ResponseWindow(QDialog):
         if self._settings_page is not None:
             self._settings_page.set_sidebar_item_height(self.settings_button.sizeHint().height())
         self._refresh_microphone_button()
+        self._refresh_screen_area_button()
         self.composer_stack.composer.layout().invalidate()
         self.composer_stack.set_scale(self._ui_zoom)
         self.set_pending_requests(self._pending_requests)
@@ -2732,6 +2748,12 @@ class ResponseWindow(QDialog):
         if self._recording and not self._finishing_recording:
             self.voice_waveform.set_level(level)
 
+    def set_voice_transcript(self, text: str) -> None:
+        """Display interim speech without overwriting the user's saved draft."""
+        if self._recording and self.request_input.toPlainText() != text:
+            self.request_input.setPlainText(text)
+            self.request_input.moveCursor(QTextCursor.MoveOperation.End)
+
     def _on_microphone_button_clicked(self) -> None:
         if self._recording:
             self.finish_recording_requested.emit()
@@ -2807,6 +2829,15 @@ class ResponseWindow(QDialog):
         recording: bool = False,
         finishing_recording: bool = False,
     ) -> None:
+        was_recording = self._recording
+        if recording and not was_recording:
+            self._voice_saved_draft = self.request_input.toPlainText()
+            self.request_input.clear()
+            self.request_input.setReadOnly(True)
+        elif was_recording and not recording:
+            self.request_input.setReadOnly(False)
+            self.request_input.setPlainText(self._voice_saved_draft)
+            self._voice_saved_draft = ""
         self._task_active = active and not stopping
         self._stopping = stopping
         self._recording = recording
@@ -2817,7 +2848,8 @@ class ResponseWindow(QDialog):
         self.voice_waveform.setVisible(showing_waveform)
         self.approval_mode_button.setVisible(not showing_waveform)
         self.screen_area_button.setVisible(not showing_waveform)
-        self.request_input.setVisible(not showing_waveform)
+        self.request_input.setVisible(True)
+        self.queue_button.setVisible(not recording)
         self._composer_action_row.setStretch(1, 1 if showing_waveform else 0)
         self._composer_action_row.setStretch(2, 0 if showing_waveform else 1)
         self.composer_stack.composer.layout().invalidate()
@@ -2826,10 +2858,20 @@ class ResponseWindow(QDialog):
 
     def set_screen_area_selected(self, selected: bool) -> None:
         self._screen_area_selected = selected
+        self._refresh_screen_area_button()
+
+    def _refresh_screen_area_button(self) -> None:
+        selected = getattr(self, "_screen_area_selected", False)
         label = translate("Remove selected area") if selected else translate("Select screen area")
-        self.screen_area_button.setText(label)
         self.screen_area_button.setAccessibleName(label)
-        self._tooltip_controller.register(self.screen_area_button, label)
+        self._tooltip_controller.update_tooltip(self.screen_area_button, label)
+        icon = "check" if selected else "scan"
+        self.screen_area_button.set_tertiary_icons(
+            self._lucide_icon(icon, muted=not selected), self._lucide_icon(icon)
+        )
+        size = round(CONTROL_SIZE.composer_button * self._ui_zoom)
+        self.screen_area_button.setFixedSize(size, size)
+        self.screen_area_button.setIconSize(QSize(round(18 * self._ui_zoom), round(18 * self._ui_zoom)))
 
     def show_screen_area_error(self) -> None:
         self._in_app_toast.show_message(
@@ -3258,6 +3300,13 @@ class ResponseWindow(QDialog):
 
     def begin_activity(self, request_id: str, request_text: str | None = None, *, audio_wav: bytes | None = None) -> None:
         """Start a live request trace without changing the conversation database."""
+        for conversation, records in self._activity_records.items():
+            record = next((item for item in records if item["request_id"] == request_id), None)
+            if record is not None:
+                if audio_wav is not None:
+                    record["voice_waveform"] = waveform_peaks(audio_wav)
+                    self._refresh_live_voice(conversation)
+                return
         messages = []
         try:
             if self._conversation_history is not None:
@@ -3282,6 +3331,39 @@ class ResponseWindow(QDialog):
             messages.append(("user", request_text, datetime.now().astimezone().isoformat()))
         self._render_messages(messages, activity_conversation=conversation)
 
+    def _refresh_live_voice(self, conversation) -> None:
+        if conversation != self._activity_conversation():
+            return
+        try:
+            messages = list(self._conversation_history.messages_with_timestamps(conversation)) if self._conversation_history is not None else []
+        except HistoryStorageError:
+            messages = []
+        self._render_messages(messages, activity_conversation=conversation)
+
+    def update_live_voice_transcript(self, request_id: str, transcript: str) -> None:
+        if not transcript.strip():
+            return
+        for conversation, records in self._activity_records.items():
+            record = next((item for item in records if item["request_id"] == request_id), None)
+            if record is not None:
+                if record.get("request_text") != transcript:
+                    record["request_text"] = transcript
+                    self._refresh_live_voice(conversation)
+                return
+        self.begin_activity(request_id, audio_wav=b"")
+        self.update_live_voice_transcript(request_id, transcript)
+
+    def discard_live_voice(self, request_id: str) -> None:
+        for conversation, records in list(self._activity_records.items()):
+            remaining = [record for record in records if record["request_id"] != request_id]
+            if len(remaining) != len(records):
+                if remaining:
+                    self._activity_records[conversation] = remaining
+                else:
+                    del self._activity_records[conversation]
+                self._refresh_live_voice(conversation)
+                return
+
     def append_activity(self, request_id: str, payload: object) -> None:
         """Receive a completed model response or capture on the UI thread."""
         if not isinstance(payload, dict):
@@ -3291,7 +3373,7 @@ class ResponseWindow(QDialog):
             if record is not None:
                 if payload.get("type") == "transcript":
                     transcript = payload.get("text")
-                    if not isinstance(transcript, str) or not transcript.strip() or record.get("request_text"):
+                    if not isinstance(transcript, str) or not transcript.strip() or (record.get("request_text") and record.get("voice_waveform") is None):
                         return
                     record["request_text"] = transcript
                     if conversation == self._activity_conversation():
@@ -3840,6 +3922,8 @@ class ResponseWindow(QDialog):
         self.request_input.moveCursor(QTextCursor.MoveOperation.End)
 
     def _queue_request(self) -> None:
+        if self._recording:
+            return
         text = self.request_input.toPlainText()
         if text.strip():
             if len(text) > MAX_REQUEST_CHARACTERS:

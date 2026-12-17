@@ -19,7 +19,7 @@ class Spacing:
     settings_section: int = 48
     settings_page_horizontal: int = 32
     settings_page_vertical: int = 26
-    sidebar_horizontal: int = 12
+    sidebar_horizontal: int = 10
     sidebar_top: int = 22
     sidebar_bottom: int = 12
     sidebar_item_gap: int = 8

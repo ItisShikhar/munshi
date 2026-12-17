@@ -18,6 +18,31 @@ from desktop_agent.ui.settings_window import SettingsWindow
 
 
 class SettingsControlTests(unittest.TestCase):
+    def test_transcription_platform_can_differ_from_planner(self):
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as directory:
+            secret, audio, diagnostics = Mock(), Mock(), Mock()
+            secret.get.return_value = None
+            audio.list_available.return_value = []
+            diagnostics.usage_totals.side_effect = OSError()
+            service = SettingsService(JsonSettingsRepository(Path(directory) / "settings.json"), secret, Mock())
+            settings = SettingsWindow(service, audio, diagnostics)
+            try:
+                settings.transcription_provider_combo.setCurrentIndex(settings.transcription_provider_combo.findData("openai"))
+                settings._on_transcription_provider_changed()
+                index = settings.transcription_model_combo.findData("gpt-live-transcribe")
+                self.assertGreaterEqual(index, 0)
+                settings.transcription_model_combo.setCurrentIndex(index)
+                self.assertTrue(settings._save_settings())
+                saved = service.load()
+                self.assertEqual(saved.transcription_provider, Provider.OPENAI)
+                self.assertEqual(saved.transcription_model_for(Provider.OPENAI), "gpt-live-transcribe")
+                self.assertEqual(saved.selected_provider, Provider.OPENROUTER)
+            finally:
+                settings._auto_save_timer.stop()
+                settings.deleteLater()
+                app.processEvents()
+
     def test_custom_model_defaults_follow_provider_and_preserve_edits(self):
         app = QApplication.instance() or QApplication([])
         with tempfile.TemporaryDirectory() as directory:

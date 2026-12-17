@@ -16,6 +16,31 @@ from desktop_agent.ui.settings_window import SettingsWindow
 
 
 class SidebarHeightTests(unittest.TestCase):
+    def test_conversation_scrollbar_reaches_sidebar_edge_after_resize(self):
+        app = QApplication.instance() or QApplication([])
+        history = Mock()
+        history.list_conversations.return_value = [(str(i), f"Conversation {i}", "2026") for i in range(40)]
+        history.current_id.return_value = None
+        history.messages_with_timestamps.return_value = []
+        window = ResponseWindow(history)
+        window.resize(1000, 600)
+        window.show()
+        window._refresh_conversations()
+        try:
+            for width in (250, 330):
+                window._workspace_sidebar.setFixedWidth(width)
+                app.processEvents()
+                sidebar = window._workspace_sidebar
+                listing = window.conversation_list
+                bar = listing.verticalScrollBar()
+                self.assertEqual(listing.mapTo(sidebar, listing.rect().topLeft()).x(), 0)
+                self.assertEqual(listing.width(), sidebar.width())
+                self.assertGreater(bar.maximum(), 0)
+                self.assertEqual(bar.mapTo(sidebar, bar.rect().topLeft()).x() + bar.width(), sidebar.width())
+        finally:
+            window._exit_requested = True
+            window.close()
+
     def test_rows_match_settings_button_after_theme_and_zoom_changes(self):
         app = QApplication.instance() or QApplication([])
         with tempfile.TemporaryDirectory() as directory:

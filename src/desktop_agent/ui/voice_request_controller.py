@@ -52,18 +52,19 @@ class _ProcessWorker(QThread):
         profile: VoiceRequestProfile,
         audio_wav: bytes,
         request_id: str,
+        live_transcript: str | None = None,
     ) -> None:
         super().__init__()
         self._service = service
         self._profile = profile
         self._audio_wav = audio_wav
         self._request_id = request_id
+        self._live_transcript = live_transcript
 
     def run(self) -> None:
         try:
-            self.completed.emit(
-                self._service.process(self._profile, self._audio_wav, self._request_id)
-            )
+            kwargs = {"live_transcript": self._live_transcript} if self._live_transcript is not None else {}
+            self.completed.emit(self._service.process(self._profile, self._audio_wav, self._request_id, **kwargs))
         except VoiceRequestError as exc:
             self.failed.emit(str(exc))
         except Exception as exc:
@@ -160,6 +161,10 @@ class VoiceRequestController(QObject):
         self._state = InteractionState.IDLE
         self._prepare_worker: _PrepareWorker | None = None
         self._capture_worker: object | None = None
+        self._live_worker = None
+        self._pending_live_audio = None
+        self._live_failed = False
+        self._capture_detected_speech = True
         self._finishing_recording = False
         self._process_worker: _ProcessWorker | _TextProcessWorker | None = None
         self._active_profile: VoiceRequestProfile | None = None
@@ -230,6 +235,8 @@ class VoiceRequestController(QObject):
             self._state = InteractionState.CANCELLING
             self._sync_request_ui()
             self._record_diagnostic("cancel_requested", stage="processing")
+            if self._live_worker is not None:
+                self._live_worker.cancel()
         elif self._state is InteractionState.IDLE:
             self.handle_cancel_text_request()
 
@@ -558,6 +565,26 @@ class VoiceRequestController(QObject):
             ),
         )
         worker = self._audio_capture_worker_factory(profile.audio_input_device)
+        live_factory = getattr(type(self._service), "create_live_transcription_worker", None)
+        try:
+            live = live_factory(self._service, profile) if callable(live_factory) else None
+        except VoiceRequestError as exc:
+            self._on_request_failed(str(exc))
+            return
+        self._live_worker = live
+        self._live_failed = False
+        self._capture_detected_speech = True
+        self._pending_live_audio = None
+        if live is not None:
+            live.partial.connect(self._on_live_partial)
+            live.completed.connect(self._on_live_completed)
+            live.failed.connect(self._on_live_failed)
+            live.usage.connect(self._on_live_usage)
+            live.finished.connect(lambda current=live, request_id=self._active_request_id, current_profile=profile: self._release_live_worker(current, request_id, current_profile))
+            live.finished.connect(live.deleteLater)
+            worker.audio_chunk.connect(live.push_audio)
+            worker.set_live_transcription(True)
+            live.start()
         if callable(getattr(worker, "set_manual_finish", None)):
             worker.set_manual_finish(
                 self._response_window.isVisible()
@@ -631,6 +658,7 @@ class VoiceRequestController(QObject):
             return
         if self._state is not InteractionState.LISTENING:
             return
+        self._capture_detected_speech = getattr(self._capture_worker, "speech_detected", True) is not False
         if self._voice_region_selector is not None:
             self._voice_region_selector.finish()
             self._voice_region_selector.cancel()
@@ -653,8 +681,32 @@ class VoiceRequestController(QObject):
             self._diagnostics.queue_audio_recording(request_id, audio_wav)
         except (OSError, ValueError, RuntimeError):
             logging.getLogger(__name__).warning("Could not queue audio diagnostics")
-        self._response_window.begin_activity(request_id, audio_wav=audio_wav)
-        worker = _ProcessWorker(self._service, profile, audio_wav, request_id)
+        if self._capture_detected_speech:
+            self._response_window.begin_activity(request_id, audio_wav=audio_wav)
+        if self._live_worker is not None and self._live_worker.isRunning() and not self._live_failed:
+            self._pending_live_audio = (profile, audio_wav, request_id)
+            self._live_worker.finish()
+            return
+        if self._live_worker is not None:
+            self._live_failed = True
+        if not self._capture_detected_speech:
+            if self._live_failed:
+                self._response_window._in_app_toast.show_message(
+                    translate("Live transcription unavailable. Check your connection and try again."),
+                    dark=self._response_window._dark,
+                )
+            self._on_no_speech()
+            return
+        if self._live_failed:
+            self._response_window._in_app_toast.show_message(
+                translate("Live transcription unavailable. Using the recorded-audio model."),
+                dark=self._response_window._dark,
+            )
+        self._start_voice_processing(profile, audio_wav, request_id)
+
+    def _start_voice_processing(self, profile, audio_wav, request_id, live_transcript=None) -> None:
+        self._pending_live_audio = None
+        worker = _ProcessWorker(self._service, profile, audio_wav, request_id, live_transcript)
         self._process_worker = worker
         worker.completed.connect(self._on_request_completed)
         worker.failed.connect(self._on_request_failed)
@@ -662,6 +714,83 @@ class VoiceRequestController(QObject):
         worker.finished.connect(self._settings_window.refresh_token_usage)
         worker.finished.connect(worker.deleteLater)
         worker.start()
+
+    @Slot(str)
+    def _on_live_partial(self, text: str) -> None:
+        if self.sender() is not self._live_worker:
+            return
+        if self._state is InteractionState.LISTENING:
+            self._response_window.set_voice_transcript(text)
+        elif self._active_request_id and self._state is InteractionState.PROCESSING:
+            self._response_window.update_live_voice_transcript(self._active_request_id, text)
+
+    @Slot(object)
+    def _on_live_usage(self, usage) -> None:
+        if self.sender() is not self._live_worker or not self._active_request_id or not isinstance(usage, dict):
+            return
+        profile = self._active_profile
+        if profile is None:
+            return
+        provider = profile.transcription_provider or profile.provider
+        try:
+            self._diagnostics.record_usage(self._active_request_id, "transcription", profile.transcription_model, usage, provider=provider.value)
+        except OSError:
+            logging.getLogger(__name__).warning("Could not record live transcription usage")
+
+    @Slot(str)
+    def _on_live_completed(self, text: str) -> None:
+        if self.sender() is not self._live_worker:
+            return
+        if self._state is InteractionState.CANCELLING:
+            self._pending_live_audio = None
+            self._show_processing_cancelled()
+        elif self._pending_live_audio is not None:
+            profile, audio_wav, request_id = self._pending_live_audio
+            if not text.strip() and not self._capture_detected_speech:
+                self._pending_live_audio = None
+                self._on_no_speech()
+                return
+            if text.strip():
+                if not self._capture_detected_speech:
+                    self._response_window.begin_activity(request_id, audio_wav=audio_wav)
+                self._response_window.update_live_voice_transcript(request_id, text)
+            self._start_voice_processing(profile, audio_wav, request_id, text if text.strip() else None)
+
+    @Slot(str)
+    def _on_live_failed(self, message: str) -> None:
+        if self.sender() is not self._live_worker:
+            return
+        self._live_failed = True
+        self._record_diagnostic("realtime_transcription_fallback")
+        if self._state is InteractionState.CANCELLING:
+            self._pending_live_audio = None
+            self._show_processing_cancelled()
+        elif self._pending_live_audio is not None:
+            profile, audio_wav, request_id = self._pending_live_audio
+            if not self._capture_detected_speech:
+                self._pending_live_audio = None
+                self._response_window._in_app_toast.show_message(
+                    translate("Live transcription unavailable. Check your connection and try again."),
+                    dark=self._response_window._dark,
+                )
+                self._on_no_speech()
+                return
+            self._response_window._in_app_toast.show_message(translate(message), dark=self._response_window._dark)
+            self._start_voice_processing(profile, audio_wav, request_id)
+
+    def _release_live_worker(self, worker, request_id, profile) -> None:
+        if request_id and not worker.reported_usage:
+            provider = profile.transcription_provider or profile.provider
+            try:
+                self._diagnostics.record_usage(request_id, "transcription", profile.transcription_model, {}, provider=provider.value)
+            except OSError:
+                logging.getLogger(__name__).warning("Could not record live transcription usage")
+        if self._live_worker is not worker:
+            return
+        self._live_worker = None
+        if self._pending_live_audio is not None and self._state is InteractionState.CANCELLING:
+            self._pending_live_audio = None
+            self._show_processing_cancelled()
 
     def _on_request_completed(self, answer: VoiceAnswer) -> None:
         if self._state is InteractionState.CANCELLING or (
@@ -687,11 +816,17 @@ class VoiceRequestController(QObject):
         self._finish_cycle()
 
     def _on_no_speech(self) -> None:
+        if self._live_worker is not None:
+            self._live_worker.cancel()
+        self._response_window.discard_live_voice(self._active_request_id)
         self._response_window.dismiss_voice_capture()
         self._record_diagnostic("no_speech_detected")
         self._finish_cycle()
 
     def _on_recording_cancelled(self) -> None:
+        if self._live_worker is not None:
+            self._live_worker.cancel()
+        self._response_window.discard_live_voice(self._active_request_id)
         self._response_window.dismiss_voice_capture()
         self._record_diagnostic("request_cancelled", stage="microphone")
         self._finish_cycle()
@@ -756,6 +891,8 @@ class VoiceRequestController(QObject):
 
     def _finish_cycle(self) -> None:
         """End the persistent cursor session only after the request flow has resolved."""
+        if self._live_worker is not None and self._live_worker.isRunning():
+            self._live_worker.cancel()
         if self._voice_region_selector is not None:
             self._voice_region_selector.cancel()
         self._selected_region = None

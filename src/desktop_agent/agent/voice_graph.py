@@ -15,9 +15,11 @@ from desktop_agent.application.request_steering import (
     steering_context,
 )
 from desktop_agent.application.usage_context import conversation_history_context, request_id_context
-from desktop_agent.domain.desktop_action import RequestIntent
+from desktop_agent.domain.desktop_action import RequestIntent, RequestPlan
+from desktop_agent.domain.transcript_quality import unusable_transcript_reason
 from desktop_agent.domain.voice_request import PointerWindowContext
 from desktop_agent.i18n import translate
+from desktop_agent.infrastructure.audio_preprocessing import boost_quiet_wav
 
 
 def build_voice_request_graph(
@@ -28,6 +30,7 @@ def build_voice_request_graph(
     api_key: str,
     model_id: str,
     transcription_model: str,
+    transcription_api_key: str | None = None,
     desktop_action_handler: DesktopActionHandler,
     expected_foreground_identity: tuple[int, int] | None,
     pointer_animation_enabled: bool,
@@ -54,13 +57,13 @@ def build_voice_request_graph(
 
             raise UserInterruptedPointerMove("The user cancelled the request.")
 
-    def transcribe_audio(state: VoiceRequestState) -> dict[str, str]:
+    def transcribe_audio(state: VoiceRequestState) -> dict[str, object]:
         check_cancelled()
         started_at = time.perf_counter()
         diagnostics.record_event(request_id, "transcription_started")
         transcript = transcriber.transcribe(
-            state["audio_wav"],
-            api_key,
+            boost_quiet_wav(state["audio_wav"]),
+            transcription_api_key or api_key,
             transcription_model,
         )
         check_cancelled()
@@ -71,6 +74,16 @@ def build_voice_request_graph(
             character_count=len(transcript),
             duration_ms=round((time.perf_counter() - started_at) * 1000),
         )
+        reason = unusable_transcript_reason(transcript)
+        if reason:
+            diagnostics.record_event(request_id, "transcript_needs_retry", reason=reason)
+            return {
+                "transcript": transcript,
+                "request_plan": RequestPlan(
+                    intent=RequestIntent.CLARIFY,
+                    message=translate("voice.transcription_unclear_retry"),
+                ),
+            }
         return {"transcript": transcript}
 
     def handle_desktop_action(state: VoiceRequestState) -> dict[str, object]:
@@ -398,7 +411,11 @@ def build_voice_request_graph(
         lambda state: "text" if state.get("transcript") else "audio",
         {"text": "plan_request", "audio": "transcribe_audio"},
     )
-    builder.add_edge("transcribe_audio", "plan_request")
+    builder.add_conditional_edges(
+        "transcribe_audio",
+        lambda state: "clarify" if state.get("request_plan") is not None else "plan",
+        {"clarify": "clarify_request", "plan": "plan_request"},
+    )
     builder.add_conditional_edges(
         "plan_request",
         planning_route,

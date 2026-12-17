@@ -11,8 +11,8 @@ The user can speak after activation or queue a text request in Settings. Munshi 
 
 - **VOICE-001** Voice capture starts only after the user activates Munshi.
 - **VOICE-002** Munshi verifies secure key availability and the configured OpenRouter model before opening the microphone.
-- **VOICE-003** Voice transcription and action planning use OpenRouter in this increment.
-- **VOICE-004** Capture is bounded to 12 seconds. If no speech begins within 5 seconds, the request ends and returns to idle. After detected speech, 900 ms of silence ends capture.
+- **VOICE-003** Voice transcription can use OpenAI or OpenRouter independently of the planner. Live models stream partial text; when live transcription fails, the same platform's recorded-audio model is used as a fallback.
+- **VOICE-004** When the app is open, the user finishes recording manually. From the tray, capture finishes after four seconds of silence, or after five seconds without any speech.
 - **VOICE-005** Double-tapping Left Ctrl during recording finishes and sends it; another double-tap cancels the active request.
 - **VOICE-006** Munshi shows listening and processing states. Microphone capture and network processing run outside the Qt UI thread.
 - **VOICE-007** A second double-tap during provider preflight cancels the pending request before the microphone opens.
@@ -27,10 +27,10 @@ The user can speak after activation or queue a text request in Settings. Munshi 
 - **ACTION-007** A user-requested local media playback action may be clicked once. Munshi reports success only after a fresh screenshot shows active playback. If it cannot verify playback, it stops without repeating the click. Purchases, subscriptions, and other external commits remain blocked.
 - **AUDIO-001** Settings lists available microphone inputs and lets the user choose one or use the Windows default.
 - **AUDIO-002** Munshi persists the selected microphone identity and uses it for capture. If that device is missing, Munshi reports the problem and does not silently switch to another input.
-- **AUDIO-003** Settings provides an explicit, bounded input-level test. The meter computes levels locally and does not save or transmit audio.
+- **AUDIO-003** Settings provides an explicit, bounded input-level test with in-memory playback. It does not save or transmit test audio.
 - **DIAG-001** Local request diagnostics are off by default and can be enabled in Privacy settings for new requests. When enabled, the `diagnostics` folder alongside the local conversation database can contain captured voice recordings, transcripts, model requests and responses, screenshots, and event logs. Disabling recording stops further writes but does not delete existing files. Live activity remains in memory. The LangGraph run has no checkpointer and tracing is disabled.
 - **STATE-001** A no-speech result, cancellation, credential error, or provider failure returns the controller to idle after a short cooldown.
-- **STATE-002** A second activation during preflight cancels before microphone capture. A second activation during recording discards the recording. Activations during processing are ignored. A new request can start after processing and cooldown complete.
+- **STATE-002** A second activation during preflight cancels before microphone capture. During recording it finishes and submits the audio; during processing it requests cancellation. A new request can start after processing and cooldown complete.
 
 ## Acceptance criteria
 

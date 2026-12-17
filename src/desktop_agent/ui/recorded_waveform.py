@@ -4,8 +4,8 @@ import io
 import wave
 
 import numpy as np
-from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 from desktop_agent.i18n import translate
@@ -37,10 +37,29 @@ class RecordedWaveform(QWidget):
         super().__init__(parent)
         self._peaks = tuple(peaks)
         self._color = QColor(color)
+        self._muted_color = None
+        self._progress = 0.0
         self.setObjectName("recordedVoiceWaveform")
         self.setAccessibleName(translate("Recorded voice waveform"))
         self.setMinimumWidth(180)
         self.setFixedHeight(28)
+
+    def set_color(self, color: str) -> None:
+        self._color = QColor(color)
+        self.update()
+
+    def set_peaks(self, peaks) -> None:
+        self._peaks = tuple(peaks)
+        self.update()
+
+    def set_playback_colors(self, active: str, muted: str) -> None:
+        self._color = QColor(active)
+        self._muted_color = QColor(muted)
+        self.update()
+
+    def set_progress(self, progress: float) -> None:
+        self._progress = min(1.0, max(0.0, progress))
+        self.update()
 
     def paintEvent(self, event):
         del event
@@ -53,5 +72,11 @@ class RecordedWaveform(QWidget):
         bar_width = max(1.0, min(2.5, spacing * 0.55))
         for index, level in enumerate(peaks):
             height = max(2.0, min(1.0, level) * (self.height() - 4))
+            if self._muted_color is not None:
+                painter.setBrush(self._color if index * spacing < self.width() * self._progress else self._muted_color)
             painter.drawRoundedRect(QRectF(index * spacing, (self.height() - height) / 2, bar_width, height), 1, 1)
+        if self._muted_color is not None:
+            painter.setPen(QPen(self._color, 1.5))
+            x = min(self.width() - 1.0, max(1.0, self.width() * self._progress))
+            painter.drawLine(QPointF(x, 1), QPointF(x, self.height() - 1))
         painter.end()

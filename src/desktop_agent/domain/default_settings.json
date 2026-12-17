@@ -19,6 +19,7 @@
     "launch_ui_probe_interval_seconds": 0.5
   },
   "selected_provider": "openrouter",
+  "transcription_provider": null,
   "appearance": "system",
   "language": "system",
   "reduce_motion": "system",

@@ -1,8 +1,10 @@
 """Small Settings control for checking a microphone input level locally."""
 
+import io
+import wave
 from collections.abc import Callable
 
-from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPalette
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -18,7 +20,9 @@ from PySide6.QtWidgets import (
 from desktop_agent.domain.audio_device import AudioInputDevice
 from desktop_agent.i18n import translate
 from desktop_agent.ui.design_tokens import CONTROL_SIZE, SPACING
-from desktop_agent.ui.settings_controls import SettingsButton
+from desktop_agent.ui.settings_controls import SettingsButton, SettingsTertiaryIconButton
+from desktop_agent.ui.microphone_test_playback import MicrophonePlaybackWorker
+from desktop_agent.ui.recorded_waveform import RecordedWaveform, waveform_peaks
 from desktop_agent.ui.theme import feature_color
 
 
@@ -117,7 +121,7 @@ class _MicrophoneTestButton(SettingsButton):
 
 
 class MicrophoneLevelMeter(QWidget):
-    """Run an explicit, bounded microphone level check without recording audio."""
+    """Record a bounded local microphone test and allow its playback."""
 
     running_changed = Signal(bool)
 
@@ -133,6 +137,9 @@ class MicrophoneLevelMeter(QWidget):
         self._worker: object | None = None
         self._stop_requested = False
         self._worker_error: str | None = None
+        self._recording: bytes | None = None
+        self._playback_worker = None
+        self._playback_paused = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -153,6 +160,87 @@ class MicrophoneLevelMeter(QWidget):
         if worker_factory is None:
             self.status_label.setText(translate("Microphone testing is unavailable."))
         root.addWidget(self.status_label)
+        self.preview = QWidget()
+        preview_layout = QHBoxLayout(self.preview)
+        preview_layout.setContentsMargins(0, 0, 0, 0)
+        preview_layout.setSpacing(SPACING.medium)
+        self.waveform = RecordedWaveform((), feature_color("meter_active", True))
+        preview_layout.addWidget(self.waveform, 1)
+        self.playback_time = QLabel("0:00 / 0:00")
+        self.playback_time.setObjectName("settingsNote")
+        preview_layout.addWidget(self.playback_time)
+        self.play_button = SettingsTertiaryIconButton("play", translate("Play recording"))
+        self.play_button.clicked.connect(self._toggle_playback)
+        preview_layout.addWidget(self.play_button)
+        self.preview.hide()
+        root.addWidget(self.preview)
+        self._update_waveform_color()
+
+    def _update_play_button(self) -> None:
+        playing = self._playback_worker is not None and not self._playback_paused
+        self.play_button.set_icon_name("pause" if playing else "play")
+        label = translate("Pause playback" if playing else "Play recording")
+        self.play_button.setToolTip(label)
+
+    def _update_waveform_color(self) -> None:
+        dark = self.palette().color(QPalette.ColorRole.Window).lightness() < 128
+        self.waveform.set_playback_colors(feature_color("meter_active", dark), feature_color("meter_inactive", dark))
+        self._update_play_button()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.PaletteChange and hasattr(self, "waveform"):
+            self._update_waveform_color()
+
+    def _on_recorded(self, recording: bytes) -> None:
+        self._recording = recording
+        self.waveform.set_peaks(waveform_peaks(recording))
+        try:
+            with wave.open(io.BytesIO(recording), "rb") as audio:
+                duration = audio.getnframes() / audio.getframerate()
+        except (EOFError, OSError, ValueError, wave.Error, ZeroDivisionError):
+            duration = 0.0
+        self._on_playback_position(0.0, duration)
+        self.preview.show()
+
+    def _on_playback_position(self, position: float, duration: float) -> None:
+        self.waveform.set_progress(position / duration if duration > 0 else 0)
+        def format_time(seconds):
+            minutes, seconds = divmod(max(0, int(seconds)), 60)
+            return f"{minutes}:{seconds:02}"
+        self.playback_time.setText(f"{format_time(position)} / {format_time(duration)}")
+
+    def _toggle_playback(self) -> None:
+        if self._playback_worker is not None:
+            if self._playback_paused:
+                self._playback_worker.resume()
+                self._playback_paused = False
+            else:
+                self._playback_worker.pause()
+                self._playback_paused = True
+            self._update_play_button()
+            return
+        if self._recording is None:
+            return
+        worker = MicrophonePlaybackWorker(self._recording, self)
+        self._playback_worker = worker
+        self._playback_paused = False
+        self._update_play_button()
+        worker.failed.connect(lambda message: self.status_label.setText(translate(message)))
+        worker.position_changed.connect(self._on_playback_position)
+        worker.finished.connect(self._playback_finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _playback_finished(self) -> None:
+        self._playback_worker = None
+        self._playback_paused = False
+        self._update_play_button()
+
+    def hideEvent(self, event) -> None:
+        if self._playback_worker is not None:
+            self._playback_worker.stop()
+        super().hideEvent(event)
 
     def is_running(self) -> bool:
         """Return whether the input stream is open for the local meter."""
@@ -166,6 +254,10 @@ class MicrophoneLevelMeter(QWidget):
 
     def stop_and_wait(self, timeout_milliseconds: int) -> bool:
         """Stop the worker and wait briefly before the owning window is destroyed."""
+        if self._playback_worker is not None:
+            self._playback_worker.stop()
+            if not self._playback_worker.wait(timeout_milliseconds):
+                return False
         worker = self._worker
         if worker is None or not worker.isRunning():
             return True
@@ -189,6 +281,10 @@ class MicrophoneLevelMeter(QWidget):
 
         self._stop_requested = False
         self._worker_error = None
+        if self._playback_worker is not None:
+            self._playback_worker.stop()
+        self._recording = None
+        self.preview.hide()
         self.level_bar.setValue(0)
         self.status_label.setText(translate("Opening microphone..."))
         self.test_button.show_running(True)
@@ -198,6 +294,7 @@ class MicrophoneLevelMeter(QWidget):
         worker.ready.connect(self._on_ready)
         worker.level_changed.connect(self.level_bar.setValue)
         worker.failed.connect(self._on_failed)
+        worker.recorded.connect(self._on_recorded)
         worker.finished.connect(self._on_finished)
         worker.finished.connect(worker.deleteLater)
         self.running_changed.emit(True)

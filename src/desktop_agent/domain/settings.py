@@ -84,6 +84,7 @@ class AppSettings(BaseModel):
     busy_message_behavior: Literal["queue", "steer"]
     approval_mode: Literal["ask", "autonomous"]
     toast_monitor_mode: ToastMonitorMode
+    transcription_provider: Provider | None = None
     transcription_model: str
     openai_transcription_model: str
     microphone_device_index: int | None = Field(ge=0)
@@ -194,6 +195,13 @@ class AppSettings(BaseModel):
         """Allow only platforms implemented by the desktop request pipeline."""
         if provider not in PROVIDERS:
             raise ValueError("Select a supported provider platform")
+        return provider
+
+    @field_validator("transcription_provider")
+    @classmethod
+    def validate_transcription_provider(cls, provider: Provider | None) -> Provider | None:
+        if provider is not None and provider not in PROVIDERS:
+            raise ValueError("Select a supported transcription platform")
         return provider
 
     @field_validator("foreground_activation_order")

@@ -375,6 +375,10 @@ class SettingsTertiaryIconButton(SettingsButton):
         super().setToolTip(text)
         self.setAccessibleName(text)
 
+    def set_icon_name(self, icon_name: str) -> None:
+        self._icon_name = icon_name
+        self.update()
+
     def enterEvent(self, event) -> None:
         super().enterEvent(event)
         self.update()

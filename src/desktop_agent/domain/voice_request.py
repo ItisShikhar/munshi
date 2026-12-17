@@ -21,6 +21,7 @@ class VoiceRequestProfile:
     model_id: str
     transcription_model: str
     provider: Provider = Provider.OPENROUTER
+    transcription_provider: Provider | None = None
     audio_input_device: AudioInputDevice | None = None
     pointer_animation_enabled: bool = True
     use_native_cursor: bool = True

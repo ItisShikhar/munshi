@@ -1,8 +1,10 @@
 """Short, local-only microphone level sampling for Settings diagnostics."""
 
 import math
+import io
 import threading
 import time
+import wave
 
 from PySide6.QtCore import QThread, Signal
 
@@ -15,11 +17,12 @@ from desktop_agent.platform.windows.audio_devices import (
 
 
 class AudioLevelWorker(QThread):
-    """Measure microphone RMS locally without retaining or transmitting audio."""
+    """Measure and temporarily retain microphone audio for local playback."""
 
     level_changed = Signal(int)
     ready = Signal()
     failed = Signal(str)
+    recorded = Signal(bytes)
 
     _SAMPLE_RATE = 16_000
     _BLOCK_FRAMES = 512
@@ -61,6 +64,7 @@ class AudioLevelWorker(QThread):
 
         device_index = resolve_input_device_index(sd, self._device)
         sample_rate = supported_input_sample_rate(sd, device_index, self._SAMPLE_RATE)
+        blocks = []
         with sd.InputStream(
             device=device_index,
             samplerate=sample_rate,
@@ -77,8 +81,18 @@ class AudioLevelWorker(QThread):
                 block, overflowed = stream.read(self._BLOCK_FRAMES)
                 if overflowed:
                     continue
+                blocks.append(block.copy())
                 values = block.astype(np.float32, copy=False)
                 rms = float(np.sqrt(np.mean(values * values)))
                 decibels_full_scale = 20 * math.log10(max(rms / 32768.0, 1e-6))
                 level = int(min(100, max(0, (decibels_full_scale + 60) * (100 / 60))))
                 self.level_changed.emit(level)
+        if blocks:
+            samples = np.concatenate(blocks, axis=0).astype("<i2", copy=False)
+            data = io.BytesIO()
+            with wave.open(data, "wb") as audio:
+                audio.setnchannels(1)
+                audio.setsampwidth(2)
+                audio.setframerate(sample_rate)
+                audio.writeframes(samples.tobytes())
+            self.recorded.emit(data.getvalue())

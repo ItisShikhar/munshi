@@ -91,10 +91,12 @@ OPENAI_PRICE_CHECK_DATE = "2026-12-14"
 
 TRANSCRIPTION_MODELS = {
     Provider.OPENROUTER: (
+        ("Scribe v3 Live (realtime alpha)", "elevenlabs/scribe-v3-live"),
+        ("Scribe v2 Realtime (alpha)", "elevenlabs/scribe-v2-realtime"),
         ("Whisper Large V3 Turbo", "openai/whisper-large-v3-turbo"),
         ("GPT Transcribe", "openai/gpt-transcribe"),
     ),
-    Provider.OPENAI: (("GPT Transcribe", "gpt-transcribe"),),
+    Provider.OPENAI: (("GPT Live Transcribe (realtime)", "gpt-live-transcribe"), ("GPT Transcribe", "gpt-transcribe")),
 }
 
 # OpenAI standard published prices, checked 2026-12-14. Tiers may differ.
@@ -102,6 +104,7 @@ OPENAI_REFERENCE_PRICES = {
     "gpt-6.1-terra": "Input $1 / million tokens  ·  Output $5 / million tokens",
     "gpt-6-luna": "Input $0.10 / million tokens  ·  Output $0.50 / million tokens",
     "gpt-transcribe": "$0.0045 per minute of audio",
+    "gpt-live-transcribe": "$0.017 per minute of audio",
     "gpt-4o-mini-transcribe": "Input $1.25 / million tokens  ·  Output $5 / million tokens",
     "gpt-4o-transcribe": "Input $2.50 / million tokens  ·  Output $10 / million tokens",
     "whisper-1": "$0.006 per minute of audio",

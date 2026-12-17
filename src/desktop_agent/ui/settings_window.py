@@ -750,6 +750,15 @@ class SettingsWindow(QMainWindow):
         )
         provider_form.addRow("Recorded API usage", self.token_usage_label)
 
+        self.transcription_provider_combo = SettingsComboBox()
+        self.transcription_provider_combo.addItem(translate("Same as planner"), "")
+        for voice_provider in PROVIDERS:
+            self.transcription_provider_combo.addItem(voice_provider.display_name, voice_provider.value)
+        selected_voice_provider = self._settings.transcription_provider
+        self.transcription_provider_combo.setCurrentIndex(
+            self.transcription_provider_combo.findData(selected_voice_provider.value if selected_voice_provider else "")
+        )
+        provider_form.addRow("Transcription platform", self.transcription_provider_combo)
         self.transcription_model_combo = SettingsComboBox()
         self.transcription_model_input = _SettingsInput()
         self.transcription_model_input.setPlaceholderText("Enter a model ID")
@@ -1365,6 +1374,7 @@ class SettingsWindow(QMainWindow):
             voice,
             microphone_row,
             self.microphone_level_meter,
+            self.transcription_provider_combo,
             self.transcription_model_combo,
         )
 
@@ -1576,6 +1586,7 @@ class SettingsWindow(QMainWindow):
             self.auto_correct_checkbox: "Correct likely spelling mistakes before planning.",
             microphone_row: "Choose the input device for voice requests.",
             self.microphone_level_meter: "Check your microphone before starting a voice request.",
+            self.transcription_provider_combo: "Choose the service that transcribes your voice.",
             self._custom_model_fields[self.transcription_model_combo][
                 3
             ]: "Choose the model that converts speech to text.",
@@ -1791,6 +1802,7 @@ class SettingsWindow(QMainWindow):
                         if editor is not None:
                             editor.installEventFilter(forwarder)
         self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
+        self.transcription_provider_combo.activated.connect(self._on_transcription_provider_changed)
         self._populate_provider_models(self._selected_provider())
         self._refresh_key_status()
         self.refresh_token_usage()
@@ -1810,7 +1822,7 @@ class SettingsWindow(QMainWindow):
     ) -> None:
         custom = combo.currentData() == "__custom__"
         if custom and not editor.text().strip():
-            provider = self._selected_provider()
+            provider = self._selected_transcription_provider() if combo is self.transcription_model_combo else self._selected_provider()
             defaults = AppSettings.from_persisted_payload({})
             if combo is self.model_combo:
                 model_id = defaults.model_for(provider)
@@ -1841,7 +1853,8 @@ class SettingsWindow(QMainWindow):
         for combo, (editor, error, page_index, _container) in self._custom_model_fields.items():
             value = editor.text().strip()
             custom = combo.currentData() == "__custom__"
-            invalid = custom and not PROVIDERS[self._selected_provider()].accepts_model_id(value)
+            custom_provider = self._selected_transcription_provider() if combo is self.transcription_model_combo else self._selected_provider()
+            invalid = custom and not PROVIDERS[custom_provider].accepts_model_id(value)
             if invalid:
                 error.setText(
                     translate(
@@ -2122,6 +2135,10 @@ class SettingsWindow(QMainWindow):
             self.window().setProperty("lightAppearance", not dark)
         self.setStyleSheet(style)
         self.refresh_microphones_button.setFixedSize(
+            round(CONTROL_SIZE.composer_button * self._ui_zoom),
+            round(CONTROL_SIZE.composer_button * self._ui_zoom),
+        )
+        self.microphone_level_meter.play_button.setFixedSize(
             round(CONTROL_SIZE.composer_button * self._ui_zoom),
             round(CONTROL_SIZE.composer_button * self._ui_zoom),
         )
@@ -2527,6 +2544,24 @@ class SettingsWindow(QMainWindow):
     def _selected_provider(self) -> Provider:
         return Provider(self.provider_combo.currentData())
 
+    def _selected_transcription_provider(self) -> Provider:
+        value = self.transcription_provider_combo.currentData()
+        return Provider(value) if value else self._selected_provider()
+
+    def _on_transcription_provider_changed(self) -> None:
+        self._populate_transcription_models(self._selected_transcription_provider())
+
+    def _populate_transcription_models(self, provider: Provider) -> None:
+        self.transcription_model_label.setText(
+            translate("{provider} transcription model", provider=provider.display_name)
+        )
+        with QSignalBlocker(self.transcription_model_combo):
+            self.transcription_model_combo.clear()
+            for label, model_id in TRANSCRIPTION_MODELS.get(provider, ()):
+                self.transcription_model_combo.addItem(translate(label), model_id)
+            self.transcription_model_combo.addItem(translate("Custom"), "__custom__")
+            self._set_custom_model(self.transcription_model_combo, self._settings.transcription_model_for(provider))
+
     def _on_provider_changed(self) -> None:
         provider = self._selected_provider()
         if hasattr(self, "_auto_save_timer") and self._auto_save_timer.isActive():
@@ -2572,16 +2607,7 @@ class SettingsWindow(QMainWindow):
         selected_verifier = self._settings.verification_model_for(provider)
         self.verification_model_combo.addItem(translate("Custom"), "__custom__")
         self._set_custom_model(self.verification_model_combo, selected_verifier)
-        self.transcription_model_label.setText(
-            translate("{provider} transcription model", provider=provider.display_name)
-        )
-        self.transcription_model_combo.clear()
-        for label, model_id in TRANSCRIPTION_MODELS.get(provider, ()):
-            self.transcription_model_combo.addItem(label, model_id)
-        self.transcription_model_combo.addItem(translate("Custom"), "__custom__")
-        self._set_custom_model(
-            self.transcription_model_combo, self._settings.transcription_model_for(provider)
-        )
+        self._populate_transcription_models(self._selected_transcription_provider())
 
         visual_model_id = self._settings.model_for(provider)
         text_model_id = self._settings.text_model_for(provider)
@@ -3047,14 +3073,16 @@ class SettingsWindow(QMainWindow):
             verification_model = self._custom_model_value(self.verification_model_combo)
             if not PROVIDERS[provider].accepts_model_id(verification_model):
                 verification_model = self._settings.verification_model_for(provider)
+            voice_provider = self._selected_transcription_provider()
             transcription_model = self._custom_model_value(self.transcription_model_combo)
-            if not PROVIDERS[provider].accepts_model_id(transcription_model):
-                transcription_model = self._settings.transcription_model_for(provider)
-            transcription_updates = {PROVIDERS[provider].transcription_setting: transcription_model}
+            if not PROVIDERS[voice_provider].accepts_model_id(transcription_model):
+                transcription_model = self._settings.transcription_model_for(voice_provider)
+            transcription_updates = {PROVIDERS[voice_provider].transcription_setting: transcription_model}
             updated = type(updated).model_validate(
                 {
                     **updated.model_dump(),
                     **transcription_updates,
+                    "transcription_provider": self.transcription_provider_combo.currentData() or None,
                     "appearance": self.appearance_combo.currentData(),
                     "reduce_motion": self.reduce_motion_combo.currentData(),
                     "busy_message_behavior": self.busy_message_combo.currentData(),

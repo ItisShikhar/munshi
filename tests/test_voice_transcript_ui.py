@@ -121,6 +121,64 @@ class VoiceTranscriptUiTests(unittest.TestCase):
             disabled.close()
             self.assertEqual(list(disabled_root.iterdir()), [])
 
+    def test_live_updates_replace_partial_text_and_discard_without_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            history = ConversationHistory(Path(directory) / "history.sqlite3")
+            window = ResponseWindow(history)
+            window.update_live_voice_transcript("live-1", "Open")
+            window.update_live_voice_transcript("live-1", "Open Calculator")
+            self.assertEqual(self.visible_messages(window), ["Open Calculator"])
+            window.begin_activity("live-1", audio_wav=sample_recording())
+            self.assertEqual(self.visible_messages(window), ["Open Calculator"])
+            window.append_activity("live-1", {"type": "transcript", "text": "Open the Calculator"})
+            self.assertEqual(self.visible_messages(window), ["Open the Calculator"])
+            window.discard_live_voice("live-1")
+            self.assertEqual(self.visible_messages(window), [])
+            self.assertEqual(history.list_conversations(), [])
+            window._exit_requested = True
+            window.close()
+
+    def test_recording_keeps_composer_height_and_restores_existing_draft(self):
+        window = ResponseWindow()
+        window.resize(1000, 700)
+        window.show()
+        self.app.processEvents()
+        window.request_input.setPlainText("An unsent draft")
+        original_height = window.composer_stack.composer.height()
+        window.set_task_active(True, recording=True)
+        self.app.processEvents()
+        self.assertEqual(window.composer_stack.composer.height(), original_height)
+        self.assertFalse(window.request_input.isHidden())
+        self.assertFalse(window.voice_waveform.isHidden())
+        self.assertFalse(window.microphone_button.isHidden())
+        self.assertTrue(window.queue_button.isHidden())
+        self.assertTrue(window.approval_mode_button.isHidden())
+        self.assertTrue(window.screen_area_button.isHidden())
+        self.assertTrue(window.request_input.isReadOnly())
+        window.set_voice_transcript("Open calculator")
+        self.assertEqual(window.request_input.toPlainText(), "Open calculator")
+        window._queue_request()
+        self.assertEqual(window.request_input.toPlainText(), "Open calculator")
+        window.set_task_active(True, recording=False)
+        self.assertEqual(window.request_input.toPlainText(), "An unsent draft")
+        self.assertFalse(window.request_input.isReadOnly())
+        self.assertFalse(window.queue_button.isHidden())
+        window._exit_requested = True
+        window.close()
+
+    def test_screen_area_icon_has_state_specific_custom_tooltip(self):
+        window = ResponseWindow()
+        button = window.screen_area_button
+        self.assertEqual(button.text(), "")
+        self.assertFalse(button.icon().isNull())
+        self.assertEqual(button.property("munshiTooltip"), "Select screen area")
+        window.set_screen_area_selected(True)
+        self.assertEqual(button.text(), "")
+        self.assertEqual(button.property("munshiTooltip"), "Remove selected area")
+        self.assertEqual(button.accessibleName(), "Remove selected area")
+        window._exit_requested = True
+        window.close()
+
 
 if __name__ == "__main__":
     unittest.main()
