@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 from PySide6.QtCore import QEvent, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPalette
+from pyside6_shadcn_widgets.components import Switch as ShadcnSwitch
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -130,6 +131,8 @@ class MicrophoneLevelMeter(QWidget):
         device_provider: Callable[[], AudioInputDevice | None],
         worker_factory: Callable[[AudioInputDevice | None], object] | None = None,
         parent: QWidget | None = None,
+        *,
+        switch_factory=None,
     ) -> None:
         super().__init__(parent)
         self._device_provider = device_provider
@@ -174,6 +177,22 @@ class MicrophoneLevelMeter(QWidget):
         preview_layout.addWidget(self.play_button)
         self.preview.hide()
         root.addWidget(self.preview)
+
+        self.boost_controls = QWidget()
+        boost_layout = QHBoxLayout(self.boost_controls)
+        boost_layout.setContentsMargins(0, 0, 0, 0)
+        boost_layout.setSpacing(SPACING.compact)
+        self.boost_label = QLabel(translate("Auto volume boost"))
+        self.boost_label.setObjectName("settingsNote")
+        boost_layout.addWidget(self.boost_label)
+        boost_layout.addStretch(1)
+        self.boost_switch = switch_factory("Auto volume boost") if switch_factory else ShadcnSwitch()
+        self.boost_switch.setAccessibleName(translate("Auto volume boost"))
+        self.boost_switch.setChecked(False)
+        self.boost_switch.toggled.connect(self._set_playback_boost)
+        boost_layout.addWidget(self.boost_switch)
+        self.boost_controls.hide()
+        root.addWidget(self.boost_controls)
         self._update_waveform_color()
 
     def _update_play_button(self) -> None:
@@ -202,6 +221,11 @@ class MicrophoneLevelMeter(QWidget):
             duration = 0.0
         self._on_playback_position(0.0, duration)
         self.preview.show()
+        self.boost_controls.show()
+
+    def _set_playback_boost(self, enabled: bool) -> None:
+        if self._playback_worker is not None:
+            self._playback_worker.set_boost_enabled(enabled)
 
     def _on_playback_position(self, position: float, duration: float) -> None:
         self.waveform.set_progress(position / duration if duration > 0 else 0)
@@ -222,7 +246,7 @@ class MicrophoneLevelMeter(QWidget):
             return
         if self._recording is None:
             return
-        worker = MicrophonePlaybackWorker(self._recording, self)
+        worker = MicrophonePlaybackWorker(self._recording, self, boost_enabled=self.boost_switch.isChecked())
         self._playback_worker = worker
         self._playback_paused = False
         self._update_play_button()
@@ -285,6 +309,7 @@ class MicrophoneLevelMeter(QWidget):
             self._playback_worker.stop()
         self._recording = None
         self.preview.hide()
+        self.boost_controls.hide()
         self.level_bar.setValue(0)
         self.status_label.setText(translate("Opening microphone..."))
         self.test_button.show_running(True)

@@ -54,8 +54,11 @@ class SettingsControlTests(unittest.TestCase):
             defaults = AppSettings.from_persisted_payload({})
             try:
                 for provider in (Provider.OPENROUTER, Provider.OPENAI):
-                    with QSignalBlocker(settings.provider_combo):
+                    with QSignalBlocker(settings.provider_combo), QSignalBlocker(settings.transcription_provider_combo):
                         settings.provider_combo.setCurrentIndex(settings.provider_combo.findData(provider.value))
+                        settings.transcription_provider_combo.setCurrentIndex(
+                            settings.transcription_provider_combo.findData(provider.value)
+                        )
                     settings._populate_provider_models(provider)
                     for combo, expected in (
                         (settings.model_combo, defaults.model_for(provider)),

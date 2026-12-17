@@ -561,5 +561,22 @@
   "Remove selected area": "選択範囲を削除",
   "Drag to select an area. Press Esc to cancel.": "ドラッグして範囲を選択します。Escでキャンセル。",
   "Could not capture that area. Select an area inside one app window.": "範囲をキャプチャできませんでした。1つのアプリ内の範囲を選択してください。",
-  "Messages with a selected area stay in the queue.": "選択範囲を含むメッセージはキューに残ります。"
+  "Messages with a selected area stay in the queue.": "選択範囲を含むメッセージはキューに残ります。",
+  "Auto volume boost": "音量を自動的に上げる",
+  "Transcribing…": "文字起こし中…",
+  "Conversation": "会話",
+  "Planner": "プランナー",
+  "Decision": "判断",
+  "Models": "モデル",
+  "Back": "戻る",
+  "Nitro": "Nitro",
+  "Nitro · Speedup unavailable": "Nitro · 速度向上率は利用できません",
+  "Nitro unavailable for this model": "このモデルではNitroを利用できません",
+  "Thinking effort": "思考の強さ",
+  "Thinking: {level}": "思考: {level}",
+  "Select model": "モデルを選択",
+  "Recommended set of models": "推奨モデルセット",
+  "Minimal": "最小",
+  "Extra high": "非常に高い",
+  "Max": "最大"
 }

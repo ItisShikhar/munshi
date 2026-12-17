@@ -5,16 +5,14 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 from time import monotonic, perf_counter
-from typing import get_args
 from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 from desktop_agent.application.errors import SecureStorageUnavailable
 from desktop_agent.application.prompt_csv import CSV_EVIDENCE_POLICY, prompt_csv
-from desktop_agent.application.usage_context import provider_resources, request_id_context
-from desktop_agent.domain.providers import Provider
-from desktop_agent.domain.settings import DecisionModel
+from desktop_agent.application.usage_context import check_request_cancelled, provider_resources, request_id_context
+from desktop_agent.domain.providers import DECISION_MODELS, Provider
 
 _UNAVAILABLE_SECONDS = 300
 
@@ -77,7 +75,7 @@ class OpenRouterDecisions:
         if not key:
             self._notify("check_failed", "", "")
             return
-        models = tuple(get_args(DecisionModel))
+        models = DECISION_MODELS
 
         def check(model):
             url = "https://openrouter.ai/api/v1/models/" + quote(model, safe="/") + "/endpoints"
@@ -128,13 +126,14 @@ class OpenRouterDecisions:
         key = self._key()
         if not key:
             raise ValueError("openrouter_decision_key_missing")
-        models = list(get_args(DecisionModel))
+        models = list(DECISION_MODELS)
         if model_id in models:
             index = models.index(model_id)
             models = models[index:] + models[:index]
         else:
             models.insert(0, model_id)
         for index, candidate in enumerate(models):
+            check_request_cancelled()
             with self._lock:
                 until = self._unavailable.get(candidate, 0)
                 if until and until <= monotonic():
@@ -151,6 +150,7 @@ class OpenRouterDecisions:
                 prefetch,
                 stage,
             )
+            check_request_cancelled()
             if unavailable:
                 with self._lock:
                     self._unavailable[candidate] = monotonic() + _UNAVAILABLE_SECONDS

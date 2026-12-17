@@ -34,14 +34,17 @@ class RealtimeTranscriptionTests(unittest.IsolatedAsyncioTestCase):
     async def run_session(self, provider, model):
         received = asyncio.Queue()
         sent = []
+        lifecycle = []
         openai = provider is Provider.OPENAI
 
         class Socket:
-            async def __aenter__(self):
-                return self
+            def __await__(self):
+                async def connect():
+                    return self
+                return connect().__await__()
 
-            async def __aexit__(self, *_args):
-                return False
+            async def close(self):
+                lifecycle.append("closed")
 
             async def send(self, data):
                 event = json.loads(data)
@@ -65,13 +68,51 @@ class RealtimeTranscriptionTests(unittest.IsolatedAsyncioTestCase):
                 return json.dumps(await received.get())
 
         worker = RealtimeTranscriptionWorker(provider, model, "secret")
-        worker.push_audio(np.ones(4800, dtype="<i2").tobytes(), 48000)
+        worker.completed.connect(lambda _text: lifecycle.append("completed"))
+        for _ in range(3):
+            worker.push_audio(np.ones(4800, dtype="<i2").tobytes(), 48000)
         worker.finish()
         with patch("websockets.asyncio.client.connect", return_value=Socket()) as connect:
             result = await asyncio.wait_for(worker._run_session(), 3)
         self.assertEqual(result, "Hello there")
+        self.assertEqual(lifecycle, ["completed", "closed"])
         self.assertIn("Authorization", connect.call_args.kwargs["additional_headers"])
         return sent, connect.call_args.args[0]
+
+    async def test_transient_connection_timeout_is_retried(self):
+        worker = RealtimeTranscriptionWorker(Provider.OPENROUTER, "elevenlabs/scribe-v3-live", "secret")
+        worker.cancel()
+
+        class Socket:
+            async def close(self):
+                pass
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                await asyncio.sleep(30)
+
+        calls = []
+
+        async def connect(*_args, **_kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                raise TimeoutError()
+            return Socket()
+
+        # A cancellation deliberately prevents a retry.
+        with patch("websockets.asyncio.client.connect", side_effect=connect):
+            with self.assertRaises(TimeoutError):
+                await worker._run_session()
+        self.assertEqual(len(calls), 1)
+
+        worker = RealtimeTranscriptionWorker(Provider.OPENROUTER, "elevenlabs/scribe-v3-live", "secret")
+        worker._queue.put_nowait(worker._CANCEL)
+        calls.clear()
+        with patch("websockets.asyncio.client.connect", side_effect=connect):
+            self.assertIsNone(await worker._run_session())
+        self.assertEqual(len(calls), 2)
 
     async def test_openai_session_and_out_of_order_completion(self):
         sent, url = await self.run_session(Provider.OPENAI, "gpt-live-transcribe")
@@ -82,6 +123,7 @@ class RealtimeTranscriptionTests(unittest.IsolatedAsyncioTestCase):
     async def test_openrouter_scribe_native_protocol(self):
         sent, url = await self.run_session(Provider.OPENROUTER, "elevenlabs/scribe-v3-live")
         self.assertIn("scribe-v3-live", url)
+        self.assertEqual(len(sent), 2)  # One packet for queued audio, then commit.
         self.assertTrue(sent[-1]["commit"])
         self.assertEqual(sent[-1]["sample_rate"], 16000)
 
@@ -169,6 +211,90 @@ class RealtimeTranscriptionTests(unittest.IsolatedAsyncioTestCase):
         controller._start_voice_processing.assert_called_once_with(
             controller._active_profile, b"audio", "request", "Open Calculator"
         )
+
+    def test_visible_dictation_finishes_as_review_draft_without_planning(self):
+        class Live(QObject):
+            completed = Signal(str)
+
+            def isRunning(self):
+                return True
+
+            def finish(self):
+                pass
+
+        response = MagicMock()
+        response.append_activity = lambda *_args: None
+        response.request_input.toPlainText.side_effect = ["Open", "Existing draft Open"]
+        controller = VoiceRequestController(
+            service=Mock(), cursor_session=Mock(), response_window=response,
+            settings_window=MagicMock(), diagnostics=Mock(), pointer_input=Mock(),
+            audio_capture_worker_factory=Mock(),
+        )
+        controller._sync_request_ui = Mock()
+        controller._record_diagnostic = Mock()
+        controller._finish_cycle = Mock()
+        controller._start_voice_processing = Mock()
+        controller._active_request_id = "request"
+        controller._active_profile = VoiceRequestProfile("model", "speech")
+        controller._state = InteractionState.LISTENING
+        controller._capture_worker = Mock(speech_detected=True)
+        controller._review_voice = True
+        live = Live()
+        controller._live_worker = live
+        live.completed.connect(controller._on_live_completed)
+
+        controller._on_audio_captured(b"audio")
+        response.begin_activity.assert_not_called()
+        live.completed.emit("Open Calculator")
+        response.request_input.setPlainText.assert_called_once_with("Existing draft Open Calculator")
+        controller._start_voice_processing.assert_not_called()
+        self.assertTrue(controller._review_ready)
+
+    def test_stop_uses_recorded_audio_for_quiet_draft_when_live_is_connecting(self):
+        response = MagicMock()
+        response.append_activity = lambda *_args: None
+        controller = VoiceRequestController(
+            service=Mock(), cursor_session=Mock(), response_window=response,
+            settings_window=MagicMock(), diagnostics=Mock(), pointer_input=Mock(),
+            audio_capture_worker_factory=Mock(),
+        )
+        controller._sync_request_ui = Mock()
+        controller._start_review_transcription = Mock()
+        controller._start_voice_processing = Mock()
+        controller._active_request_id = "request"
+        controller._active_profile = VoiceRequestProfile("model", "speech")
+        controller._state = InteractionState.LISTENING
+        controller._review_voice = True
+        controller._capture_worker = Mock(speech_detected=False)
+        live = Mock(has_connection=False)
+        controller._live_worker = live
+
+        controller._on_audio_captured(b"quiet recording")
+
+        live.cancel.assert_called_once()
+        controller._start_review_transcription.assert_called_once_with(
+            controller._active_profile, b"quiet recording"
+        )
+        controller._start_voice_processing.assert_not_called()
+        response.begin_activity.assert_not_called()
+
+    def test_shortcut_waits_for_transcription_then_sends_review(self):
+        response = MagicMock()
+        response.append_activity = lambda *_args: None
+        controller = VoiceRequestController(
+            service=Mock(), cursor_session=Mock(), response_window=response,
+            settings_window=MagicMock(), diagnostics=Mock(), pointer_input=Mock(),
+            audio_capture_worker_factory=Mock(),
+        )
+        controller._review_voice = True
+        controller._state = InteractionState.PROCESSING
+        controller.handle_activation()
+        self.assertTrue(controller._review_send_pending)
+        controller._review_voice = False
+        controller._review_ready = True
+        controller._state = InteractionState.IDLE
+        controller.handle_activation()
+        response._queue_request.assert_called_once()
 
     def test_live_transcript_can_confirm_speech_missed_by_local_detection(self):
         class Live(QObject):

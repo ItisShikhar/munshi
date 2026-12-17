@@ -138,6 +138,19 @@ class VoiceTranscriptUiTests(unittest.TestCase):
             window._exit_requested = True
             window.close()
 
+    def test_partial_transcript_remains_visible_while_finishing(self):
+        window = ResponseWindow()
+        window.request_input.setPlainText("Existing draft")
+        window.set_task_active(True, recording=True)
+        window.set_voice_transcript("Hello testing")
+        window.set_task_active(False, recording=False, finishing_recording=True)
+        self.assertEqual(window.request_input.toPlainText(), "Existing draft Hello testing")
+        self.assertTrue(window.request_input.isReadOnly())
+        window.set_task_active(False)
+        self.assertFalse(window.request_input.isReadOnly())
+        window._exit_requested = True
+        window.close()
+
     def test_recording_keeps_composer_height_and_restores_existing_draft(self):
         window = ResponseWindow()
         window.resize(1000, 700)

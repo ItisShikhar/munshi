@@ -17,6 +17,7 @@ from PySide6.QtCore import (
     QEvent,
     QObject,
     QPoint,
+    QPointF,
     QRect,
     QRectF,
     QSignalBlocker,
@@ -30,6 +31,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
+    QBrush,
     QColor,
     QCursor,
     QDesktopServices,
@@ -38,8 +40,10 @@ from PySide6.QtGui import (
     QIcon,
     QImage,
     QKeySequence,
+    QLinearGradient,
     QPainter,
     QPainterPath,
+    QPen,
     QPalette,
     QPixmap,
     QTextCursor,
@@ -49,6 +53,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -89,10 +94,12 @@ from desktop_agent.ui.activity_plan import PlanGraphView, proposed_plan_graph
 from desktop_agent.ui.recorded_waveform import RecordedWaveform, waveform_peaks
 from desktop_agent.ui.approval_menu import ApprovalMenu
 from desktop_agent.ui.design_tokens import CONTROL_SIZE, CORNERS, SPACING, TOOLTIP, TYPE, WINDOW
+from desktop_agent.ui.design_tokens import POPOVER
 from desktop_agent.ui.flow_layout import WrappingButtonLayout
 from desktop_agent.ui.icons import lucide_icon
 from desktop_agent.ui.in_app_toast import InAppToast
-from desktop_agent.ui.motion import CHEVRON_DURATION_MS, reduce_motion
+from desktop_agent.ui.motion import CHEVRON_DURATION_MS, PANE_TRANSITION_MS, reduce_motion
+from desktop_agent.ui.pane_transition import paint_pane_frames
 from desktop_agent.ui.settings_controls import (
     SettingsButton,
     _continuous_rect,
@@ -973,6 +980,37 @@ class _ResizableConversationSidebar(QWidget):
         self.resize_handle.raise_()
 
 
+
+class _ConversationList(QListWidget):
+    """Fade overflowing conversations into the sidebar above Settings."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._fade = QGraphicsOpacityEffect(self.viewport())
+        self._fade.setOpacity(1.0)
+        self.viewport().setGraphicsEffect(self._fade)
+        self.verticalScrollBar().valueChanged.connect(self._update_fade)
+        self.verticalScrollBar().rangeChanged.connect(self._update_fade)
+        self._update_fade()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_fade()
+
+    def _update_fade(self, *_args):
+        bar = self.verticalScrollBar()
+        enabled = bar.maximum() > 0 and bar.value() < bar.maximum()
+        self._fade.setEnabled(enabled)
+        if not enabled:
+            return
+        height = max(1, self.viewport().height())
+        gradient = QLinearGradient(0, 0, 0, height)
+        gradient.setColorAt(0, QColor(0, 0, 0, 255))
+        gradient.setColorAt(max(0.0, 1.0 - 32.0 / height), QColor(0, 0, 0, 255))
+        gradient.setColorAt(1, QColor(0, 0, 0, 0))
+        self._fade.setOpacityMask(QBrush(gradient))
+
+
 class _ConversationItemDelegate(QStyledItemDelegate):
     def sizeHint(self, option, index):
         size = super().sizeHint(option, index)
@@ -1024,7 +1062,7 @@ class _DiagnosticsMenu(QMenu):
         dark = getattr(self.parentWidget(), "_dark", True)
         painter.setBrush(QColor(theme_for(dark).field))
         painter.setPen(QColor(feature_color("approval_menu_border", dark)))
-        painter.drawPath(_continuous_rect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), CORNERS.squircle))
+        painter.drawPath(_continuous_rect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), POPOVER.radius))
         painter.end()
 
 
@@ -1288,11 +1326,6 @@ class _PaneTransition(QWidget):
         self.progress = value
         self.update()
 
-    def _frame_transform(self) -> tuple[float, float]:
-        if self.opening:
-            return 1.0 - 0.05 * self.progress, 16 * (1.0 - self.progress)
-        return 0.95 + 0.05 * self.progress, 16 * self.progress
-
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -1303,17 +1336,26 @@ class _PaneTransition(QWidget):
             QRectF(0, -radius, self.width(), self.height() + radius), radius, radius
         )
         painter.fillPath(background, self.background)
-        progress = self.progress
-        main_scale, slide = self._frame_transform()
-        main_opacity = 1.0 - progress if self.opening else progress
         target = QRectF(self.rect())
-        size = target.size() * main_scale
-        scaled = QRectF(0, 0, size.width(), size.height())
-        scaled.moveCenter(target.center())
-        painter.setOpacity(main_opacity)
-        painter.drawPixmap(scaled, self.main, QRectF(self.main.rect()))
-        painter.setOpacity(progress if self.opening else 1.0 - progress)
-        painter.drawPixmap(target.translated(slide, 0), self.settings, QRectF(self.settings.rect()))
+        paint_pane_frames(painter, self.main, self.settings, target, target, self.progress, opening=self.opening)
+
+
+class _ModelSelectorButton(QPushButton):
+    """Center the visible text inside the composer hover pill."""
+
+    def paintEvent(self, event):
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        label = option.text
+        option.text = ""
+        painter = QStylePainter(self)
+        painter.drawControl(QStyle.ControlElement.CE_PushButton, option)
+        theme = theme_for(getattr(self.window(), "_dark", True))
+        painter.setPen(QColor(theme.text if self.underMouse() else theme.muted))
+        ink = painter.fontMetrics().tightBoundingRect(label)
+        baseline = QRectF(self.rect()).center() - QRectF(ink).center()
+        painter.drawText(QPointF(baseline), label)
+        painter.end()
 
 
 class _SendButton(QPushButton):
@@ -1527,6 +1569,8 @@ class ResponseWindow(QDialog):
         self._settings_page = None
         self._page_transition = None
         self._transition_overlay = None
+        self._transition_target = None
+        self._page_snapshot_cache = {}
         outer = QHBoxLayout(self._workspace_page)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
@@ -1537,7 +1581,7 @@ class ResponseWindow(QDialog):
         sidebar_layout.setContentsMargins(
             0, SPACING.sidebar_top, 0, SPACING.sidebar_bottom,
         )
-        sidebar_layout.setSpacing(SPACING.sidebar_item_gap)
+        sidebar_layout.setSpacing(SPACING.related)
 
         def add_inset_sidebar_widget(widget: QWidget, *, align_left: bool = False) -> None:
             row = QHBoxLayout()
@@ -1565,7 +1609,7 @@ class ResponseWindow(QDialog):
         self.new_chat_button.setObjectName("conversationNavButton")
         self.new_chat_button.clicked.connect(self._new_conversation)
         add_inset_sidebar_widget(self.new_chat_button)
-        sidebar_layout.addSpacing(18)
+        sidebar_layout.addSpacing(SPACING.sidebar_horizontal)
         self.conversations_toggle = _ActivityToggle(translate("Conversations"), expanded=True)
         self.conversations_toggle.setObjectName("conversationSection")
         add_inset_sidebar_widget(self.conversations_toggle, align_left=True)
@@ -1578,7 +1622,7 @@ class ResponseWindow(QDialog):
         self.empty_conversations_label.setWordWrap(True)
         self.empty_conversations_label.setContentsMargins(SPACING.sidebar_horizontal + WINDOW.conversation_indent, 0, SPACING.sidebar_horizontal, 0)
         conversations_layout.addWidget(self.empty_conversations_label)
-        self.conversation_list = QListWidget()
+        self.conversation_list = _ConversationList()
         self.conversation_list.setItemDelegate(_ConversationItemDelegate(self.conversation_list))
         self.conversation_list.setMouseTracking(True)
         self.conversation_list.setObjectName("conversationList")
@@ -1682,6 +1726,14 @@ class ResponseWindow(QDialog):
         request_row.addWidget(self.approval_mode_button, 0, Qt.AlignmentFlag.AlignVCenter)
         request_row.addWidget(self.voice_waveform, 0, Qt.AlignmentFlag.AlignVCenter)
         request_row.addStretch(1)
+        from desktop_agent.ui.composer_model_menu import ComposerModelMenu
+        self.model_selector_button = _ModelSelectorButton(translate("Auto"))
+        self.model_selector_button.setObjectName("modelSelectorButton")
+        self.model_selector_button.setAccessibleName(translate("Models"))
+        self.model_selector_menu = ComposerModelMenu(lambda: self._settings_page._service.load(), self)
+        self.model_selector_button.clicked.connect(lambda: self.model_selector_menu.open_at(self.model_selector_button))
+        self.model_selector_menu.selection_changed.connect(self._update_model_selector)
+        request_row.addWidget(self.model_selector_button, 0, Qt.AlignmentFlag.AlignVCenter)
         self.screen_area_button = _TertiaryButton()
         self.screen_area_button.setObjectName("screenAreaButton")
         self.screen_area_button.setFixedSize(CONTROL_SIZE.composer_button, CONTROL_SIZE.composer_button)
@@ -1691,6 +1743,10 @@ class ResponseWindow(QDialog):
         self._tooltip_controller.register(self.screen_area_button, translate("Select screen area"))
         request_row.addWidget(self.screen_area_button)
         self.microphone_button = QPushButton()
+        self._transcription_spinner_angle = 0
+        self._transcription_spinner_timer = QTimer(self)
+        self._transcription_spinner_timer.setInterval(80)
+        self._transcription_spinner_timer.timeout.connect(self._advance_transcription_spinner)
         self.microphone_button.setObjectName("microphoneButton")
         self.microphone_button.setAccessibleName(translate("Start voice request"))
         self.microphone_button.setToolTip(translate("Start voice request"))
@@ -1735,8 +1791,8 @@ class ResponseWindow(QDialog):
         )
         menu_content = QWidget()
         menu_layout = QVBoxLayout(menu_content)
-        menu_layout.setContentsMargins(SPACING.micro, SPACING.micro, SPACING.micro, SPACING.micro)
-        menu_layout.setSpacing(SPACING.micro)
+        menu_layout.setContentsMargins(POPOVER.content_padding, POPOVER.content_padding, POPOVER.content_padding, POPOVER.content_padding)
+        menu_layout.setSpacing(POPOVER.item_gap)
         menu_action = QWidgetAction(self.diagnostics_menu)
         menu_action.setDefaultWidget(menu_content)
         self.diagnostics_menu.addAction(menu_action)
@@ -1904,9 +1960,9 @@ class ResponseWindow(QDialog):
             QPushButton#microphoneButton:hover {{ background: {composer_control_hover}; }}
             QPushButton#screenAreaButton {{ background: transparent; border: none; color: {muted}; padding: 0; border-radius: {button_radius}px; }}
             QPushButton#screenAreaButton:hover {{ background: {composer_control_hover}; color: {text}; }}
-            QPushButton#approvalModeButton {{ background: transparent; border: none;
+            QPushButton#modelSelectorButton, QPushButton#approvalModeButton {{ background: transparent; border: none;
                 color: {muted}; padding: {WINDOW.approval_row_vertical}px {WINDOW.approval_row_horizontal}px; border-radius: {CORNERS.squircle}px; }}
-            QPushButton#approvalModeButton:hover {{ background: {composer_control_hover}; color: {text}; }}
+            QPushButton#modelSelectorButton:hover, QPushButton#approvalModeButton:hover {{ background: {composer_control_hover}; color: {text}; }}
             QPushButton#approvalModeButton::menu-indicator {{ image: none; width: 0; }}
             QWidget#conversationComposer QPlainTextEdit {{ background: transparent; color: {text};
                 border: none; padding: 0; font-size: {TYPE.body}px; }}
@@ -1916,15 +1972,15 @@ class ResponseWindow(QDialog):
                 color: {diagnostics_color}; border-radius: {WINDOW.diagnostics_radius}px; padding: {WINDOW.diagnostics_vertical}px {WINDOW.diagnostics_horizontal}px; }}
             QPushButton#diagnosticsAction:hover {{ background: transparent; color: {text}; }}
             QPushButton#diagnosticsMenuAction {{ text-align: left; background: transparent;
-                color: {text}; border: none; border-radius: {CORNERS.menu_item}px;
-                padding: {SPACING.related}px {SPACING.compact}px; }}
+                color: {text}; border: none; border-radius: {POPOVER.item_radius}px;
+                padding: {POPOVER.item_vertical}px {POPOVER.item_horizontal}px; }}
             QPushButton#diagnosticsMenuAction:hover {{ background: {hover}; }}
             QPushButton#diagnosticsMenuAction:disabled {{ color: {muted}; }}
             QPushButton#microphonePickerOption {{ background: transparent; border: none; padding: 0;
                 border-radius: {CORNERS.menu_item}px; }}
             QPushButton#microphonePickerOption:hover {{ background: {hover}; }}
             QLabel#diagnosticsUnavailable {{ color: {muted}; padding: {SPACING.related}px {SPACING.compact}px; }}
-            QMenu#responseDiagnosticsMenu {{ background: transparent; border: none; padding: {SPACING.micro}px; }}
+            QMenu#responseDiagnosticsMenu {{ background: transparent; border: none; padding: {POPOVER.outer_padding}px; }}
             QMenu#responseDiagnosticsMenu::item {{ padding: 0; }}
             QLabel#inlineApprovalDetail {{ color: {muted}; }}
             QPushButton#allowApproval {{ background: {feature_color("approval_button", dark)}; color: {WHITE};
@@ -2762,6 +2818,27 @@ class ResponseWindow(QDialog):
         elif not self._stopping:
             self.microphone_requested.emit()
 
+    def _advance_transcription_spinner(self) -> None:
+        self._transcription_spinner_angle = (self._transcription_spinner_angle + 30) % 360
+        self._paint_transcription_spinner()
+
+    def _paint_transcription_spinner(self) -> None:
+        size = round(18 * self._ui_zoom)
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(QColor(theme_for(self._dark).muted))
+        pen.setWidthF(max(1.5, 2 * self._ui_zoom))
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        inset = max(2.0, 3 * self._ui_zoom)
+        painter.drawArc(QRectF(inset, inset, size - 2 * inset, size - 2 * inset),
+                        -self._transcription_spinner_angle * 16, 250 * 16)
+        painter.end()
+        self.microphone_button.setIcon(QIcon(pixmap))
+        self.microphone_button.setIconSize(QSize(size, size))
+
     def _refresh_microphone_button(self) -> None:
         active = self._task_active or self._stopping
         self.microphone_button.setObjectName("stopRequestButton" if active else "microphoneButton")
@@ -2792,14 +2869,20 @@ class ResponseWindow(QDialog):
             and (active or self._microphone_available)
         )
         icon_color = theme_for(self._dark).panel if active and self._dark else WHITE if active else None
-        self.microphone_button.setIcon(
-            self._lucide_icon(
-                "stop-fill" if active else "microphone",
-                color_override=icon_color,
+        if self._finishing_recording:
+            self._paint_transcription_spinner()
+            if not reduce_motion() and not self._transcription_spinner_timer.isActive():
+                self._transcription_spinner_timer.start()
+        else:
+            self._transcription_spinner_timer.stop()
+            self.microphone_button.setIcon(
+                self._lucide_icon(
+                    "stop-fill" if active else "microphone",
+                    color_override=icon_color,
+                )
             )
-        )
-        icon_size = round((12 if active else 18) * self._ui_zoom)
-        self.microphone_button.setIconSize(QSize(icon_size, icon_size))
+            icon_size = round((12 if active else 18) * self._ui_zoom)
+            self.microphone_button.setIconSize(QSize(icon_size, icon_size))
         self.microphone_button.style().unpolish(self.microphone_button)
         self.microphone_button.style().polish(self.microphone_button)
 
@@ -2835,18 +2918,28 @@ class ResponseWindow(QDialog):
             self.request_input.clear()
             self.request_input.setReadOnly(True)
         elif was_recording and not recording:
-            self.request_input.setReadOnly(False)
-            self.request_input.setPlainText(self._voice_saved_draft)
+            partial = self.request_input.toPlainText()
+            draft = self._voice_saved_draft
+            if finishing_recording and partial.strip():
+                self.request_input.setPlainText(f"{draft} {partial}" if draft.strip() else partial)
+            else:
+                self.request_input.setPlainText(draft)
             self._voice_saved_draft = ""
+        self.request_input.setReadOnly(recording or finishing_recording)
         self._task_active = active and not stopping
         self._stopping = stopping
         self._recording = recording
         self._finishing_recording = finishing_recording
+        self.request_input.setPlaceholderText(
+            translate("Transcribing…") if finishing_recording
+            else translate("Ask Munshi to help with a task...")
+        )
         self.voice_waveform._dark = self._dark
         showing_waveform = recording and not finishing_recording
         self.composer_stack.set_recording(showing_waveform)
         self.voice_waveform.setVisible(showing_waveform)
         self.approval_mode_button.setVisible(not showing_waveform)
+        self.model_selector_button.setVisible(not showing_waveform)
         self.screen_area_button.setVisible(not showing_waveform)
         self.request_input.setVisible(True)
         self.queue_button.setVisible(not recording)
@@ -3109,6 +3202,12 @@ class ResponseWindow(QDialog):
         self._settings_page.centralWidget().setProperty("acrylicBackdrop", self._acrylic_enabled)
         self._settings_page._apply_appearance()
 
+    def model_overrides(self) -> dict[str, str]:
+        return self.model_selector_menu.overrides()
+
+    def _update_model_selector(self) -> None:
+        self.model_selector_button.setText(translate("Models") if self.model_overrides() else translate("Auto"))
+
     def set_settings_view(self, settings: QWidget) -> None:
         """Keep Settings in this window so switching views preserves its geometry."""
         settings.setParent(self._page_stack)
@@ -3119,6 +3218,7 @@ class ResponseWindow(QDialog):
         settings.set_ui_zoom(self._ui_zoom)
         settings.set_sidebar_item_height(self.settings_button.sizeHint().height())
         settings.appearance_combo.currentIndexChanged.connect(self._sync_appearance_choice)
+        settings.appearance_combo.currentIndexChanged.connect(self._apply_appearance)
         self._sync_appearance_choice()
 
     def show_settings(self) -> None:
@@ -3127,42 +3227,53 @@ class ResponseWindow(QDialog):
 
     def show_workspace(self) -> None:
         if self._page_stack.currentWidget() is not self._workspace_page:
-            self._apply_appearance()
             self._switch_page(self._workspace_page)
 
+    def _snapshot_key(self, page: QWidget) -> tuple:
+        size = self._page_stack.size()
+        return (page, size.width(), size.height(), self.devicePixelRatioF(),
+                self._dark, self._ui_zoom, self._acrylic_enabled)
+
     def _switch_page(self, page: QWidget) -> None:
+        if self._page_transition is not None:
+            if self._transition_target is page:
+                return
+            self._page_transition.stop()
+            self._finish_page_transition(self._page_transition, self._transition_overlay)
         if self._page_stack.currentWidget() is page:
             return
-        if self._page_transition is not None:
-            self._page_transition.stop()
-            self._page_transition.deleteLater()
-            self._page_transition = None
-        if self._transition_overlay is not None:
-            self._transition_overlay.hide()
-            self._transition_overlay.deleteLater()
-            self._transition_overlay = None
         previous = self._page_stack.currentWidget()
         if not self.isVisible() or previous is None or reduce_motion():
             self._page_stack.setCurrentWidget(page)
             return
+
+        previous_key = self._snapshot_key(previous)
         outgoing = previous.grab()
-        self._page_stack.setCurrentWidget(page)
-        incoming = page.grab()
+        # Keep one image per page and discard stale sizes and themes.
+        self._page_snapshot_cache = {
+            key: value for key, value in self._page_snapshot_cache.items()
+            if key[0] is not previous
+        }
+        self._page_snapshot_cache[previous_key] = outgoing
+        incoming = self._page_snapshot_cache.get(self._snapshot_key(page))
+        if incoming is None or incoming.isNull():
+            page.resize(self._page_stack.size())
+            incoming = page.grab()
+
         opening = page is self._settings_page
         main, settings = (outgoing, incoming) if opening else (incoming, outgoing)
         overlay = _PaneTransition(
-            self._page_stack,
-            main,
-            settings,
-            opening=opening,
-            color=workspace_surfaces(self._dark)[0],
+            self._page_stack, main, settings,
+            opening=opening, color=workspace_surfaces(self._dark)[0],
         )
         overlay.setGeometry(self._page_stack.rect())
         self._transition_overlay = overlay
+        self._transition_target = page
+        overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
         overlay.show()
         overlay.raise_()
         animation = QVariantAnimation(self)
-        animation.setDuration(180)
+        animation.setDuration(PANE_TRANSITION_MS)
         animation.setStartValue(0.0)
         animation.setEndValue(1.0)
         animation.setEasingCurve(QEasingCurve.Type.OutCubic)
@@ -3172,11 +3283,16 @@ class ResponseWindow(QDialog):
         animation.start()
 
     def _finish_page_transition(self, animation: QVariantAnimation, overlay: QWidget) -> None:
-        if self._page_transition is animation:
-            self._page_transition = None
-            self._transition_overlay = None
-        overlay.hide()
-        overlay.deleteLater()
+        if self._page_transition is not animation:
+            return
+        self._page_transition = None
+        self._transition_overlay = None
+        target, self._transition_target = self._transition_target, None
+        if target is not None:
+            self._page_stack.setCurrentWidget(target)
+        if overlay is not None:
+            overlay.hide()
+            overlay.deleteLater()
         animation.deleteLater()
 
     def resizeEvent(self, event) -> None:
@@ -3738,6 +3854,7 @@ class ResponseWindow(QDialog):
             heading.setObjectName("emptyTitle")
             heading.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.message_layout.addWidget(heading)
+            self.message_layout.addSpacing(SPACING.compact)
             hint = _ActivationHint()
             hint.set_gesture(self._activation_gesture_provider(), self._microphone_available)
             self._empty_activation_hint = hint

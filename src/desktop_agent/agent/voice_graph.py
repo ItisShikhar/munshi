@@ -40,6 +40,7 @@ def build_voice_request_graph(
     selected_evidence=None,
     screenshot_foreground_retry_count: int = 9,
     cancel_requested=None,
+    conversation_router=None,
     conversation_history=(),
     steering_inbox=None,
 ) -> Any:
@@ -166,6 +167,13 @@ def build_voice_request_graph(
         started_at = time.perf_counter()
         diagnostics.record_event(request_id, "request_planning_started")
         transcript = state["transcript"]
+        if conversation_router is not None and selected_region is None and selected_evidence is None:
+            answer = conversation_router.answer_if_conversational(transcript, api_key, model_id)
+            check_cancelled()
+            if answer is not None:
+                diagnostics.record_event(request_id, "conversation_route_selected")
+                diagnostics.save_answer(request_id, answer)
+                return {"answer": answer, "transcript": transcript}
         try:
             while True:
                 updates = steering_inbox.take_all() if steering_inbox else ()
@@ -248,6 +256,8 @@ def build_voice_request_graph(
 
     def request_route(state: VoiceRequestState) -> str:
         """Select the next graph node from the validated route enum."""
+        if state.get("answer"):
+            return "conversation"
         plan = state.get("request_plan")
         if plan is None:
             return "planning_failed"
@@ -259,6 +269,8 @@ def build_voice_request_graph(
 
     def planning_route(state: VoiceRequestState) -> str:
         """Resolve a named app only after the planner says one is needed."""
+        if state.get("answer"):
+            return "conversation"
         plan = state.get("request_plan")
         if plan is None:
             return "planning_failed"
@@ -424,6 +436,7 @@ def build_voice_request_graph(
             "desktop_action": "handle_desktop_action",
             "clarify": "clarify_request",
             "planning_failed": "planning_failed",
+            "conversation": END,
         },
     )
     builder.add_conditional_edges(

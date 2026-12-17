@@ -19,15 +19,15 @@
     "launch_ui_probe_interval_seconds": 0.5
   },
   "selected_provider": "openrouter",
-  "transcription_provider": null,
+  "transcription_provider": "openai",
   "appearance": "system",
   "language": "system",
   "reduce_motion": "system",
   "busy_message_behavior": "queue",
   "approval_mode": "ask",
   "toast_monitor_mode": "all",
-  "transcription_model": "openai/whisper-large-v3-turbo",
-  "openai_transcription_model": "gpt-transcribe",
+  "transcription_model": "elevenlabs/scribe-v3-live",
+  "openai_transcription_model": "gpt-live-transcribe",
   "microphone_device_index": null,
   "microphone_device_name": null,
   "microphone_host_api": null,
@@ -105,5 +105,9 @@
     "native",
     "title_bar",
     "task_view"
-  ]
+  ],
+  "conversation_models": {
+    "openrouter": "google/gemini-3.1-flash-lite",
+    "openai": "gpt-6-luna"
+  }
 }

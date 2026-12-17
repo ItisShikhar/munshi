@@ -12,12 +12,16 @@ class MicrophonePlaybackWorker(QThread):
     failed = Signal(str)
     position_changed = Signal(float, float)
 
-    def __init__(self, recording: bytes, parent=None):
+    def __init__(self, recording: bytes, parent=None, *, boost_enabled: bool = False):
         super().__init__(parent)
         self._recording = recording
+        self._boost_enabled = boost_enabled
         self._stop_requested = threading.Event()
         self._resume_requested = threading.Event()
         self._resume_requested.set()
+
+    def set_boost_enabled(self, enabled: bool) -> None:
+        self._boost_enabled = enabled
 
     def pause(self):
         self._resume_requested.clear()
@@ -38,15 +42,16 @@ class MicrophonePlaybackWorker(QThread):
                 channels = audio.getnchannels()
                 samples = np.frombuffer(audio.readframes(audio.getnframes()), dtype="<i2")
             samples = samples.reshape(-1, channels)
+            if channels == 1:
+                samples = np.repeat(samples, 2, axis=1)
+                channels = 2
+            boosted = samples
             if samples.size:
                 peak = int(np.max(np.abs(samples.astype(np.int32))))
                 if peak >= 32:
                     gain = min(20.0, 27852.0 / peak)
                     if gain > 1.0:
-                        samples = np.clip(np.rint(samples.astype(np.float32) * gain), -32768, 32767).astype("<i2")
-            if channels == 1:
-                samples = np.repeat(samples, 2, axis=1)
-                channels = 2
+                        boosted = np.clip(np.rint(samples.astype(np.float32) * gain), -32768, 32767).astype("<i2")
             output_device = None
             for api in sd.query_hostapis():
                 if api["name"] == "Windows WASAPI" and api["default_output_device"] >= 0:
@@ -65,7 +70,8 @@ class MicrophonePlaybackWorker(QThread):
                         pass
                     if self._stop_requested.is_set():
                         break
-                    stream.write(samples[offset : offset + 1024])
+                    output = boosted if self._boost_enabled else samples
+                    stream.write(output[offset : offset + 1024])
                     self.position_changed.emit(min(offset + 1024, len(samples)) / rate, duration)
         except Exception:
             logging.getLogger(__name__).exception("Microphone test playback failed")

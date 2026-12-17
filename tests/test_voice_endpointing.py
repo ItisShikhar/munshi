@@ -1,8 +1,7 @@
 """Voice requests should respect thinking pauses and manual finishing."""
 
-import sys
-import types
 import unittest
+from contextlib import nullcontext
 from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
@@ -20,30 +19,33 @@ class VoiceEndpointingTests(unittest.TestCase):
         reads = [0]
 
         class Stream:
-            def __init__(self, **_kwargs):
-                pass
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_args):
-                pass
-
             def read(self, count):
                 reads[0] += 1
                 clock[0] += 0.1
                 if reads[0] == 80:
                     worker.finish()
                 level = 2000 if reads[0] <= 12 else 0
-                return np.full((count, 1), level, dtype=np.int16), False
+                return np.full((count, 1), level, dtype=np.int16)
 
-        sounddevice = types.SimpleNamespace(InputStream=Stream)
-        with patch.dict(sys.modules, {"sounddevice": sounddevice}), \
+        with patch("desktop_agent.platform.windows.audio_capture.open_microphone_stream", return_value=nullcontext((Stream().read, 16000))), \
              patch("desktop_agent.platform.windows.audio_capture.resolve_input_device_index", return_value=0), \
              patch("desktop_agent.platform.windows.audio_capture.supported_input_sample_rate", return_value=16000), \
              patch("desktop_agent.platform.windows.audio_capture.time.monotonic", side_effect=lambda: clock[0]):
             result = worker._record_utterance()
         return reads[0], result
+
+    def test_cancelled_request_does_not_invoke_planner_model(self):
+        from desktop_agent.application.errors import UserInterruptedPointerMove
+        from desktop_agent.application.usage_context import provider_request
+        from desktop_agent.domain.providers import Provider
+        from desktop_agent.infrastructure.providers.langchain_action_planner import LangChainActionPlanner
+
+        model = Mock()
+        planner = LangChainActionPlanner()
+        with provider_request(Provider.OPENROUTER, lambda: True):
+            with self.assertRaises(UserInterruptedPointerMove):
+                planner._invoke(model, [], "request_planning", "model")
+        model.invoke.assert_not_called()
 
     def test_tray_waits_four_seconds_after_speech(self):
         reads, audio = self.capture(manual=False)

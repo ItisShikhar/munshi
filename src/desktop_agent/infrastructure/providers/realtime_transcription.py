@@ -5,6 +5,8 @@ import base64
 import json
 import logging
 import queue
+import threading
+from contextlib import asynccontextmanager
 from urllib.parse import urlencode
 
 import numpy as np
@@ -48,6 +50,7 @@ class RealtimeTranscriptionWorker(QThread):
     completed = Signal(str)
     failed = Signal(str)
     usage = Signal(object)
+    progress = Signal(str)
     _FINISH = object()
     _CANCEL = object()
 
@@ -56,7 +59,14 @@ class RealtimeTranscriptionWorker(QThread):
         self._provider, self._model, self._key = provider, model, key
         self._queue = queue.Queue(maxsize=4096)
         self._failed_queue = False
+        self._cancelled = threading.Event()
+        self._connected = threading.Event()
         self.reported_usage = False
+        self._result_delivered = False
+
+    @property
+    def has_connection(self) -> bool:
+        return self._connected.is_set()
 
     def push_audio(self, data: bytes, rate: int) -> None:
         try:
@@ -73,6 +83,7 @@ class RealtimeTranscriptionWorker(QThread):
             self._queue.put_nowait(self._FINISH)
 
     def cancel(self) -> None:
+        self._cancelled.set()
         try:
             self._queue.put_nowait(self._CANCEL)
         except queue.Full:
@@ -80,12 +91,12 @@ class RealtimeTranscriptionWorker(QThread):
 
     def run(self) -> None:
         try:
-            result = asyncio.run(self._run_session())
-            if result is not None:
-                self.completed.emit(result)
+            asyncio.run(self._run_session())
         except Exception as exc:
             logging.getLogger(__name__).warning("Realtime transcription failed (%s)", type(exc).__name__)
-            self.failed.emit("Live transcription unavailable. Using the recorded-audio model.")
+            self.progress.emit("live_transcription_failed_" + type(exc).__name__)
+            if not self._result_delivered:
+                self.failed.emit("Live transcription unavailable. Using the recorded-audio model.")
         finally:
             self._key = ""
 
@@ -99,16 +110,47 @@ class RealtimeTranscriptionWorker(QThread):
         else:
             query = urlencode({"model": self._model, "audio_format": "pcm_16000", "commit_strategy": "manual"})
             url = f"wss://openrouter.ai/api/alpha/realtime?{query}"
-        async with connect(url, additional_headers={"Authorization": f"Bearer {self._key}"}, open_timeout=10, close_timeout=2) as socket:
+        @asynccontextmanager
+        async def open_connection():
+            for attempt in range(2):
+                self.progress.emit("live_transcription_connecting" if attempt == 0 else "live_transcription_retrying")
+                try:
+                    socket = await connect(
+                        url,
+                        additional_headers={"Authorization": f"Bearer {self._key}"},
+                        open_timeout=10,
+                        close_timeout=2,
+                    )
+                    break
+                except (TimeoutError, OSError):
+                    if attempt or self._cancelled.is_set() or self.isInterruptionRequested():
+                        raise
+            try:
+                yield socket
+            finally:
+                await socket.close()
+
+        async with open_connection() as socket:
+            self._connected.set()
+            if self._cancelled.is_set():
+                return None
+            self.progress.emit("live_transcription_connected")
             if is_openai:
                 await socket.send(json.dumps({"type": "session.update", "session": {"type": "transcription", "audio": {"input": {"format": {"type": "audio/pcm", "rate": target_rate}, "transcription": {"model": self._model}, "turn_detection": None}}}}))
             async def send_audio():
                 resampler = None
-                while not self.isInterruptionRequested():
-                    try:
-                        item = await asyncio.to_thread(self._queue.get, True, 0.1)
-                    except queue.Empty:
-                        continue
+                next_item = None
+                first_audio = True
+                while not self._cancelled.is_set() and not self.isInterruptionRequested():
+                    item, next_item = next_item, None
+                    if item is None:
+                        try:
+                            item = self._queue.get_nowait()
+                        except queue.Empty:
+                            try:
+                                item = await asyncio.to_thread(self._queue.get, True, 0.1)
+                            except queue.Empty:
+                                continue
                     if item is self._CANCEL:
                         return False
                     if item is self._FINISH:
@@ -116,18 +158,43 @@ class RealtimeTranscriptionWorker(QThread):
                             raise RuntimeError("Audio buffer overflow")
                         event = {"type": "input_audio_buffer.commit"} if is_openai else {"message_type": "input_audio_chunk", "audio_base_64": "", "commit": True, "sample_rate": target_rate}
                         await socket.send(json.dumps(event))
+                        self.progress.emit("live_transcription_commit_sent")
                         return True
                     data, rate = item
+                    # The microphone can have audio queued when the handshake finishes.
+                    # Send that backlog in larger packets, without waiting for more audio.
+                    buffered = bytearray(data)
+                    while len(buffered) < rate * 2 // 3:
+                        try:
+                            queued = self._queue.get_nowait()
+                        except queue.Empty:
+                            break
+                        if queued is self._FINISH or queued is self._CANCEL or queued[1] != rate:
+                            next_item = queued
+                            break
+                        buffered.extend(queued[0])
                     if resampler is None:
                         resampler = StreamingResampler(rate, target_rate)
                     if rate != resampler.input_rate:
                         raise RuntimeError("Microphone rate changed")
-                    converted = resampler.convert(data)
+                    converted = resampler.convert(buffered)
                     if converted:
                         encoded = base64.b64encode(converted).decode("ascii")
                         event = {"type": "input_audio_buffer.append", "audio": encoded} if is_openai else {"message_type": "input_audio_chunk", "audio_base_64": encoded, "sample_rate": target_rate, "commit": False}
                         await socket.send(json.dumps(event))
+                        if first_audio:
+                            self.progress.emit("live_transcription_first_audio_sent")
+                            first_audio = False
                 return False
+
+            first_partial = True
+
+            def publish_partial(text):
+                nonlocal first_partial
+                if first_partial and text.strip():
+                    self.progress.emit("live_transcription_first_partial")
+                    first_partial = False
+                self.partial.emit(text)
 
             async def receive():
                 parts = {}
@@ -143,7 +210,7 @@ class RealtimeTranscriptionWorker(QThread):
                         item_id = event.get("item_id")
                         if kind == "conversation.item.input_audio_transcription.delta" and item_id:
                             parts[item_id] = parts.get(item_id, "") + event.get("delta", "")
-                            self.partial.emit(parts[item_id])
+                            publish_partial(parts[item_id])
                         elif kind == "input_audio_buffer.committed":
                             target_id = item_id
                             if target_id in completed:
@@ -157,7 +224,7 @@ class RealtimeTranscriptionWorker(QThread):
                                 return completed[item_id]
                     else:
                         if kind == "partial_transcript":
-                            self.partial.emit(" ".join((*committed, event.get("text", ""))).strip())
+                            publish_partial(" ".join((*committed, event.get("text", ""))).strip())
                         elif kind == "committed_transcript":
                             text = event.get("text", "").strip()
                             if text:
@@ -171,11 +238,17 @@ class RealtimeTranscriptionWorker(QThread):
             try:
                 done, _ = await asyncio.wait((sender, receiver), return_when=asyncio.FIRST_COMPLETED)
                 if receiver in done:
-                    return receiver.result()
-                if not sender.result():
+                    result = receiver.result()
+                elif sender.result():
+                    result = await asyncio.wait_for(receiver, timeout=15)
+                else:
                     return None
-                return await asyncio.wait_for(receiver, timeout=15)
             finally:
                 sender.cancel()
                 receiver.cancel()
                 await asyncio.gather(sender, receiver, return_exceptions=True)
+            # Deliver the final text before the WebSocket close handshake.
+            self._result_delivered = True
+            self.progress.emit("live_transcription_final_received")
+            self.completed.emit(result)
+            return result

@@ -576,5 +576,22 @@
   "Remove selected area": "चुना हुआ क्षेत्र हटाएँ",
   "Drag to select an area. Press Esc to cancel.": "क्षेत्र चुनने के लिए खींचें। रद्द करने के लिए Esc दबाएँ।",
   "Could not capture that area. Select an area inside one app window.": "यह क्षेत्र कैप्चर नहीं हुआ। एक ऐप विंडो के अंदर का क्षेत्र चुनें।",
-  "Messages with a selected area stay in the queue.": "चुने हुए क्षेत्र वाले संदेश कतार में रहते हैं।"
+  "Messages with a selected area stay in the queue.": "चुने हुए क्षेत्र वाले संदेश कतार में रहते हैं।",
+  "Auto volume boost": "आवाज़ अपने आप बढ़ाएँ",
+  "Transcribing…": "आवाज़ को टेक्स्ट में बदल रहे हैं…",
+  "Conversation": "बातचीत",
+  "Planner": "योजनाकार",
+  "Decision": "निर्णय",
+  "Models": "मॉडल",
+  "Back": "वापस",
+  "Nitro": "नाइट्रो",
+  "Nitro · Speedup unavailable": "नाइट्रो · गति बढ़ने की जानकारी उपलब्ध नहीं",
+  "Nitro unavailable for this model": "इस मॉडल के लिए नाइट्रो उपलब्ध नहीं है",
+  "Thinking effort": "सोचने का स्तर",
+  "Thinking: {level}": "सोचने का स्तर: {level}",
+  "Select model": "मॉडल चुनें",
+  "Recommended set of models": "अनुशंसित मॉडल समूह",
+  "Minimal": "न्यूनतम",
+  "Extra high": "बहुत ज़्यादा",
+  "Max": "अधिकतम"
 }

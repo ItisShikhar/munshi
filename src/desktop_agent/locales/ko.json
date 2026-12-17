@@ -561,5 +561,22 @@
   "Remove selected area": "선택한 영역 제거",
   "Drag to select an area. Press Esc to cancel.": "드래그하여 영역을 선택하세요. Esc를 눌러 취소합니다.",
   "Could not capture that area. Select an area inside one app window.": "영역을 캡처하지 못했습니다. 하나의 앱 창 안에서 영역을 선택하세요.",
-  "Messages with a selected area stay in the queue.": "선택한 영역이 있는 메시지는 대기열에 유지됩니다."
+  "Messages with a selected area stay in the queue.": "선택한 영역이 있는 메시지는 대기열에 유지됩니다.",
+  "Auto volume boost": "볼륨 자동 증폭",
+  "Transcribing…": "음성을 텍스트로 변환하는 중…",
+  "Conversation": "대화",
+  "Planner": "계획",
+  "Decision": "판단",
+  "Models": "모델",
+  "Back": "뒤로",
+  "Nitro": "Nitro",
+  "Nitro · Speedup unavailable": "Nitro · 속도 향상 정보 없음",
+  "Nitro unavailable for this model": "이 모델에서는 Nitro를 사용할 수 없습니다",
+  "Thinking effort": "사고 수준",
+  "Thinking: {level}": "사고: {level}",
+  "Select model": "모델 선택",
+  "Recommended set of models": "추천 모델 세트",
+  "Minimal": "최소",
+  "Extra high": "매우 높음",
+  "Max": "최대"
 }

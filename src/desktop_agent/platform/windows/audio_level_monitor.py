@@ -14,6 +14,7 @@ from desktop_agent.platform.windows.audio_devices import (
     resolve_input_device_index,
     supported_input_sample_rate,
 )
+from desktop_agent.platform.windows.microphone_stream import open_microphone_stream
 
 
 class AudioLevelWorker(QThread):
@@ -65,22 +66,14 @@ class AudioLevelWorker(QThread):
         device_index = resolve_input_device_index(sd, self._device)
         sample_rate = supported_input_sample_rate(sd, device_index, self._SAMPLE_RATE)
         blocks = []
-        with sd.InputStream(
-            device=device_index,
-            samplerate=sample_rate,
-            channels=1,
-            dtype="int16",
-            blocksize=self._BLOCK_FRAMES,
-        ) as stream:
+        with open_microphone_stream(sd, device_index, sample_rate) as (read, sample_rate):
             self.ready.emit()
             started_at = time.monotonic()
             while (
                 not self._stop_requested.is_set()
                 and time.monotonic() - started_at < self._MAX_TEST_SECONDS
             ):
-                block, overflowed = stream.read(self._BLOCK_FRAMES)
-                if overflowed:
-                    continue
+                block = read(self._BLOCK_FRAMES)
                 blocks.append(block.copy())
                 values = block.astype(np.float32, copy=False)
                 rms = float(np.sqrt(np.mean(values * values)))

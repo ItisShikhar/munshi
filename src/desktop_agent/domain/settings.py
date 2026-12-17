@@ -4,21 +4,19 @@ import json
 from copy import deepcopy
 from functools import lru_cache
 from importlib.resources import files
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from desktop_agent.domain.providers import PROVIDERS, Provider
+from desktop_agent.domain.providers import DECISION_MODELS, PROVIDERS, Provider, ThinkingEffort
 
-DecisionModel = Literal[
-    "liquid/d1.3-ultra",
-    "liquid/d1.2-ultra",
-    "liquid/d1.2",
-    "liquid/d1-ultra",
-    "microsoft/microsoft-decision-1.1",
-    "typesafe/jev-1.14",
-    "perplexity/pplx-decider-v1.3:free",
-]
+def _validate_decision_model(model_id: str) -> str:
+    if model_id not in DECISION_MODELS:
+        raise ValueError("Unknown decision model")
+    return model_id
+
+
+DecisionModel = Annotated[str, AfterValidator(_validate_decision_model)]
 ToastMonitorMode = Literal["all", "current", "off"]
 
 
@@ -92,6 +90,7 @@ class AppSettings(BaseModel):
     microphone_host_api: str | None
     provider_models: dict[str, str]
     text_planner_models: dict[str, str]
+    conversation_models: dict[str, str]
     text_verification_models: dict[str, str]
     decision_models_enabled: bool
     decision_model: DecisionModel
@@ -143,8 +142,8 @@ class AppSettings(BaseModel):
     debug_mode_enabled: bool
     show_capture_privacy_indicators: bool
     planner_max_output_tokens: int = Field(ge=128, le=32768)
-    planner_reasoning_effort: Literal["low", "medium"]
-    openai_reasoning_effort: Literal["none", "low", "medium", "high", "xhigh"]
+    planner_reasoning_effort: ThinkingEffort
+    openai_reasoning_effort: ThinkingEffort
     openai_verbosity: Literal["low", "medium", "high"]
     openai_reasoning_summary: Literal["none", "auto", "concise", "detailed"]
     openai_service_tier: Literal["default", "auto", "fast", "flex"]
@@ -152,7 +151,7 @@ class AppSettings(BaseModel):
     openai_programmatic_tools: bool
     openai_programmatic_max_rounds: int = Field(ge=1, le=64)
     text_planner_model: str
-    text_planner_reasoning_effort: Literal["low", "medium", "high"]
+    text_planner_reasoning_effort: ThinkingEffort
     llm_retry_count: int = Field(ge=0, le=6)
     llm_retry_delay_seconds: float = Field(ge=0.1, le=10.0)
     media_poll_min_seconds: float = Field(ge=1.0, le=600.0)
@@ -252,6 +251,19 @@ class AppSettings(BaseModel):
             raise ValueError(f"Unknown text planner providers: {', '.join(sorted(unknown))}")
         return {name: model.strip() for name, model in models.items()}
 
+    @field_validator("conversation_models")
+    @classmethod
+    def normalize_conversation_models(cls, models: dict[str, str]) -> dict[str, str]:
+        unknown = set(models) - {provider.value for provider in PROVIDERS}
+        if unknown:
+            raise ValueError(f"Unknown conversation providers: {', '.join(sorted(unknown))}")
+        return {name: model.strip() for name, model in models.items()}
+
+    def conversation_model_for(self, provider: Provider | None = None) -> str:
+        selected = provider or self.selected_provider
+        model = self.conversation_models.get(selected.value, "")
+        return model if PROVIDERS[selected].accepts_model_id(model) else ""
+
     def model_for(self, provider: Provider | None = None) -> str:
         """Return the model configured for a provider, or an empty string."""
         selected = provider or self.selected_provider
@@ -320,6 +332,13 @@ class AppSettings(BaseModel):
                     for key, item in raw_provider_models.items()
                     if key in defaults["provider_models"]
                 },
+            }
+        raw_conversation_models = payload.get("conversation_models")
+        if isinstance(raw_conversation_models, dict):
+            candidate["conversation_models"] = {
+                **defaults["conversation_models"],
+                **{key: item for key, item in raw_conversation_models.items()
+                   if key in defaults["conversation_models"]},
             }
         raw_text_planner_models = payload.get("text_planner_models")
         if isinstance(raw_text_planner_models, dict):

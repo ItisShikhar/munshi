@@ -2,6 +2,7 @@
 
 import unittest
 import json
+from contextlib import nullcontext
 from unittest.mock import MagicMock, Mock, patch
 
 from PIL import Image
@@ -94,13 +95,9 @@ class VoiceRegionSelectionTests(unittest.TestCase):
 
     def test_recording_does_not_end_for_silence_during_selection(self):
         import numpy as np
-        import sounddevice
 
         worker = AudioCaptureWorker()
         worker.set_selection_active(True)
-        stream = MagicMock()
-        stream.__enter__.return_value = stream
-        stream.__exit__.return_value = False
         reads = []
 
         def read(frames):
@@ -108,14 +105,14 @@ class VoiceRegionSelectionTests(unittest.TestCase):
             if len(reads) == 65:
                 worker.set_selection_active(False)
             level = 2000 if len(reads) <= 12 else 0
-            return np.full((frames, 1), level, dtype=np.int16), False
+            return np.full((frames, 1), level, dtype=np.int16)
 
-        stream.read.side_effect = read
         clock = Mock(monotonic=lambda: len(reads) * 0.05)
         with patch('desktop_agent.platform.windows.audio_capture.time', clock), \
              patch('desktop_agent.platform.windows.audio_capture.resolve_input_device_index', return_value=None), \
              patch('desktop_agent.platform.windows.audio_capture.supported_input_sample_rate', return_value=16000), \
-             patch.object(sounddevice, 'InputStream', return_value=stream):
+             patch('desktop_agent.platform.windows.audio_capture.open_microphone_stream',
+                   return_value=nullcontext((read, 16000))):
             result = worker._record_utterance()
         self.assertIsNotNone(result)
         self.assertGreaterEqual(len(reads), 65)

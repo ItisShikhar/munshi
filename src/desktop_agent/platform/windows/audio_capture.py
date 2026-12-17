@@ -15,6 +15,7 @@ from desktop_agent.platform.windows.audio_devices import (
     resolve_input_device_index,
     supported_input_sample_rate,
 )
+from desktop_agent.platform.windows.microphone_stream import open_microphone_stream
 
 
 class AudioCaptureWorker(QThread):
@@ -111,27 +112,19 @@ class AudioCaptureWorker(QThread):
         noise_levels: list[float] = []
         audio_blocks: list[object] = []
         live_blocks: list[object] = []
-        pre_roll: deque[object] = deque(
-            maxlen=math.ceil(sample_rate * self._PRE_SPEECH_SECONDS / self._BLOCK_FRAMES)
-        )
         speech_frames = 0
         threshold = self._RMS_THRESHOLD
         stream_audio = bytearray()
 
-        with sd.InputStream(
-            device=device_index,
-            samplerate=sample_rate,
-            channels=1,
-            dtype="int16",
-            blocksize=self._BLOCK_FRAMES,
-        ) as stream:
+        with open_microphone_stream(sd, device_index, sample_rate) as (read, sample_rate):
+            pre_roll: deque[object] = deque(
+                maxlen=math.ceil(sample_rate * self._PRE_SPEECH_SECONDS / self._BLOCK_FRAMES)
+            )
             self.ready.emit()
             while not self._cancel_requested.is_set() and not self._finish_requested.is_set():
                 now = time.monotonic()
                 elapsed = now - started_at
-                block, overflowed = stream.read(self._BLOCK_FRAMES)
-                if overflowed:
-                    continue
+                block = read(self._BLOCK_FRAMES)
                 if self._live_transcription:
                     live_blocks.append(block.copy())
                 stream_audio.extend(block.astype("<i2", copy=False).tobytes())

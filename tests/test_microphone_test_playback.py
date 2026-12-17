@@ -6,6 +6,7 @@ import sys
 import types
 import unittest
 import wave
+from contextlib import nullcontext
 from unittest.mock import patch
 
 import numpy as np
@@ -54,20 +55,11 @@ class MicrophoneTestPlaybackTests(unittest.TestCase):
         samples = np.array([[100], [-500], [200]], dtype=np.int16)
 
         class Stream:
-            def __init__(self, **_kwargs):
-                pass
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_args):
-                pass
-
             def read(self, _frames):
                 worker.stop()
-                return samples, False
+                return samples
 
-        with patch.dict(sys.modules, {"sounddevice": types.SimpleNamespace(InputStream=Stream)}), \
+        with patch("desktop_agent.platform.windows.audio_level_monitor.open_microphone_stream", return_value=nullcontext((Stream().read, 48000))), \
              patch("desktop_agent.platform.windows.audio_level_monitor.resolve_input_device_index", return_value=0), \
              patch("desktop_agent.platform.windows.audio_level_monitor.supported_input_sample_rate", return_value=48000):
             worker._sample_levels()
@@ -90,6 +82,8 @@ class MicrophoneTestPlaybackTests(unittest.TestCase):
         worker.recorded.emit(audio.getvalue())
         worker.finished.emit()
         self.assertFalse(widget.preview.isHidden())
+        self.assertFalse(widget.boost_controls.isHidden())
+        self.assertFalse(widget.boost_switch.isChecked())
         self.assertIsInstance(widget.play_button, SettingsTertiaryIconButton)
         self.assertEqual(widget.play_button.toolTip(), "Play recording")
         widget._playback_worker = object()
@@ -134,7 +128,7 @@ class MicrophoneTestPlaybackTests(unittest.TestCase):
             query_hostapis=lambda: [{"name": "Windows WASAPI", "default_output_device": 7}],
             check_output_settings=lambda **_kwargs: None,
         )
-        worker = MicrophonePlaybackWorker(data.getvalue())
+        worker = MicrophonePlaybackWorker(data.getvalue(), boost_enabled=True)
         positions = []
         worker.position_changed.connect(lambda position, duration: positions.append((position, duration)))
         with patch.dict(sys.modules, {"sounddevice": sounddevice}):
@@ -144,6 +138,44 @@ class MicrophoneTestPlaybackTests(unittest.TestCase):
         self.assertEqual(options[0]["channels"], 2)
         self.assertEqual(positions[0], (0.0, 3 / 16000))
         self.assertEqual(positions[-1], (3 / 16000, 3 / 16000))
+        output.clear()
+        unprocessed = MicrophonePlaybackWorker(data.getvalue())
+        with patch.dict(sys.modules, {"sounddevice": sounddevice}):
+            unprocessed.run()
+        self.assertEqual(output, np.repeat(samples, 2).tolist())
+
+    def test_boost_switch_takes_effect_during_playback(self):
+        data = io.BytesIO()
+        with wave.open(data, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(16000)
+            wav.writeframes(np.full(2048, 100, dtype="<i2").tobytes())
+        worker = MicrophonePlaybackWorker(data.getvalue())
+        output = []
+
+        class Stream:
+            def __init__(self, **_kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                pass
+
+            def write(self, block):
+                output.append(block.copy())
+                worker.set_boost_enabled(True)
+
+        sounddevice = types.SimpleNamespace(
+            OutputStream=Stream,
+            query_hostapis=lambda: [],
+        )
+        with patch.dict(sys.modules, {"sounddevice": sounddevice}):
+            worker.run()
+        self.assertTrue(np.all(output[0] == 100))
+        self.assertTrue(np.all(output[1] == 2000))
 
     def test_pause_and_resume_preserve_playback_state(self):
         worker = MicrophonePlaybackWorker(b"")

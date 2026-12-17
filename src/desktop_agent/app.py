@@ -238,14 +238,15 @@ def main() -> int:
         secret_store, diagnostics, status_callback=window.decision_model_status.emit
     )
     window.set_decision_model_availability_checker(decisions.refresh_availability)
+    planner = LangChainActionPlanner(
+        settings_repository,
+        diagnostics,
+        tool_filter_decisions=decisions,
+        running_window_context=window_manager.running_window_context,
+    )
     desktop_action_handler = DesktopActionService(
         observer=ui_observer,
-        planner=LangChainActionPlanner(
-            settings_repository,
-            diagnostics,
-            tool_filter_decisions=decisions,
-            running_window_context=window_manager.running_window_context,
-        ),
+        planner=planner,
         pointer=pointer_input,
         text_input=text_input,
         screen_capture=screen_capture,
@@ -409,6 +410,9 @@ def main() -> int:
         Provider.OPENROUTER: OpenRouterTranscriber(diagnostics, settings_repository.load),
         Provider.OPENAI: OpenAITranscriber(diagnostics, settings_repository.load),
     }
+    from desktop_agent.application.conversation_router import ConversationRouter
+
+    conversation_router = ConversationRouter(decisions, settings_repository, planner)
     voice_request_service = VoiceRequestService(
         settings_repository=settings_repository,
         secret_store=secret_store,
@@ -416,6 +420,7 @@ def main() -> int:
         transcribers=transcribers,
         diagnostics=diagnostics,
         desktop_action_handler=desktop_action_handler,
+        conversation_router=conversation_router,
         cancel_requested=cancel_event.is_set,
         conversation_history=conversation_history,
         steering_inbox=steering_inbox,

@@ -1,0 +1,288 @@
+{
+  "providers": {
+    "openrouter": {
+      "transcription_setting": "transcription_model",
+      "transcription_placeholder": "openai/whisper-large-v3-turbo",
+      "visual_models": [
+        [
+          "GPT-6 Luna (Nitro, medium)",
+          "openai/gpt-6-luna:nitro",
+          "medium"
+        ],
+        [
+          "Claude Haiku 5.5 (Nitro, medium)",
+          "anthropic/claude-haiku-5.5:nitro",
+          "medium"
+        ],
+        [
+          "GPT-6.1 Terra (default routing, medium)",
+          "openai/gpt-6.1-terra",
+          "medium"
+        ],
+        [
+          "GPT-6.1 Terra (default routing, low)",
+          "openai/gpt-6.1-terra",
+          "low"
+        ],
+        [
+          "GPT-6.1 Terra (Nitro, medium)",
+          "openai/gpt-6.1-terra:nitro",
+          "medium"
+        ],
+        [
+          "GPT-6.1 Terra (Nitro, low)",
+          "openai/gpt-6.1-terra:nitro",
+          "low"
+        ],
+        [
+          "DeepSeek V4.1 Flash 1017 (Nitro, high)",
+          "deepseek/deepseek-v4.1-flash-1017:nitro",
+          "high"
+        ],
+        [
+          "kimi-k3.1-pro (Nitro, high)",
+          "moonshotai/kimi-k3.1-pro:nitro",
+          "high"
+        ]
+      ],
+      "text_models": [
+        [
+          "Use vision planner model",
+          "",
+          null
+        ],
+        [
+          "GPT-OSS 120B (Nitro, high)",
+          "openai/gpt-oss-120b:nitro",
+          "high"
+        ],
+        [
+          "DeepSeek V4.1 Flash 1017 (Nitro, high)",
+          "deepseek/deepseek-v4.1-flash-1017:nitro",
+          "high"
+        ],
+        [
+          "GPT-6.1 Terra (Nitro, low)",
+          "openai/gpt-6.1-terra:nitro",
+          "low"
+        ]
+      ],
+      "model_id_is_namespaced": true,
+      "verification_model_label": "GPT-6 Luna (Nitro, Fast, low)"
+    },
+    "openai": {
+      "transcription_setting": "openai_transcription_model",
+      "transcription_placeholder": "gpt-transcribe",
+      "visual_models": [
+        [
+          "GPT-6.1 Terra",
+          "gpt-6.1-terra",
+          "medium"
+        ],
+        [
+          "GPT-6 Luna",
+          "gpt-6-luna",
+          "medium"
+        ]
+      ],
+      "text_models": [
+        [
+          "Use vision planner model",
+          "",
+          null
+        ],
+        [
+          "GPT-6 Luna",
+          "gpt-6-luna",
+          "medium"
+        ],
+        [
+          "GPT-6.1 Terra",
+          "gpt-6.1-terra",
+          "low"
+        ]
+      ],
+      "model_id_is_namespaced": false,
+      "verification_model_label": "GPT-6 Luna (Fast, low)"
+    }
+  },
+  "models": {
+    "openai/gpt-6.1-terra": {
+      "name": "GPT-6.1 Terra",
+      "thinking_levels": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "default_effort": "medium"
+    },
+    "openai/gpt-6-luna": {
+      "name": "GPT-6 Luna",
+      "thinking_levels": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "default_effort": "medium"
+    },
+    "gpt-6.1-terra": {
+      "name": "GPT-6.1 Terra",
+      "thinking_levels": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "default_effort": "medium"
+    },
+    "gpt-6-luna": {
+      "name": "GPT-6 Luna",
+      "thinking_levels": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "default_effort": "medium"
+    },
+    "anthropic/claude-haiku-5.5": {
+      "name": "Claude Haiku 5.5",
+      "thinking_levels": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "default_effort": "medium"
+    },
+    "deepseek/deepseek-v4.1-flash-1017": {
+      "name": "DeepSeek V4.1 Flash 1017",
+      "thinking_levels": [
+        "none",
+        "low",
+        "high",
+        "max"
+      ],
+      "default_effort": "high"
+    },
+    "moonshotai/kimi-k3.1-pro": {
+      "name": "Kimi K3.1 Pro",
+      "thinking_levels": [
+        "none",
+        "low",
+        "high",
+        "max"
+      ],
+      "default_effort": "max"
+    },
+    "openai/gpt-oss-120b": {
+      "name": "GPT-OSS 120B",
+      "thinking_levels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "default_effort": "medium"
+    },
+    "google/gemini-3.1-flash-lite": {
+      "name": "Gemini 3.1 Flash-Lite",
+      "thinking_levels": [
+        "none",
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
+      "default_effort": "minimal"
+    }
+  },
+  "transcription_models": {
+    "openrouter": [
+      [
+        "Scribe v3 Live (realtime alpha)",
+        "elevenlabs/scribe-v3-live"
+      ],
+      [
+        "Scribe v2 Realtime (alpha)",
+        "elevenlabs/scribe-v2-realtime"
+      ],
+      [
+        "Whisper Large V3 Turbo",
+        "openai/whisper-large-v3-turbo"
+      ],
+      [
+        "GPT Transcribe",
+        "openai/gpt-transcribe"
+      ]
+    ],
+    "openai": [
+      [
+        "GPT Live Transcribe (realtime)",
+        "gpt-live-transcribe"
+      ],
+      [
+        "GPT Transcribe",
+        "gpt-transcribe"
+      ]
+    ]
+  },
+  "openai_price_check_date": "2026-12-14",
+  "openai_reference_prices": {
+    "gpt-6.1-terra": "Input $1 / million tokens  ·  Output $5 / million tokens",
+    "gpt-6-luna": "Input $0.10 / million tokens  ·  Output $0.50 / million tokens",
+    "gpt-transcribe": "$0.0045 per minute of audio",
+    "gpt-live-transcribe": "$0.017 per minute of audio",
+    "gpt-4o-mini-transcribe": "Input $1.25 / million tokens  ·  Output $5 / million tokens",
+    "gpt-4o-transcribe": "Input $2.50 / million tokens  ·  Output $10 / million tokens",
+    "whisper-1": "$0.006 per minute of audio"
+  },
+  "per_second_audio_models": [
+    "openai/gpt-transcribe",
+    "openai/whisper-1",
+    "openai/whisper-large-v3",
+    "openai/whisper-large-v3-turbo"
+  ],
+  "capability_ratings": {
+    "openai/gpt-6-luna": 1,
+    "gpt-6-luna": 1,
+    "openai/gpt-6.1-terra": 2,
+    "gpt-6.1-terra": 2,
+    "anthropic/claude-haiku-5.5": 2,
+    "deepseek/deepseek-v4.1-flash-1017": 2,
+    "moonshotai/kimi-k3.1-pro": 3,
+    "openai/gpt-oss-120b": 2,
+    "openai/whisper-large-v3-turbo": 1,
+    "whisper-1": 1,
+    "openai/gpt-4o-mini-transcribe": 2,
+    "gpt-4o-mini-transcribe": 2,
+    "openai/gpt-4o-transcribe": 3,
+    "gpt-4o-transcribe": 3,
+    "openai/gpt-transcribe": 3,
+    "gpt-transcribe": 3,
+    "liquid/d1.3-ultra": 3,
+    "liquid/d1.2-ultra": 3,
+    "liquid/d1.2": 2,
+    "liquid/d1-ultra": 2
+  },
+  "decision_models": [
+    "liquid/d1.3-ultra",
+    "liquid/d1.2-ultra",
+    "liquid/d1.2",
+    "liquid/d1-ultra",
+    "microsoft/microsoft-decision-1.1",
+    "typesafe/jev-1.14",
+    "perplexity/pplx-decider-v1.3:free"
+  ]
+}

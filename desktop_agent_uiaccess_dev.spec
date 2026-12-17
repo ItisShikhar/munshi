@@ -38,6 +38,7 @@ a = Analysis(
     datas=[
         ('src/desktop_agent/assets', 'desktop_agent/assets'),
         ('src/desktop_agent/domain/default_settings.json', 'desktop_agent/domain'),
+        ('src/desktop_agent/domain/model_catalog.json', 'desktop_agent/domain'),
         ('src/desktop_agent/locales', 'desktop_agent/locales'),
         ('src/desktop_agent/infrastructure/prompts', 'desktop_agent/infrastructure/prompts'),
     ] + winrt_data,

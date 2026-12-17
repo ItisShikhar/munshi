@@ -7,7 +7,6 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Thread
 from time import monotonic
-from typing import get_args
 
 from PySide6.QtCore import (
     QByteArray,
@@ -76,8 +75,8 @@ from desktop_agent.application.errors import AudioDeviceError, SettingsError
 from desktop_agent.application.ports import VoiceRequestDiagnostics
 from desktop_agent.application.settings_service import ConnectionCheck, SettingsService
 from desktop_agent.domain.audio_device import AudioInputDevice
-from desktop_agent.domain.providers import PROVIDERS, TRANSCRIPTION_MODELS, Provider
-from desktop_agent.domain.settings import AppSettings, DecisionModel
+from desktop_agent.domain.providers import DECISION_MODELS, PROVIDERS, TRANSCRIPTION_MODELS, Provider, thinking_levels
+from desktop_agent.domain.settings import AppSettings
 from desktop_agent.i18n import available_languages, source_key, translate
 from desktop_agent.infrastructure.paths import diagnostics_root_path
 from desktop_agent.infrastructure.providers.model_catalog import (
@@ -188,8 +187,7 @@ class _SettingsSurface(QWidget):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(self._chrome)
         painter.drawPath(shell)
-        # Replace the shell color under the panel so Windows Acrylic can show through.
-        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        # Match the chat panel, which is painted over the sidebar surface.
         painter.setBrush(self._panel)
         painter.setPen(QPen(self._border, 1))
         panel = QRectF(self._content.geometry()).adjusted(0.5, 0.5, -0.5, -0.5)
@@ -645,13 +643,17 @@ class SettingsWindow(QMainWindow):
             translate("Let an OpenAI program combine supported local observations such as OCR.")
         )
         for combo, values in (
-            (self.openai_reasoning_combo, ("none", "low", "medium", "high", "xhigh")),
+            (self.openai_reasoning_combo, tuple(dict.fromkeys(
+                effort
+                for _, model_id, _ in PROVIDERS[Provider.OPENAI].visual_models
+                for effort in thinking_levels(model_id)
+            ))),
             (self.openai_verbosity_combo, ("low", "medium", "high")),
             (self.openai_summary_combo, ("none", "auto", "concise", "detailed")),
             (self.openai_tier_combo, ("default", "auto", "fast", "flex")),
         ):
             for value in values:
-                combo.addItem(translate(value.capitalize()), value)
+                combo.addItem(translate("Extra high" if value == "xhigh" else value.capitalize()), value)
         openai_form.addRow(translate("Reasoning effort"), self.openai_reasoning_combo)
         openai_form.addRow(translate("Verbosity"), self.openai_verbosity_combo)
         openai_form.addRow(translate("Reasoning summary"), self.openai_summary_combo)
@@ -698,7 +700,7 @@ class SettingsWindow(QMainWindow):
         self.decision_model_combo = SettingsComboBox()
         self.tool_filter_model_combo = SettingsComboBox()
         self.tool_filter_model_combo.addItem(translate("Off"), "off")
-        for model_id in get_args(DecisionModel):
+        for model_id in DECISION_MODELS:
             self.decision_model_combo.addItem(model_id, model_id)
             self.tool_filter_model_combo.addItem(model_id, model_id)
         self.decision_model_combo.setToolTip(translate("settings.decision_model_help"))
@@ -795,6 +797,7 @@ class SettingsWindow(QMainWindow):
         self.microphone_level_meter = MicrophoneLevelMeter(
             self._selected_audio_device_for_test,
             worker_factory=self._audio_level_worker_factory,
+            switch_factory=_SettingsSwitch,
         )
         self.microphone_level_meter.running_changed.connect(
             self._on_microphone_test_running_changed

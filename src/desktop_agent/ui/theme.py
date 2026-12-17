@@ -81,6 +81,10 @@ SETTINGS_COLORS = MappingProxyType({
 
 # Feature surfaces and states that intentionally differ from the main canvas.
 FEATURE_COLORS = MappingProxyType({
+    "thinking_fill": ("#0285ff", "#0285ff"),
+    "thinking_track": ("#444343", "#dedbd8"),
+    "thinking_mark_filled": ("#4eaaff", "#a3d3ff"),
+    "thinking_mark_unfilled": ("#737171", "#898685"),
     "modal_background": ("#272525", "#faf9f7"),
     "modal_panel": ("#343333", "#efeeec"),
     "modal_text": ("#f4f4f4", "#202020"),

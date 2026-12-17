@@ -33,6 +33,7 @@ from desktop_agent.application.tool_registry import (
     ToolRegistry,
     recognized_tool_arguments,
 )
+from desktop_agent.application.usage_context import check_request_cancelled, model_overrides_context
 from desktop_agent.application.usage_context import (
     conversation_history_context,
     provider_context,
@@ -66,7 +67,7 @@ from desktop_agent.domain.internal_text import (
     InternalEnglishText,
     is_internal_text,
 )
-from desktop_agent.domain.providers import Provider
+from desktop_agent.domain.providers import Provider, thinking_levels
 from desktop_agent.domain.screen_capture import (
     MIN_VISUAL_TARGET_CONFIDENCE,
     CapturedScreen,
@@ -764,6 +765,7 @@ class LangChainActionPlanner:
         retry_count_override: int | None = None,
         program_scope=None,
     ):
+        check_request_cancelled()
         request_id = request_id_context.get()
         retry_settings = self._settings_repository.load() if self._settings_repository else None
         provider = provider_context.get() or getattr(
@@ -771,7 +773,9 @@ class LangChainActionPlanner:
         )
         messages = list(messages)
         first = messages[0] if messages else None
-        if isinstance(first, tuple) and first[0] == "system":
+        if stage == "conversation":
+            pass
+        elif isinstance(first, tuple) and first[0] == "system":
             messages[0] = (
                 "system",
                 _MODEL_LANGUAGE_POLICY + "\n\n" + CSV_EVIDENCE_POLICY + "\n\n" + first[1],
@@ -840,8 +844,14 @@ class LangChainActionPlanner:
         api_started_at = perf_counter()
 
         def retry(operation):
+            def checked_operation():
+                check_request_cancelled()
+                result = operation()
+                check_request_cancelled()
+                return result
+
             return retry_request(
-                operation,
+                checked_operation,
                 retry_count=(
                     retry_count_override
                     if retry_count_override is not None
@@ -1253,6 +1263,7 @@ class LangChainActionPlanner:
 
             def invoke_planner(*, first=False):
                 nonlocal exposed_tools, exposed_plan_tools, recoverable_groups, omitted_plan_fields
+                check_request_cancelled()
                 environment = self._planner_environment(environment_context)
                 environment.pop("teaching_mode_enabled", None)
                 environment.pop("target_window_hint", None)
@@ -1397,6 +1408,7 @@ class LangChainActionPlanner:
             max_plan_repairs = configured_repairs if type(configured_repairs) is int else 6
             max_plan_repairs = max(0, min(max_plan_repairs, 6))
             while True:
+                check_request_cancelled()
                 proposed_calls = self._tool_calls(response, ActionPlanningError)
                 if len(proposed_calls) == 1 and proposed_calls[0].get("name") == "submit_task_plan":
                     proposed = proposed_calls[0]
@@ -4186,17 +4198,22 @@ class LangChainActionPlanner:
         api_key: str,
         *,
         reasoning_effort: str | None = None,
+        conversation: bool = False,
     ):
         """Leave room for reasoning and one tool result in every bounded planner call."""
-        reasoning_effort = reasoning_effort or (
-            self._settings_repository.load().planner_reasoning_effort
-            if self._settings_repository is not None
-            else "medium"
-        )
         settings = self._settings_repository.load() if self._settings_repository else None
+        reasoning_effort = reasoning_effort or (
+            settings.planner_reasoning_effort if settings is not None else "medium"
+        )
         provider = provider_context.get() or (
             settings.selected_provider if settings is not None else Provider.OPENROUTER
         )
+        category = "conversation" if conversation else "planner"
+        override = (model_overrides_context.get() or {}).get(f"{category}_effort")
+        if override in thinking_levels(model_id):
+            reasoning_effort = override
+            if provider == Provider.OPENAI and settings is not None:
+                settings = settings.model_copy(update={"openai_reasoning_effort": override})
         max_output_tokens = (
             settings.planner_max_output_tokens
             if settings is not None

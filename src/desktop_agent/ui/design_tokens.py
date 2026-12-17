@@ -113,6 +113,22 @@ class ControlSize:
 
 
 @dataclass(frozen=True)
+class PopoverMetrics:
+    outer_padding: int = 2
+    content_padding: int = 2
+    item_horizontal: int = 8
+    item_vertical: int = 4
+    item_gap: int = 2
+    radius: int = 14
+    item_radius: int = 5
+    model_row_vertical: int = 7
+    model_controls_min_width: int = 258
+    thinking_track_height: int = 24
+    thinking_thumb_size: int = 28
+    thinking_mark_size: int = 4
+
+
+@dataclass(frozen=True)
 class DialogMetrics:
     minimum_width: int = 480
     outer_padding: int = 24
@@ -246,6 +262,7 @@ SPACING = Spacing()
 TYPE = Typography()
 CORNERS = Corners()
 CONTROL_SIZE = ControlSize()
+POPOVER = PopoverMetrics()
 
 DIALOG = DialogMetrics()
 TOAST = ToastMetrics()

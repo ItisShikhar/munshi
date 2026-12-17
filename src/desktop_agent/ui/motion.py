@@ -6,6 +6,7 @@ import sys
 from time import monotonic
 
 # Named UI timings in milliseconds. Expression-specific mascot timing remains local.
+PANE_TRANSITION_MS = 180
 CHEVRON_DURATION_MS = 180
 MODAL_DURATION_MS = 180
 SCREENSHOT_TRANSITION_MS = 300

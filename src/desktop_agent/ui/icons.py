@@ -40,7 +40,7 @@ def lucide_svg(name: str, color: str, weight: str = "regular") -> bytes:
     asset_name = _ALIASES.get(name, name)
     path = _ICON_DIR / f"{asset_name}.svg"
     data = path.read_bytes()
-    if name == "stop-fill":
+    if name in {"stop-fill", "lightning-fill"}:
         data = data.replace(b'fill="none"', b'fill="currentColor"', 1)
     return data.replace(b"currentColor", color.encode("ascii"))
 

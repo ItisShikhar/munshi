@@ -33,6 +33,7 @@ class VoiceRequestService:
         diagnostics: VoiceRequestDiagnostics,
         desktop_action_handler: DesktopActionHandler,
         cancel_requested=None,
+        conversation_router=None,
         conversation_history: ConversationStore | None = None,
         steering_inbox=None,
     ) -> None:
@@ -42,6 +43,7 @@ class VoiceRequestService:
         self._diagnostics = diagnostics
         self._desktop_action_handler = desktop_action_handler
         self._cancel_requested = cancel_requested
+        self._conversation_router = conversation_router
         self._conversation_history = conversation_history
         self._steering_inbox = steering_inbox
 
@@ -132,6 +134,22 @@ class VoiceRequestService:
                 else None
             ),
         )
+
+    def transcribe_for_review(self, profile: VoiceRequestProfile, audio_wav: bytes) -> str:
+        """Transcribe a recording without invoking the desktop planner."""
+        from desktop_agent.infrastructure.audio_preprocessing import boost_quiet_wav
+
+        provider = profile.transcription_provider or profile.provider
+        try:
+            key = self._secret_store.get(provider)
+        except SettingsError:
+            raise VoiceRequestError("Windows secure storage is unavailable.") from None
+        if not key:
+            raise VoiceRequestError(f"Save an {provider.display_name} API key in Settings first.")
+        model = profile.transcription_model
+        if model in {"gpt-live-transcribe", "elevenlabs/scribe-v3-live", "elevenlabs/scribe-v2-realtime"}:
+            model = PROVIDERS[provider].transcription_placeholder
+        return self._transcribers[provider].transcribe(boost_quiet_wav(audio_wav), key, model)
 
     def process(
         self,
@@ -300,6 +318,7 @@ class VoiceRequestService:
                 use_native_cursor=profile.use_native_cursor,
                 screenshot_foreground_retry_count=profile.screenshot_foreground_retry_count,
                 cancel_requested=self._cancel_requested,
+                conversation_router=self._conversation_router,
                 **({"conversation_history": previous_turns} if previous_turns else {}),
                 **({"steering_inbox": self._steering_inbox} if self._steering_inbox else {}),
             )
@@ -312,7 +331,7 @@ class VoiceRequestService:
                 {"audio_wav": audio_wav} if audio_wav is not None else {"transcript": transcript}
             )
             factory = getattr(type(self._desktop_action_handler), "create_request_session", None)
-            with provider_request(profile.provider):
+            with provider_request(profile.provider, self._cancel_requested):
                 if callable(factory):
                     from desktop_agent.application.window_tool_session import window_tool_session
 

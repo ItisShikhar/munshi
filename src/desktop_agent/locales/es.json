@@ -561,5 +561,22 @@
   "Remove selected area": "Quitar área seleccionada",
   "Drag to select an area. Press Esc to cancel.": "Arrastra para seleccionar un área. Pulsa Esc para cancelar.",
   "Could not capture that area. Select an area inside one app window.": "No se pudo capturar el área. Selecciona un área dentro de una ventana.",
-  "Messages with a selected area stay in the queue.": "Los mensajes con un área seleccionada permanecen en la cola."
+  "Messages with a selected area stay in the queue.": "Los mensajes con un área seleccionada permanecen en la cola.",
+  "Auto volume boost": "Aumento automático del volumen",
+  "Transcribing…": "Transcribiendo…",
+  "Conversation": "Conversación",
+  "Planner": "Planificador",
+  "Decision": "Decisión",
+  "Models": "Modelos",
+  "Back": "Volver",
+  "Nitro": "Nitro",
+  "Nitro · Speedup unavailable": "Nitro · Aumento de velocidad no disponible",
+  "Nitro unavailable for this model": "Nitro no está disponible para este modelo",
+  "Thinking effort": "Nivel de razonamiento",
+  "Thinking: {level}": "Razonamiento: {level}",
+  "Select model": "Seleccionar modelo",
+  "Recommended set of models": "Conjunto recomendado de modelos",
+  "Minimal": "Mínimo",
+  "Extra high": "Muy alto",
+  "Max": "Máximo"
 }

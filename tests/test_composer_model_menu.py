@@ -1,0 +1,134 @@
+"""Regression coverage for composer model choices and request isolation."""
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QPushButton, QSlider
+
+from desktop_agent.application.usage_context import model_overrides_context
+from desktop_agent.infrastructure.json_settings_repository import JsonSettingsRepository
+from desktop_agent.infrastructure.providers.langchain_action_planner import LangChainActionPlanner
+from desktop_agent.ui.composer_model_menu import ComposerModelMenu
+from desktop_agent.ui.voice_request_controller import _TextProcessWorker
+
+
+class ComposerModelTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_choices_are_request_scoped_and_worker_receives_them(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = JsonSettingsRepository(Path(directory) / "settings.json")
+            baseline = repo.load()
+            choices = {"conversation": "openai/gpt-6-luna:nitro", "planner": "openai/gpt-6.1-terra:nitro", "decision": "liquid/d1.2"}
+            class Service:
+                def prepare(self):
+                    self.settings = repo.load()
+                    return None
+                def process_text(self, profile, text, request_id):
+                    return repo.load()
+            service = Service()
+            worker = _TextProcessWorker(service, "hello", "test", model_overrides=choices)
+            results, errors = [], []
+            worker.completed.connect(results.append)
+            worker.failed.connect(errors.append)
+            worker.run()
+            self.assertEqual(errors, [])
+            self.assertEqual(results[0].conversation_model_for(), choices["conversation"])
+            self.assertEqual(results[0].model_for(), choices["planner"])
+            self.assertEqual(results[0].text_model_for(), choices["planner"])
+            self.assertEqual(results[0].decision_model, choices["decision"])
+            self.assertEqual(service.settings.model_for(), choices["planner"])
+            self.assertIsNone(model_overrides_context.get())
+            self.assertEqual(repo.load(), baseline)
+
+    def test_speed_override_and_auto_reset(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = JsonSettingsRepository(Path(directory) / "settings.json")
+            baseline = repo.load()
+            for mode in ("on", "off"):
+                token = model_overrides_context.set({"planner_speed": mode})
+                try:
+                    settings = repo.load()
+                    self.assertEqual(settings.model_for().endswith(":nitro"), mode == "on")
+                    self.assertEqual(settings.text_model_for(), settings.model_for())
+                finally:
+                    model_overrides_context.reset(token)
+            self.assertEqual(repo.load(), baseline)
+            anchor = QPushButton("Auto")
+            anchor.show()
+            menu = ComposerModelMenu(repo.load, anchor)
+            menu.open_at(anchor)
+            menu._show_category("planner")
+            QTest.qWait(220)
+            speed = menu._stack.currentWidget().findChild(QPushButton, "modelSpeedButton")
+            self.assertTrue(speed.isEnabled())
+            speed.click()
+            self.assertIn("planner_speed", menu.overrides())
+            slider = menu._stack.currentWidget().findChild(QSlider, "modelThinkingSlider")
+            self.assertIsNotNone(slider)
+            self.assertEqual(slider.maximum(), 5)
+            slider.setValue(slider.maximum())
+            self.assertEqual(menu.overrides()["planner_effort"], "max")
+            token = model_overrides_context.set(menu.overrides())
+            try:
+                planner = LangChainActionPlanner.__new__(LangChainActionPlanner)
+                planner._settings_repository = repo
+                model = Mock()
+                planner._model(model, repo.load().model_for(), "unused")
+                self.assertEqual(model.call_args.kwargs["extra_body"]["reasoning"], {"effort": "max"})
+                planner._model(model, "openai/gpt-oss-120b", "unused", reasoning_effort="high")
+                self.assertEqual(model.call_args.kwargs["extra_body"]["reasoning"], {"effort": "high"})
+            finally:
+                model_overrides_context.reset(token)
+            QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=QPoint(1, 1))
+            self.assertTrue(menu.isVisible())
+            menu._select("planner", "")
+            self.assertNotIn("planner_speed", menu.overrides())
+            anchor.close()
+
+    def test_popover_selects_and_resets_all_categories(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = JsonSettingsRepository(Path(directory) / "settings.json")
+            anchor = QPushButton("Auto")
+            anchor.show()
+            menu = ComposerModelMenu(repo.load, anchor)
+            for index, category in enumerate(("conversation", "planner", "decision")):
+                menu.open_at(anchor)
+                menu._stack.widget(0).findChildren(QPushButton, "modelMenuOption")[index].click()
+                QTest.qWait(220)
+                page = menu._stack.currentWidget()
+                back = next((b for b in page.findChildren(QPushButton) if b.property("modelMenuBack")), None)
+                self.assertIsNotNone(back)
+                choose = next(b for b in page.findChildren(QPushButton) if b.property("modelChoiceButton"))
+                choose.click()
+                QTest.qWait(220)
+                choices = menu._stack.currentWidget().findChildren(QPushButton, "modelMenuOption")
+                self.assertGreater(len(choices), 1)
+                choices[1].click()
+                QTest.qWait(220)
+                self.assertTrue(menu.isVisible())
+                self.assertTrue(menu._stack.currentWidget().property("modelControls"))
+                self.assertIn(category, menu.overrides())
+                choose = next(b for b in menu._stack.currentWidget().findChildren(QPushButton) if b.property("modelChoiceButton"))
+                choose.click()
+                QTest.qWait(220)
+                menu._stack.currentWidget().findChildren(QPushButton, "modelMenuOption")[0].click()
+                QTest.qWait(220)
+                self.assertNotIn(category, menu.overrides())
+                back = next(b for b in menu._stack.currentWidget().findChildren(QPushButton) if b.property("modelMenuBack"))
+                back.click()
+                QTest.qWait(220)
+                self.assertIs(menu._stack.currentWidget(), menu._stack.widget(0))
+                menu.close()
+            anchor.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
