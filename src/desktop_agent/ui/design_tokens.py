@@ -104,6 +104,8 @@ class ControlSize:
     title_bar_sidebar_width: int = 38
     title_bar_button_width: int = 44
     title_bar_button_inset: int = 8
+    title_bar_icon_size: int = 15
+    title_bar_maximize_icon_size: int = 13
     overflow_button: int = 30
     about_icon: int = 16
     reorder_item_height: int = 44
@@ -181,7 +183,6 @@ class SettingsMetrics:
 
 @dataclass(frozen=True)
 class WindowMetrics:
-    opacity: float = 0.98
     content_horizontal: int = 16
     content_vertical: int = 12
     content_gap: int = 12
@@ -189,6 +190,7 @@ class WindowMetrics:
     conversation_indent: int = 10
     conversation_chevron_size: int = 12
     conversation_chevron_gap: int = 6
+    activity_chevron_gap: int = 1
     queue_horizontal: int = 8
     queue_top: int = 2
     queue_bottom: int = 16

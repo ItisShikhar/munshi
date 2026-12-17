@@ -9,6 +9,7 @@ from ctypes import wintypes
 from datetime import datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from time import monotonic
 
 from PySide6.QtCore import (
     QByteArray,
@@ -84,6 +85,8 @@ from desktop_agent.product_metadata import (
 )
 from desktop_agent.i18n import PRODUCT_NAME, available_languages, translate
 from desktop_agent.ui.activity_screenshot import ActivityScreenshotStack
+from desktop_agent.ui.activity_plan import PlanGraphView, proposed_plan_graph
+from desktop_agent.ui.recorded_waveform import RecordedWaveform, waveform_peaks
 from desktop_agent.ui.approval_menu import ApprovalMenu
 from desktop_agent.ui.design_tokens import CONTROL_SIZE, CORNERS, SPACING, TOOLTIP, TYPE, WINDOW
 from desktop_agent.ui.flow_layout import WrappingButtonLayout
@@ -100,7 +103,7 @@ from desktop_agent.ui.sidebar_mascot import SidebarBrand
 from desktop_agent.ui.sidebar_metrics import sidebar_item_height
 from desktop_agent.ui.surfaces import panel_border_color, workspace_surfaces
 from desktop_agent.ui.keycap import keycap_style
-from desktop_agent.ui.theme import BRAND_BLUE, WHITE, feature_color, theme_for
+from desktop_agent.ui.theme import ACRYLIC_SURFACE_ALPHA, ACRYLIC_TINT_ALPHA, BRAND_BLUE, WHITE, feature_color, theme_for
 from desktop_agent.ui.wordmark import application_icon, render_sidebar_wordmark, render_wordmark
 
 _EXAMPLE_ACTIONS = (
@@ -125,7 +128,38 @@ _EXAMPLE_ACTIONS = (
 )
 
 
-class _MessageBubble(QLabel):
+class _SelectableLabel(QLabel):
+    """Read-only conversation text with mouse, keyboard and context-menu copy."""
+
+    def __init__(self, text="", parent=None):
+        super().__init__(text, parent)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+            | Qt.TextInteractionFlag.TextSelectableByKeyboard
+        )
+        self.setCursor(Qt.CursorShape.IBeamCursor)
+
+    def keyPressEvent(self, event):
+        if event.matches(QKeySequence.StandardKey.SelectAll):
+            self.setSelection(0, len(self.text().encode("utf-16-le")) // 2)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event):
+        menu = QMenu(self)
+        copy = menu.addAction(translate("Copy"))
+        copy.setEnabled(self.hasSelectedText())
+        select_all = menu.addAction(translate("Select all"))
+        action = menu.exec(event.globalPos())
+        if action is copy:
+            QApplication.clipboard().setText(self.selectedText())
+        elif action is select_all:
+            self.setSelection(0, len(self.text().encode("utf-16-le")) // 2)
+
+
+class _MessageBubble(_SelectableLabel):
     """Paint the message background with the same smooth corners as controls."""
 
     def __init__(self, text, background):
@@ -138,6 +172,33 @@ class _MessageBubble(QLabel):
         painter.fillPath(_continuous_rect(QRectF(self.rect()), CORNERS.user_message), self._bubble_background)
         painter.end()
         super().paintEvent(event)
+
+
+class _VoiceMessageBubble(QWidget):
+    """Show a recorded waveform and its transcript without audio playback."""
+
+    def __init__(self, text, peaks, background, foreground):
+        super().__init__()
+        self._background = QColor(background)
+        self.setObjectName("voiceMessageBubble")
+        self.setMinimumWidth(220)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(WINDOW.user_message_horizontal, WINDOW.user_message_vertical,
+                                  WINDOW.user_message_horizontal, WINDOW.user_message_vertical)
+        layout.setSpacing(SPACING.related)
+        layout.addWidget(RecordedWaveform(peaks, foreground))
+        label = _SelectableLabel(text if text else translate("Transcribing..."))
+        label.setObjectName("userMessage")
+        label.setWordWrap(True)
+        label.setStyleSheet(f"background: transparent; color: {foreground}; padding: 0;")
+        layout.addWidget(label)
+
+    def paintEvent(self, event):
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillPath(_continuous_rect(QRectF(self.rect()), CORNERS.user_message), self._background)
+        painter.end()
 
 
 class _MessageActionButton(QPushButton):
@@ -233,6 +294,8 @@ class _UserMessage(QWidget):
             self._controls.append(button)
         layout.addWidget(actions)
         self._set_actions_visible(False)
+        if not content.strip():
+            actions.hide()
 
     def sizeHint(self) -> QSize:
         hint = super().sizeHint()
@@ -242,7 +305,7 @@ class _UserMessage(QWidget):
         )
         width = min(
             self.maximumWidth(),
-            max(1, longest_line + 2 * WINDOW.user_message_horizontal + WINDOW.user_message_wrap_allowance),
+            max(self._bubble.minimumWidth(), longest_line + 2 * WINDOW.user_message_horizontal + WINDOW.user_message_wrap_allowance),
         )
         # QLabel's styled text layout can need more width than its font metrics
         # report. Preserve the line count it has at the maximum bubble width.
@@ -711,7 +774,7 @@ class _ActivityToggle(QPushButton):
     def sizeHint(self) -> QSize:
         conversation = self.objectName() == "conversationSection"
         icon_size = WINDOW.conversation_chevron_size if conversation else 16
-        gap = WINDOW.conversation_chevron_gap if conversation else 8
+        gap = WINDOW.conversation_chevron_gap if conversation else WINDOW.activity_chevron_gap
         inset = 8 if conversation else 2
         return QSize(
             inset + self.fontMetrics().horizontalAdvance(self.text()) + gap + icon_size + inset,
@@ -757,7 +820,7 @@ class _ActivityToggle(QPushButton):
             self.text(),
         )
         icon_size = WINDOW.conversation_chevron_size if conversation else 16
-        gap = WINDOW.conversation_chevron_gap if conversation else 8
+        gap = WINDOW.conversation_chevron_gap if conversation else WINDOW.activity_chevron_gap
         painter.translate(inset + text_width + gap + icon_size / 2, self.height() / 2)
         painter.rotate(self._chevron_angle)
         icon = "caret-right-bold" if conversation else "caret-right"
@@ -896,6 +959,7 @@ class _ResizableConversationSidebar(QWidget):
 
     def __init__(self):
         super().__init__()
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setFixedWidth(CONTROL_SIZE.sidebar_default_width)
         self.resize_handle = _SidebarResizeHandle(self)
 
@@ -1411,6 +1475,7 @@ class ResponseWindow(QDialog):
         self._microphone_available = True
         self._pending_requests = []
         self._approval_mode = "ask"
+        self._session_approval = False
         self._activity_records = {}
         self._request_usage_provider = None
         self._activation_gesture_provider = lambda: "double-left-ctrl"
@@ -1419,10 +1484,10 @@ class ResponseWindow(QDialog):
         self._latest_assistant_message = None
         self._approval_card = None
         self._ui_zoom = 1.0
+        self._acrylic_enabled = False
+        self._acrylic_hwnd = None
         self.setObjectName("munshiWindow")
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        if sys.platform == "win32":
-            self.setWindowOpacity(WINDOW.opacity)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, sys.platform != "win32")
         self.setWindowTitle(PRODUCT_NAME)
         self.setWindowIcon(application_icon())
         self.setWindowFlags(
@@ -1540,6 +1605,7 @@ class ResponseWindow(QDialog):
         self.answer_text.setReadOnly(True)
         self.answer_text.hide()
         self.message_scroll = QScrollArea()
+        self._follow_latest = True
         self.message_scroll.setWidgetResizable(True)
         self.message_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.message_body = QWidget()
@@ -1549,8 +1615,12 @@ class ResponseWindow(QDialog):
             SPACING.message_horizontal, SPACING.message_vertical,
             SPACING.message_horizontal, SPACING.message_vertical,
         )
-        self.message_layout.setSpacing(SPACING.message_gap)
+        # Message gaps are inserted explicitly so Activity can sit close to its response.
+        self.message_layout.setSpacing(0)
         self.message_scroll.setWidget(self.message_body)
+        self.message_scroll.verticalScrollBar().actionTriggered.connect(self._on_message_scroll_action)
+        self.message_scroll.verticalScrollBar().sliderMoved.connect(self._on_message_scroll_position)
+        self.message_scroll.verticalScrollBar().rangeChanged.connect(self._on_message_scroll_range)
         layout.addWidget(self.message_scroll, 1)
 
         self.queue_container = _QueueSurface()
@@ -1754,6 +1824,16 @@ class ResponseWindow(QDialog):
             )
         )
         background, panel, border = workspace_surfaces(dark)
+        def surface_color(value: str, alpha: int) -> str:
+            color = QColor(value)
+            return f"rgba({color.red()}, {color.green()}, {color.blue()}, {alpha})"
+
+        acrylic = self._acrylic_enabled
+        chrome_background = surface_color(background, ACRYLIC_SURFACE_ALPHA) if acrylic else background
+        panel_background = surface_color(panel, ACRYLIC_SURFACE_ALPHA) if acrylic else panel
+        page_background = chrome_background
+        sidebar_background = "transparent" if acrylic else background
+        pane_corner = CORNERS.panel if not self._workspace_sidebar.isHidden() else 0
         panel_border = panel_border_color(dark)
         theme = theme_for(dark)
         field, text, muted, hover = theme.field, theme.text, theme.muted, theme.hover
@@ -1765,13 +1845,13 @@ class ResponseWindow(QDialog):
         style = f"""
             QDialog, QWidget {{ color: {text}; font-size: {TYPE.body}px; }}
             QDialog#munshiWindow {{ background: transparent; }}
-            QWidget#workspacePage {{ background: {background};
+            QWidget#workspacePage {{ background: {page_background};
                 border-bottom-left-radius: {window_corner}px;
                 border-bottom-right-radius: {window_corner}px; }}
-            QWidget#conversationSidebar {{ background: {background};
+            QWidget#conversationSidebar {{ background: {sidebar_background};
                 border-bottom-left-radius: {window_corner}px; }}
-            QWidget#conversationPanel {{ background: {panel}; border: 1px solid {panel_border};
-                border-top-left-radius: {CORNERS.panel}px; border-bottom-left-radius: {window_corner}px;
+            QWidget#conversationPanel {{ background: {panel_background}; border: 1px solid {panel_border};
+                border-top-left-radius: {pane_corner}px; border-bottom-left-radius: {window_corner}px;
                 border-bottom-right-radius: {window_corner}px; }}
             QWidget#conversationPanel QLabel, QWidget#conversationMessages,
             QWidget#messageRow, QScrollArea {{ background: transparent; border: none; }}
@@ -1842,7 +1922,7 @@ class ResponseWindow(QDialog):
                 border-radius: {CORNERS.button}px; padding: {SPACING.control_vertical}px {SPACING.control_horizontal}px; }}
             QPushButton:hover {{ background: {hover}; }}
             QPushButton:disabled {{ color: {muted}; }}
-            QWidget#titleBar {{ background: {background};
+            QWidget#titleBar {{ background: {chrome_background};
                 border-top-left-radius: {window_corner}px;
                 border-top-right-radius: {window_corner}px; }}
             QMenuBar {{ background: transparent; color: {muted}; }}
@@ -1870,7 +1950,10 @@ class ResponseWindow(QDialog):
         self.setStyleSheet(
             self._scale_font_sizes(style) + f"\nQMenuBar, QMenuBar::item {{ font-size: {TYPE.body}px; }}"
         )
+        theme_changed = getattr(self, "_dark", dark) != dark
         self._dark = dark
+        if theme_changed and self._acrylic_enabled and self.isVisible():
+            QTimer.singleShot(0, self._refresh_acrylic_backdrop)
         self.set_approval_mode(self._approval_mode)
         for button in self.findChildren(QPushButton, "exampleAction"):
             button.setIcon(self._lucide_icon(button.property("exampleIcon"), muted=True))
@@ -1905,11 +1988,13 @@ class ResponseWindow(QDialog):
             )
         self.queue_scroll.setMaximumHeight(round(180 * self._ui_zoom))
         for button, icon_name in self._title_bar.controls:
+            icon_size = (CONTROL_SIZE.title_bar_maximize_icon_size
+                         if icon_name == "square" else CONTROL_SIZE.title_bar_icon_size)
             if icon_name == "square" and self.isMaximized():
                 icon_name = "copy"
             icon_color = WHITE if button.objectName() == "titleClose" and button.underMouse() else None
             button.setIcon(self._lucide_icon(icon_name, color_override=icon_color))
-            button.setIconSize(QSize(15, 15))
+            button.setIconSize(QSize(icon_size, icon_size))
         self._title_bar.sidebar_button.setIcon(self._lucide_icon("sidebar-simple", muted=True))
         self._title_bar.sidebar_button.setIconSize(QSize(16, 16))
         self.setProperty("lightAppearance", not dark)
@@ -2326,6 +2411,7 @@ class ResponseWindow(QDialog):
             return
         sidebar = self._workspace_sidebar
         sidebar.setVisible(sidebar.isHidden())
+        self._apply_appearance()
         self._refresh_sidebar_tooltip()
 
     def _refresh_sidebar_tooltip(self) -> None:
@@ -2352,6 +2438,8 @@ class ResponseWindow(QDialog):
             self._place_resize_grips()
             if hasattr(self, "_dark"):
                 self._apply_appearance()
+            if sys.platform == "win32" and getattr(self, "_acrylic_hwnd", None):
+                QTimer.singleShot(0, self._refresh_acrylic_backdrop)
 
     @staticmethod
     def _resize_hit_test(x: int, y: int, width: int, height: int, border: int) -> int:
@@ -2498,12 +2586,14 @@ class ResponseWindow(QDialog):
         if mode not in {"ask", "autonomous"}:
             return
         self._approval_mode = mode
+        full_access = mode == "autonomous" or self._session_approval
         self.approval_mode_button.setStyleSheet(
-            f"QPushButton#approvalModeButton {{ color: {feature_color('warning', self._dark)}; }}" if mode == "autonomous" else ""
+            f"QPushButton#approvalModeButton {{ color: {feature_color('warning', self._dark)}; }}" if full_access else ""
         )
-        self.approval_mode_button.setText(
-            translate("Ask for approval" if mode == "ask" else "Full access")
-        )
+        self.approval_mode_button.setText(translate(
+            "Full access for this session" if self._session_approval and mode == "ask"
+            else "Ask for approval" if mode == "ask" else "Full access"
+        ))
         icon_size = round(16 * self._ui_zoom)
         icon_gap = round(4 * self._ui_zoom)
         ratio = self.devicePixelRatioF()
@@ -2512,9 +2602,9 @@ class ResponseWindow(QDialog):
         padded_icon.fill(Qt.GlobalColor.transparent)
         painter = QPainter(padded_icon)
         self._lucide_icon(
-            "hand-palm" if mode == "ask" else "shield-check",
-            muted=mode == "ask",
-            color_override=feature_color("warning", self._dark) if mode == "autonomous" else None,
+            "shield-check" if full_access else "hand-palm",
+            muted=not full_access,
+            color_override=feature_color("warning", self._dark) if full_access else None,
         ).paint(painter, 0, 0, icon_size, icon_size)
         painter.end()
         self.approval_mode_button.setIcon(QIcon(padded_icon))
@@ -2941,13 +3031,41 @@ class ResponseWindow(QDialog):
                 self._native_snap_enabled = True
                 self._native_snap_enabled = enable_snap_frame(hwnd)
                 self._native_snap_hwnd = hwnd if self._native_snap_enabled else None
-            from desktop_agent.platform.windows.window_backdrop import set_title_bar_appearance
+            from desktop_agent.platform.windows.window_backdrop import (
+                prefer_rounded_corners, set_title_bar_appearance,
+            )
+
+            prefer_rounded_corners(hwnd)
 
             set_title_bar_appearance(
                 int(self.winId()),
                 dark=self._dark,
                 caption_color=theme_for(self._dark).sidebar,
             )
+            if self._acrylic_hwnd != hwnd:
+                self._acrylic_hwnd = hwnd
+                self._refresh_acrylic_backdrop()
+
+    def _refresh_acrylic_backdrop(self) -> None:
+        if sys.platform != "win32" or not self.isVisible() or self.isMinimized():
+            return
+        from desktop_agent.platform.windows.window_backdrop import enable_acrylic_backdrop
+
+        enabled = enable_acrylic_backdrop(
+            int(self.winId()), tint_color=theme_for(self._dark).sidebar,
+            tint_alpha=ACRYLIC_TINT_ALPHA,
+        )
+        if enabled != self._acrylic_enabled:
+            self._acrylic_enabled = enabled
+            self._apply_appearance()
+            self._sync_settings_backdrop()
+            self.update()
+
+    def _sync_settings_backdrop(self) -> None:
+        if self._settings_page is None:
+            return
+        self._settings_page.centralWidget().setProperty("acrylicBackdrop", self._acrylic_enabled)
+        self._settings_page._apply_appearance()
 
     def set_settings_view(self, settings: QWidget) -> None:
         """Keep Settings in this window so switching views preserves its geometry."""
@@ -2955,6 +3073,7 @@ class ResponseWindow(QDialog):
         settings.setWindowFlags(Qt.WindowType.Widget)
         self._settings_page = settings
         self._page_stack.addWidget(settings)
+        self._sync_settings_backdrop()
         settings.set_ui_zoom(self._ui_zoom)
         settings.set_sidebar_item_height(self.settings_button.sizeHint().height())
         settings.appearance_combo.currentIndexChanged.connect(self._sync_appearance_choice)
@@ -3028,7 +3147,10 @@ class ResponseWindow(QDialog):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(workspace_surfaces(getattr(self, "_dark", True))[0]))
+        background = QColor(workspace_surfaces(getattr(self, "_dark", True))[0])
+        if self._acrylic_enabled:
+            background.setAlpha(0)
+        painter.setBrush(background)
         radius = 0 if self.isMaximized() or self.isFullScreen() else CORNERS.window
         painter.drawPath(_continuous_rect(QRectF(self.rect()), radius))
 
@@ -3134,7 +3256,7 @@ class ResponseWindow(QDialog):
             return "temporary"
         return self._conversation_history.current_id()
 
-    def begin_activity(self, request_id: str, request_text: str | None = None) -> None:
+    def begin_activity(self, request_id: str, request_text: str | None = None, *, audio_wav: bytes | None = None) -> None:
         """Start a live request trace without changing the conversation database."""
         messages = []
         try:
@@ -3151,6 +3273,9 @@ class ResponseWindow(QDialog):
             "events": [],
             "expanded": True,
             "completed": False,
+            "started_at": monotonic(),
+            "request_text": request_text,
+            "voice_waveform": waveform_peaks(audio_wav) if audio_wav is not None else None,
         }
         self._activity_records.setdefault(conversation, []).append(record)
         if request_text:
@@ -3161,19 +3286,26 @@ class ResponseWindow(QDialog):
         """Receive a completed model response or capture on the UI thread."""
         if not isinstance(payload, dict):
             return
-        for records in self._activity_records.values():
+        for conversation, records in self._activity_records.items():
             record = next((item for item in records if item["request_id"] == request_id), None)
             if record is not None:
+                if payload.get("type") == "transcript":
+                    transcript = payload.get("text")
+                    if not isinstance(transcript, str) or not transcript.strip() or record.get("request_text"):
+                        return
+                    record["request_text"] = transcript
+                    if conversation == self._activity_conversation():
+                        try:
+                            messages = list(self._conversation_history.messages_with_timestamps(conversation)) if self._conversation_history is not None else []
+                        except HistoryStorageError:
+                            messages = []
+                        self._render_messages(messages, activity_conversation=conversation)
+                    return
                 record["events"].append(payload)
                 panel = self._activity_panels.get(request_id)
                 if panel is not None and isValid(panel):
                     self._append_activity_row(panel._activity_content_layout, payload)
-                    QTimer.singleShot(
-                        0,
-                        lambda: self.message_scroll.verticalScrollBar().setValue(
-                            self.message_scroll.verticalScrollBar().maximum()
-                        ),
-                    )
+                    self._schedule_latest_scroll()
                 return
 
     def show_approval_card(self, title: str, detail: str, decide) -> None:
@@ -3196,9 +3328,8 @@ class ResponseWindow(QDialog):
         action.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         action.setStyleSheet(f"font-weight: {TYPE.semibold};")
         layout.addWidget(action)
-        description = QLabel(detail)
+        description = _SelectableLabel(detail)
         description.setTextFormat(Qt.TextFormat.PlainText)
-        description.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         description.setWordWrap(True)
         description.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         description.setObjectName("inlineApprovalDetail")
@@ -3209,21 +3340,20 @@ class ResponseWindow(QDialog):
         deny.setObjectName("denyApproval")
         allow = QPushButton(translate("Allow once"))
         allow.setObjectName("allowApproval")
+        allow_session = QPushButton(translate("Allow all this session"))
+        allow_session.setObjectName("allowApproval")
         deny.clicked.connect(lambda: decide(False))
         allow.clicked.connect(lambda: decide(True))
+        allow_session.clicked.connect(lambda: decide("session"))
         buttons.addWidget(deny)
         buttons.addWidget(allow)
+        buttons.addWidget(allow_session)
         buttons.addStretch(1)
         layout.addLayout(buttons)
         self._approval_card = card
         self.message_layout.insertWidget(max(0, self.message_layout.count() - 1), card)
         card.show()
-        QTimer.singleShot(
-            0,
-            lambda: self.message_scroll.verticalScrollBar().setValue(
-                self.message_scroll.verticalScrollBar().maximum()
-            ),
-        )
+        self._schedule_latest_scroll()
 
     def clear_approval_card(self) -> None:
         card, self._approval_card = self._approval_card, None
@@ -3238,7 +3368,7 @@ class ResponseWindow(QDialog):
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(WINDOW.activity_horizontal, 0, WINDOW.activity_horizontal, WINDOW.activity_bottom)
         layout.setSpacing(SPACING.icon_gap)
-        heading = _ActivityToggle(translate("Activity"), record.get("expanded", True))
+        heading = _ActivityToggle(self._activity_heading(record), record.get("expanded", True))
         layout.addWidget(heading, 0, Qt.AlignmentFlag.AlignLeft)
         content = QWidget()
         content_layout = QVBoxLayout(content)
@@ -3259,6 +3389,15 @@ class ResponseWindow(QDialog):
         self._activity_panels[record["request_id"]] = panel
         return panel
 
+    @staticmethod
+    def _activity_heading(record) -> str:
+        if not record.get("completed") or "elapsed_seconds" not in record:
+            return translate("Activity")
+        seconds = max(0, int(record["elapsed_seconds"]))
+        minutes, seconds = divmod(seconds, 60)
+        duration = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
+        return translate("Worked for {duration}", duration=duration)
+
     def finish_activity(self, request_id: str | None) -> None:
         """Collapse a completed stream once while preserving later user choices."""
         if not request_id:
@@ -3269,6 +3408,7 @@ class ResponseWindow(QDialog):
                 if record.get("completed"):
                     return
                 record["completed"] = True
+                record["elapsed_seconds"] = max(0, monotonic() - record.get("started_at", monotonic()))
                 if self._request_usage_provider is not None:
                     try:
                         usage = self._request_usage_provider(request_id)
@@ -3282,6 +3422,9 @@ class ResponseWindow(QDialog):
                 record["expanded"] = False
                 panel = self._activity_panels.get(request_id)
                 if panel is not None and isValid(panel):
+                    panel._activity_toggle.setText(self._activity_heading(record))
+                    panel._activity_toggle.setAccessibleName(panel._activity_toggle.text())
+                    panel._activity_toggle.updateGeometry()
                     panel._activity_toggle.setChecked(False)
                 return
 
@@ -3292,7 +3435,7 @@ class ResponseWindow(QDialog):
             if not text:
                 return
             layout._last_screenshot_stack = None
-            label = QLabel(text)
+            label = _SelectableLabel(text)
             label.setObjectName("messageRole")
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setWordWrap(True)
@@ -3319,12 +3462,40 @@ class ResponseWindow(QDialog):
                 if not stack.add_capture(path, label, animate=False, **capture_options):
                     stack.deleteLater()
                     return
-                layout.addWidget(stack, 0, Qt.AlignmentFlag.AlignLeft)
+                group = QWidget()
+                group_layout = QVBoxLayout(group)
+                group_layout.setContentsMargins(0, 0, 0, 0)
+                group_layout.setSpacing(SPACING.micro)
+                heading_row = QHBoxLayout()
+                heading_row.setContentsMargins(2, 0, 0, 0)
+                heading_row.setSpacing(SPACING.compact)
+                icon = QLabel()
+                icon.setPixmap(self._lucide_icon("images", muted=True).pixmap(16, 16))
+                heading_row.addWidget(icon)
+                toggle = _ActivityToggle(translate("Viewed an image"), True)
+                heading_row.addWidget(toggle)
+                heading_row.addStretch(1)
+                group_layout.addLayout(heading_row)
+                branch = QWidget()
+                branch.setObjectName("activityImageBranch")
+                branch.setStyleSheet(f"QWidget#activityImageBranch {{ border-left: 1px solid {theme_for(self._dark).panel_border}; }}")
+                branch_layout = QHBoxLayout(branch)
+                branch_layout.setContentsMargins(12, 0, 0, 0)
+                branch_layout.addWidget(stack, 0, Qt.AlignmentFlag.AlignLeft)
+                branch_layout.addStretch(1)
+                group_layout.addWidget(branch)
+                toggle.toggled.connect(branch.setVisible)
+                layout.addWidget(group)
                 layout._last_screenshot_stack = stack
+                layout._last_screenshot_toggle = toggle
+                layout._screenshot_count = 1
             else:
-                stack.add_capture(
+                added = stack.add_capture(
                     path, label, animate=animate and not reduce_motion(), **capture_options
                 )
+                if added:
+                    layout._screenshot_count += 1
+                    layout._last_screenshot_toggle.setText(translate("Viewed {count} images", count=layout._screenshot_count))
         elif kind in {"model_response", "decision_response"}:
             stage = str(payload.get("stage", "model")).replace("_", " ")
             if kind == "model_response":
@@ -3365,25 +3536,47 @@ class ResponseWindow(QDialog):
             if not output:
                 return
             layout._last_screenshot_stack = None
+            graph = proposed_plan_graph(payload.get("tool_calls")) if kind == "model_response" else None
+            if graph is not None:
+                plan_toggle = _ActivityToggle(translate("Proposed plan"), False)
+                plan_content = QWidget()
+                plan_layout = QVBoxLayout(plan_content)
+                plan_layout.setContentsMargins(12, 0, 0, 0)
+                plan_layout.setSpacing(SPACING.related)
+                note = _SelectableLabel(translate("Proposed paths may change; they are not proof of execution."))
+                note.setObjectName("messageRole")
+                note.setWordWrap(True)
+                plan_layout.addWidget(note)
+                view = PlanGraphView(graph, self._dark)
+                scroll = QScrollArea()
+                scroll.setObjectName("proposedPlanGraph")
+                scroll.setWidgetResizable(True)
+                scroll.setFrameShape(QFrame.Shape.NoFrame)
+                scroll.setWidget(view)
+                scroll.setFixedHeight(min(360, view.minimumHeight() + 4))
+                plan_layout.addWidget(scroll)
+                copy_plan = QPushButton(translate("Copy Mermaid"))
+                copy_plan.setObjectName("diagnosticsAction")
+                def copy_mermaid(_checked=False, source=graph.mermaid()):
+                    QApplication.clipboard().setText(source)
+                    self._in_app_toast.show_message(translate("answer.copied"), dark=self._dark)
+                copy_plan.clicked.connect(copy_mermaid)
+                plan_layout.addWidget(copy_plan, 0, Qt.AlignmentFlag.AlignLeft)
+                plan_content.hide()
+                plan_toggle.toggled.connect(plan_content.setVisible)
+                layout.addWidget(plan_toggle, 0, Qt.AlignmentFlag.AlignLeft)
+                layout.addWidget(plan_content)
             text = json.dumps(output, ensure_ascii=False, indent=2, default=str)
-            if len(text) > 12000:
-                text = text[:12000] + "\n" + translate("... See diagnostics for the full response.")
-            toggle = QPushButton(translate("Model response - {stage}", stage=stage))
-            toggle.setCheckable(True)
-            toggle.setObjectName("activityToggle")
+            toggle = _ActivityToggle(translate("Model response - {stage}", stage=stage), False)
             detail = QPlainTextEdit()
             detail.setReadOnly(True)
             detail.setPlainText(text)
             detail.setMaximumHeight(180)
             detail.setStyleSheet("QPlainTextEdit { background: transparent; border: none; }")
-            surface = _ActivityResponseSurface(self._dark)
-            surface_layout = QVBoxLayout(surface)
-            surface_layout.setContentsMargins(10, 10, 10, 10)
-            surface_layout.addWidget(detail)
-            surface.hide()
-            toggle.toggled.connect(surface.setVisible)
+            detail.hide()
+            toggle.toggled.connect(detail.setVisible)
             layout.addWidget(toggle, 0, Qt.AlignmentFlag.AlignLeft)
-            layout.addWidget(surface)
+            layout.addWidget(detail)
         elif kind == "event":
             event = payload.get("event")
             if event == "approval_requested":
@@ -3396,11 +3589,28 @@ class ResponseWindow(QDialog):
                 icon = QLabel()
                 size = round(16 * self._ui_zoom)
                 icon.setPixmap(self._lucide_icon("hand-palm", muted=True).pixmap(size, size))
-                label = QLabel(translate("Requested permission"))
+                label = _SelectableLabel(translate("Requested permission"))
                 label.setObjectName("messageRole")
                 row_layout.addWidget(icon)
                 row_layout.addWidget(label)
                 layout.addWidget(row, 0, Qt.AlignmentFlag.AlignLeft)
+                return
+            if event in {"request_planner_tool_completed", "visual_ocr_observation_completed"}:
+                if payload.get("tool") not in {"recognize_window_text", "recognize_snapshot_text", "recognize_snapshots_text"} or payload.get("success") is False or payload.get("status") == "error":
+                    return
+                layout._last_screenshot_stack = None
+                row = QWidget()
+                row_layout = QHBoxLayout(row)
+                row_layout.setContentsMargins(2, 0, 0, 0)
+                row_layout.setSpacing(SPACING.compact)
+                icon = QLabel()
+                icon.setPixmap(self._lucide_icon("scan-text", muted=True).pixmap(16, 16))
+                label = _SelectableLabel(translate("Ran OCR on image"))
+                label.setObjectName("messageRole")
+                row_layout.addWidget(icon)
+                row_layout.addWidget(label)
+                row_layout.addStretch(1)
+                layout.addWidget(row)
                 return
             if event == "planner_tool_choice_explained":
                 text = str(payload.get("explanation", ""))
@@ -3413,14 +3623,21 @@ class ResponseWindow(QDialog):
             else:
                 return
             layout._last_screenshot_stack = None
-            label = QLabel(text)
+            label = _SelectableLabel(text)
             label.setObjectName("messageRole")
             label.setWordWrap(True)
             layout.addWidget(label)
 
     def _render_messages(self, messages, *, activity_conversation=None) -> None:
+        previous_scroll = self.message_scroll.verticalScrollBar().value()
         conversation = activity_conversation or self._activity_conversation()
         records = self._activity_records.get(conversation, [])
+        messages = list(messages)
+        for record in records:
+            text = record.get("request_text")
+            position = record["position"]
+            if (text or record.get("voice_waveform") is not None) and (position >= len(messages) or tuple(messages[position][:2]) != ("user", text or "")):
+                messages.insert(min(position, len(messages)), ("user", text or "", None))
         self._activity_panels.clear()
         self._latest_assistant_message = None
         self._empty_activation_hint = None
@@ -3443,6 +3660,7 @@ class ResponseWindow(QDialog):
             hint.set_gesture(self._activation_gesture_provider(), self._microphone_available)
             self._empty_activation_hint = hint
             self.message_layout.addWidget(hint, 0, Qt.AlignmentFlag.AlignHCenter)
+            self.message_layout.addSpacing(SPACING.standard)
             examples = _ExampleActions()
             examples.setObjectName("exampleActions")
             examples.setMaximumWidth(820)
@@ -3483,16 +3701,20 @@ class ResponseWindow(QDialog):
             if role == "user":
                 row_layout.addStretch(1)
             background = feature_color("user_message", self._dark)
-            label = _MessageBubble(content, background) if role == "user" else QLabel(content)
-            label.setObjectName("userMessage" if role == "user" else "assistantMessage")
-            if role == "user":
-                foreground = feature_color("user_message_text", self._dark)
+            voice_record = next((record for record in records if role == "user" and record["position"] == index and record.get("voice_waveform") is not None and (record.get("request_text") or "") == content), None)
+            foreground = feature_color("user_message_text", self._dark)
+            if voice_record is not None:
+                label = _VoiceMessageBubble(content, voice_record["voice_waveform"], background, foreground)
+            else:
+                label = _MessageBubble(content, background) if role == "user" else _SelectableLabel(content)
+                label.setObjectName("userMessage" if role == "user" else "assistantMessage")
+            if role == "user" and voice_record is None:
                 label.setStyleSheet(
                     f"background: transparent; color: {foreground}; padding: {WINDOW.user_message_vertical}px {WINDOW.user_message_horizontal}px;"
                 )
-            label.setTextFormat(Qt.TextFormat.PlainText)
-            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            label.setWordWrap(True)
+            if isinstance(label, QLabel):
+                label.setTextFormat(Qt.TextFormat.PlainText)
+                label.setWordWrap(True)
             if role != "user":
                 label.setMaximumWidth(
                     min(680, max(150, self.fontMetrics().horizontalAdvance(content) + 40))
@@ -3518,6 +3740,7 @@ class ResponseWindow(QDialog):
             if role != "user":
                 row_layout.addStretch(1)
             self.message_layout.addWidget(row)
+            self.message_layout.addSpacing(SPACING.message_gap)
         for record in records:
             if record["request_id"] not in inserted:
                 self.message_layout.addWidget(self._activity_panel(record))
@@ -3525,14 +3748,34 @@ class ResponseWindow(QDialog):
             self.message_layout.addWidget(self._approval_card)
             self._approval_card.show()
         self.message_layout.addStretch(1)
-        from PySide6.QtCore import QTimer
+        if self._follow_latest:
+            self._schedule_latest_scroll()
+        else:
+            QTimer.singleShot(0, lambda: self._restore_message_scroll(previous_scroll))
 
-        QTimer.singleShot(
-            0,
-            lambda: self.message_scroll.verticalScrollBar().setValue(
-                self.message_scroll.verticalScrollBar().maximum()
-            ),
-        )
+    def _on_message_scroll_action(self, _action) -> None:
+        self._on_message_scroll_position(self.message_scroll.verticalScrollBar().sliderPosition())
+
+    def _on_message_scroll_position(self, position: int) -> None:
+        bar = self.message_scroll.verticalScrollBar()
+        self._follow_latest = position >= bar.maximum() - 2
+
+    def _on_message_scroll_range(self, _minimum: int, _maximum: int) -> None:
+        self._schedule_latest_scroll()
+
+    def _schedule_latest_scroll(self) -> None:
+        if self._follow_latest:
+            QTimer.singleShot(0, self._scroll_to_latest)
+
+    def _scroll_to_latest(self) -> None:
+        if self._follow_latest:
+            bar = self.message_scroll.verticalScrollBar()
+            bar.setValue(bar.maximum())
+
+    def _restore_message_scroll(self, position: int) -> None:
+        if not self._follow_latest:
+            bar = self.message_scroll.verticalScrollBar()
+            bar.setValue(min(position, bar.maximum()))
 
     def _select_conversation(self, current, _previous) -> None:
         if current is not None and self._conversation_history is not None:

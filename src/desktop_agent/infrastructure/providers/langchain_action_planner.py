@@ -1408,6 +1408,12 @@ class LangChainActionPlanner:
                             if key not in omitted_plan_fields
                         }
                     local_plan_error = _request_route_feedback(arguments)
+                    if local_plan_error is None:
+                        try:
+                            _RequestPlanningResponse.model_validate(arguments)
+                        except ValidationError as exc:
+                            local_plan_error = _plan_validation_feedback(exc)
+                            local_plan_error["error_code"] = "request_plan_schema_invalid"
                     if (
                         local_plan_error is None
                         and isinstance(arguments, dict)
@@ -1467,6 +1473,7 @@ class LangChainActionPlanner:
                                             "Write all internal descriptions in plain ASCII English. "
                                             "For clarify, provide clarification_question and omit local_plan. "
                                             "For hybrid, provide a "
+                                            "nonempty target_description and success_message, and a "
                                             "connected, schema-valid local graph. It must perform at "
                                             "least one local observation before any visual_fallback. "
                                             "The initial planner cannot choose a visual-only route. "

@@ -19,7 +19,7 @@ _SPECIALIST_GROUPS = {
     ),
     "keyboard": (
         "use a keyboard shortcut or enter text in an app",
-        frozenset({"press_keys", "sequence_press_keys", "sequence_type_text"}),
+        frozenset({"press_keys", "sequence_press_keys", "sequence_type_text", "sequence_replace_document_text", "sequence_append_document_text"}),
     ),
     "window_layout": (
         "move, resize, or minimize windows as part of the requested outcome",
@@ -128,6 +128,7 @@ _REQUEST_CORE_TOOLS = frozenset(
         "activate_window",
         "inspect_point",
         "recognize_window_text",
+        "read_focused_document",
         "wait",
     }
 )

@@ -41,7 +41,7 @@ _DECISION_MATCH_REFERENCE = re.compile(
 )
 _INTERACTION_CAPABILITIES = frozenset({"pointer_input", "keyboard_input", "text_input"})
 _SYSTEM_CONTROL_ACTIONS = frozenset({"sequence_system_pointer", "sequence_system_text"})
-_FOCUS_VALIDATED_ACTIONS = frozenset({"sequence_press_keys"})
+_FOCUS_VALIDATED_ACTIONS = frozenset({"sequence_press_keys", "sequence_replace_document_text", "sequence_append_document_text"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -726,6 +726,11 @@ class ConditionalPlanExecutor:
                     "status": "ok",
                     "result": result_data,
                 }
+                if step.tool_name in {"sequence_replace_document_text", "sequence_append_document_text"} and result_data.get("verified") is not True:
+                    # Input occurred, but the resulting document could not be proven.
+                    # Stop rather than retrying a potentially completed mutation.
+                    payload["input_may_be_partial"] = True
+                    payload["characters_sent"] = result_data.get("characters_sent")
             except UserInterruptedPointerMove:
                 if resolver is not None:
                     resolver.discard(decision_job, "interrupted")
@@ -757,7 +762,7 @@ class ConditionalPlanExecutor:
                     payload["effect_unconfirmed"] = (
                         getattr(execution_context, "pointer_dispatch_started", True) is not False
                     )
-                if step.tool_name in {"sequence_type_text", "sequence_press_keys"}:
+                if step.tool_name in {"sequence_type_text", "sequence_press_keys", "sequence_replace_document_text", "sequence_append_document_text"}:
                     from desktop_agent.application.sequence_tools import SequenceInputNotStarted
 
                     count = getattr(exc, "characters_sent", None)

@@ -79,6 +79,7 @@ class TextEditMode(StrEnum):
     UPDATE = "update"
     APPEND = "append"
     PREPEND = "prepend"
+    REPLACE_SELECTION = "replace_selection"
 
 
 @dataclass(frozen=True, slots=True)

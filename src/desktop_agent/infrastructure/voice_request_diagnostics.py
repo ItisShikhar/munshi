@@ -125,6 +125,8 @@ class LocalVoiceRequestDiagnostics:
             "conditional_plan_repair_requested",
             "screenshot_target_planning_failed",
             "approval_requested",
+            "request_planner_tool_completed",
+            "visual_ocr_observation_completed",
         }:
             self._publish_activity(request_id, {"type": "event", "event": event, **details})
 
@@ -407,7 +409,24 @@ class LocalVoiceRequestDiagnostics:
 
     def save_transcript(self, request_id: str, transcript: str) -> Path | None:
         """Save the user's transcribed request as a UTF-8 local diagnostic artifact."""
+        if transcript.strip():
+            self._publish_activity(request_id, {"type": "transcript", "text": transcript})
         return self._save_text_artifact(request_id, "transcript.txt", transcript)
+
+    def queue_audio_recording(self, request_id: str, audio_wav: bytes) -> bool:
+        """Queue the captured WAV only for a request with local diagnostics enabled."""
+        with self._storage_lock:
+            if not self._recording(request_id):
+                return False
+            recording = bytes(audio_wav)
+
+            def write() -> None:
+                if not self._recording(request_id):
+                    return
+                (self._request_directory(request_id) / "audio.wav").write_bytes(recording)
+                self.record_event(request_id, "audio_recording_saved", byte_count=len(recording))
+
+            return self.queue_artifact(request_id, write)
 
     def save_answer(self, request_id: str, answer: str) -> Path | None:
         """Save the model's answer as a UTF-8 local diagnostic artifact."""

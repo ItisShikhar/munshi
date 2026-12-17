@@ -10,6 +10,31 @@ from desktop_agent.domain.settings import AppSettings
 
 
 class ActionApprovalGateTests(unittest.TestCase):
+    def test_session_approval_survives_requests_and_can_be_revoked(self):
+        calls, changes = [], []
+        cancelled = Event()
+        gate = ActionApprovalGate(lambda: "ask", lambda *args: (calls.append(args) or "session", 42),
+                                  cancelled, restore_focus=lambda _: True, session_changed=changes.append)
+        gate.require("Click", "First")
+        gate.require("Type", "Second")
+        cancelled.set()
+        cancelled.clear()
+        gate.require("Click", "Next request")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(changes, [True])
+        gate.reset_session()
+        gate.require("Click", "After reset")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(changes, [True, False, True])
+
+    def test_failed_focus_restore_never_grants_session(self):
+        changes = []
+        gate = ActionApprovalGate(lambda: "ask", lambda *args: ("session", 42), Event(),
+                                  restore_focus=lambda _: False, session_changed=changes.append)
+        with self.assertRaises(UserInterruptedPointerMove):
+            gate.require("Click", "Button")
+        self.assertEqual(changes, [])
+
     def test_default_requires_approval_and_restores_focus(self):
         self.assertEqual(AppSettings().approval_mode, "ask")
         calls = []

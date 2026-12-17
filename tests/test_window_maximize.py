@@ -1,6 +1,7 @@
 """Regression tests for the native Snap-compatible maximize button."""
 
 import os
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -10,7 +11,6 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from desktop_agent.ui.response_window import ResponseWindow
-from desktop_agent.ui.design_tokens import WINDOW
 
 
 class WindowMaximizeTests(unittest.TestCase):
@@ -58,12 +58,27 @@ class WindowMaximizeTests(unittest.TestCase):
             self.assertFalse(button.isDown())
 
     def test_translucency_and_maximized_state_are_preserved(self):
-        self.assertTrue(self.window.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground))
-        self.assertAlmostEqual(self.window.windowOpacity(), WINDOW.opacity, delta=0.01)
+        self.assertEqual(
+            self.window.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground),
+            sys.platform != 'win32',
+        )
+        self.assertEqual(self.window.windowOpacity(), 1.0)
         self.window._toggle_maximize()
         self.assertTrue(self.window.isMaximized())
         self.window._toggle_maximize()
         self.assertFalse(self.window.isMaximized())
+
+    def test_acrylic_uses_opaque_controls_and_falls_back_to_solid(self):
+        with patch('desktop_agent.platform.windows.window_backdrop.enable_acrylic_backdrop', return_value=True):
+            self.window._refresh_acrylic_backdrop()
+        self.assertTrue(self.window._acrylic_enabled)
+        self.assertEqual(self.window.windowOpacity(), 1.0)
+        self.assertIn('background: rgba(', self.window.styleSheet())
+
+        with patch('desktop_agent.platform.windows.window_backdrop.enable_acrylic_backdrop', return_value=False):
+            self.window._refresh_acrylic_backdrop()
+        self.assertFalse(self.window._acrylic_enabled)
+        self.assertEqual(self.window.windowOpacity(), 1.0)
 
 
 if __name__ == '__main__':

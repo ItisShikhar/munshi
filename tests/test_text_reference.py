@@ -67,6 +67,24 @@ class TextReferenceTests(unittest.TestCase):
         self.assertEqual(plan.prepared_text, content)
         self.assertEqual(plan.original_request, request)
 
+    def test_planner_repairs_missing_hybrid_success_message(self):
+        class Empty(BaseModel):
+            pass
+        registry = ToolRegistry()
+        registry.register(ToolDefinition("inspect", "Inspect", Empty, Empty, lambda *_: Empty(), planning_safe=True, conditional_plan_safe=True))
+        planner = LangChainActionPlanner()
+        planner.set_tool_registry(registry)
+        args = {"execution_strategy": "hybrid", "target_description": "Read the document",
+                "success_message": None,
+                "local_plan": {"ocr_strategy": "ocr_first", "steps": [{"step_id": "inspect", "tool_name": "inspect", "arguments": "{}", "otherwise": "visual_fallback"}]}}
+        def response(value):
+            return SimpleNamespace(tool_calls=[{"name": "submit_task_plan", "id": "call-1", "args": value}],
+                                   invalid_tool_calls=[], response_metadata={}, usage_metadata={})
+        with patch.object(planner, "_model", return_value=object()), patch.object(planner, "_bind_tools", return_value=object()), patch.object(planner, "_invoke", side_effect=[response(args), response({**args, "success_message": "Done"})]) as invoke:
+            plan = planner.plan_request("Inspect the document", "key", "model")
+        self.assertEqual(plan.success_message, "Done")
+        self.assertEqual(invoke.call_count, 2)
+
     def test_visual_planner_resolves_reference_without_repeating_text(self):
         content = "Start here\nabc\tdef\nFinish here"
         request = "Please type: " + content

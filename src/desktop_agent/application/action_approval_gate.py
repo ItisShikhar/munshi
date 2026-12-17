@@ -1,6 +1,6 @@
 """Enforce the selected approval mode before desktop side effects."""
 
-from threading import Lock, local
+from threading import Event, Lock, local
 
 from desktop_agent.application.errors import UserInterruptedPointerMove
 from desktop_agent.domain.action_approval import (
@@ -15,7 +15,7 @@ from desktop_agent.domain.action_approval import (
 class ActionApprovalGate:
     """Serialize decisions and stop the request when an action is denied."""
 
-    def __init__(self, mode_provider, ask, cancel_event, restore_focus=None, audit=None) -> None:
+    def __init__(self, mode_provider, ask, cancel_event, restore_focus=None, audit=None, session_changed=None) -> None:
         self._mode_provider = mode_provider
         self._ask = ask
         self._cancel_event = cancel_event
@@ -23,6 +23,15 @@ class ActionApprovalGate:
         self._audit = audit
         self._lock = Lock()
         self._local = local()
+        self._session_allowed = Event()
+        self._session_changed = session_changed
+
+    def reset_session(self) -> None:
+        """Return to the saved approval mode without changing the setting."""
+        if self._session_allowed.is_set():
+            self._session_allowed.clear()
+            if self._session_changed is not None:
+                self._session_changed(False)
 
     def require(self, title: str, detail: str) -> None:
         if getattr(self._local, "restoring_focus", False):
@@ -40,6 +49,9 @@ class ActionApprovalGate:
         try:
             if self._cancel_event.is_set():
                 raise UserInterruptedPointerMove("The request was cancelled.")
+            if self._session_allowed.is_set():
+                self._record("approval_session_allowed", title)
+                return
             self._record("approval_requested", title)
             try:
                 accepted, previous_foreground = self._ask(title, detail, self._cancel_event)
@@ -65,6 +77,10 @@ class ActionApprovalGate:
                     self._cancel_event.set()
                     raise UserInterruptedPointerMove("The target window could not be restored.")
             self._record("approval_granted", title)
+            if accepted == "session":
+                self._session_allowed.set()
+                if self._session_changed is not None:
+                    self._session_changed(True)
         finally:
             self._lock.release()
 

@@ -14,12 +14,13 @@ class _PendingApproval:
     cancel_event: Event
     foreground: object
     done: Event = field(default_factory=Event)
-    accepted: bool = False
+    accepted: bool | str = False
 
 
 class ActionApprovalPrompt(QObject):
     _requested = Signal(object)
     _dismiss_requested = Signal(object)
+    session_changed = Signal(bool)
 
     def __init__(self, window, foreground_provider, sound_enabled_provider=None) -> None:
         super().__init__(window)
@@ -69,11 +70,11 @@ class ActionApprovalPrompt(QObject):
         except Exception:
             self._finish(request, False)
 
-    def _decide(self, accepted: bool) -> None:
+    def _decide(self, accepted: bool | str) -> None:
         if self._current is not None:
             self._finish(self._current, accepted)
 
-    def _finish(self, request, accepted: bool) -> None:
+    def _finish(self, request, accepted: bool | str) -> None:
         if self._current is not request:
             return
         self._current = None
@@ -88,7 +89,7 @@ class ActionApprovalPrompt(QObject):
             elif not was_active:
                 self._window.lower()
         if not request.done.is_set():
-            request.accepted = accepted and not request.cancel_event.is_set()
+            request.accepted = accepted if not request.cancel_event.is_set() else False
             request.done.set()
 
     @Slot(object)

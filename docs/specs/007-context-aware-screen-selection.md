@@ -20,7 +20,7 @@ Munshi sends the model a small, relevant view of the desktop, even when the rele
 - **CTX-009** Munshi inspects a compact UI Automation summary before using an image when the task asks about controls or text. It uses the screenshot when the semantic information is missing or visual layout matters.
 - **CTX-010** Munshi prefers a window or region crop over a full-display image. Standard-resolution captures use a 1280-pixel long-edge cap; captures whose source long edge exceeds 1920 pixels use a 1920-pixel cap. Aspect ratio is preserved. WebP is preferred with JPEG fallback. Diagnostics record dimensions, MIME type, and encoded byte count for later tuning.
 - **CTX-011** Munshi sends one image for a single-window question, up to two images for an explicit app comparison, and one image per connected display for a broad screen question. It does not compose all monitors into a panorama.
-- **CTX-012** The screenshot stored for diagnostics is the exact image or labeled image set sent to the model. The transcript and answer are saved as separate local text files. Audio and API keys are excluded from diagnostic files, and transcript/answer content is excluded from the event log.
+- **CTX-012** The screenshot stored for diagnostics is the exact image or labeled image set sent to the model. When diagnostics are enabled, captured audio, transcript and answer are saved as separate local files. API keys are excluded from diagnostic files, and transcript/answer content is excluded from the event log.
 
 ## Acceptance criteria
 

@@ -16,6 +16,7 @@ class WindowToolSession:
     early_application: tuple[str, WindowActivation] | None = None
     hovered_identity: tuple[int, int] | None = None
     planner_tool_groups: dict[str, str] = field(default_factory=dict)
+    document_snapshots: dict[str, object] = field(default_factory=dict)
 
     def take_early_application(self, name: str) -> WindowActivation | None:
         early = self.early_application
@@ -30,6 +31,7 @@ class WindowToolSession:
 
     def close(self) -> None:
         self.snapshots.close()
+        self.document_snapshots.clear()
 
     def list_windows(self, *, include_titles: bool = False) -> list[dict[str, object]]:
         result = []

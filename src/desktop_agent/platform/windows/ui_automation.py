@@ -53,6 +53,103 @@ class WindowsUIAutomation:
     _MAX_NODES_TO_INSPECT = 1_800
     _MAX_LABEL_LENGTH = 160
 
+    def document_snapshot(self, identity: tuple[int, int], limit: int) -> tuple[tuple[int, ...], str]:
+        """Read one unambiguous accessible document without activating its window."""
+        if self.foreground_identity() == identity:
+            return self.focused_document_snapshot(identity, limit)
+        from pywinauto import Desktop
+
+        target = Desktop(backend="uia").window(handle=identity[0]).wrapper_object()
+        if int(target.element_info.process_id or 0) != identity[1]:
+            raise ValueError("document_window_changed")
+        candidates = []
+        for index, control in enumerate(target.iter_descendants()):
+            if index >= self._MAX_NODES_TO_INSPECT:
+                raise ValueError("document_search_limit_exceeded")
+            try:
+                info = control.element_info
+                if (str(info.control_type or "") not in {"Edit", "Document", "Pane"}
+                        or int(info.process_id or 0) != identity[1]
+                        or not control.is_visible() or not control.is_enabled()
+                        or bool(info.element.CurrentIsPassword)):
+                    continue
+                text_range = control.iface_text.DocumentRange
+                candidates.append((control, text_range))
+            except Exception:
+                continue
+            if len(candidates) > 1:
+                raise ValueError("document_target_ambiguous")
+        if not candidates:
+            raise ValueError("document_accessibility_unavailable")
+        control, text_range = candidates[0]
+        runtime_id = tuple(control.element_info.element.GetRuntimeId())
+        text = text_range.GetText(limit + 1)
+        if not isinstance(text, str) or len(text) > limit:
+            raise ValueError("document_too_large")
+        if (int(target.element_info.process_id or 0) != identity[1]
+                or tuple(control.element_info.element.GetRuntimeId()) != runtime_id):
+            raise ValueError("document_window_changed")
+        return runtime_id, text
+
+    def focused_document_snapshot(self, identity: tuple[int, int], limit: int) -> tuple[tuple[int, ...], str]:
+        """Read a bounded accessibility document only from the focused target window."""
+        if self.foreground_identity() != identity:
+            raise ValueError("document_window_not_foreground")
+        control = focused_uia_control()
+        info = control.element_info
+        if str(info.control_type or "") not in {"Edit", "Document", "Pane"} or int(info.process_id or 0) != identity[1] or not control.is_enabled():
+            raise ValueError("document_focus_unconfirmed")
+        element = info.element
+        if bool(element.CurrentIsPassword):
+            raise ValueError("document_password_field")
+        runtime_id = tuple(element.GetRuntimeId())
+        text = control.iface_text.DocumentRange.GetText(limit + 1)
+        if not isinstance(text, str) or len(text) > limit:
+            raise ValueError("document_too_large")
+        if self.foreground_identity() != identity or tuple(focused_uia_control().element_info.element.GetRuntimeId()) != runtime_id:
+            raise ValueError("document_focus_changed")
+        return runtime_id, text
+
+    def select_verified_document_text(self, identity, runtime_id, snapshot_text, original):
+        """Select one exact, unchanged span and verify the provider's selection."""
+        from desktop_agent.domain.text_limits import MAX_DOCUMENT_CHARACTERS
+
+        actual_id, current = self.focused_document_snapshot(identity, MAX_DOCUMENT_CHARACTERS)
+        first = current.find(original)
+        if actual_id != runtime_id or current != snapshot_text or first < 0 or current.find(original, first + 1) >= 0:
+            raise ValueError("document_changed_or_target_ambiguous")
+        control = focused_uia_control()
+        match = control.iface_text.DocumentRange.FindText(original, False, False)
+        if match is None or match.GetText(-1) != original:
+            raise ValueError("document_target_unavailable")
+        match.Select()
+        selected = control.iface_text.GetSelection()
+        if selected.Length != 1 or selected.GetElement(0).GetText(-1) != original:
+            raise ValueError("document_selection_unverified")
+        if self.foreground_identity() != identity or tuple(focused_uia_control().element_info.element.GetRuntimeId()) != runtime_id:
+            raise ValueError("document_focus_changed")
+
+    def select_verified_document_end(self, identity, runtime_id, snapshot_text):
+        """Place the caret at the end of an unchanged accessible document."""
+        from desktop_agent.domain.text_limits import MAX_DOCUMENT_CHARACTERS
+
+        actual_id, current = self.focused_document_snapshot(identity, MAX_DOCUMENT_CHARACTERS)
+        if actual_id != runtime_id or current != snapshot_text:
+            raise ValueError("document_changed")
+        control = focused_uia_control()
+        document = control.iface_text.DocumentRange
+        caret = document.Clone()
+        caret.MoveEndpointByRange(0, document, 1)
+        caret.Select()
+        selected = control.iface_text.GetSelection()
+        if selected.Length != 1:
+            raise ValueError("document_caret_unverified")
+        selected_range = selected.GetElement(0)
+        if selected_range.CompareEndpoints(0, document, 1) != 0 or selected_range.CompareEndpoints(1, document, 1) != 0:
+            raise ValueError("document_caret_unverified")
+        if self.foreground_identity() != identity or tuple(focused_uia_control().element_info.element.GetRuntimeId()) != runtime_id:
+            raise ValueError("document_focus_changed")
+
     def __init__(self, diagnostics=None) -> None:
         self._current_controls: dict[str, tuple[object, ControlTarget, tuple[int, int]]] = {}
         self._diagnostics = diagnostics

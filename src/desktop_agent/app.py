@@ -388,7 +388,15 @@ def main() -> int:
         cancel_event,
         restore_focus=restore_approval_foreground,
         audit=record_decision,
+        session_changed=approval_prompt.session_changed.emit,
     )
+    def update_session_approval(enabled):
+        response_window._session_approval = enabled
+        response_window.set_approval_mode(settings_repository.load().approval_mode)
+
+    approval_prompt.session_changed.connect(update_session_approval)
+    response_window.approval_mode_selected.connect(lambda _mode: approval_gate.reset_session())
+    window.approval_mode_saved.connect(lambda _mode: approval_gate.reset_session())
     for device in (pointer_input, text_input, window_manager, ui_observer, task_view_activation):
         setter = getattr(device, "set_action_approval", None)
         if callable(setter):
@@ -456,7 +464,9 @@ def main() -> int:
             gesture_provider=lambda: settings_repository.load().activation_hotkey
         )
         hotkey.activated.connect(request_controller.handle_activation)
-        hotkey.cancelled.connect(request_controller.handle_cancel_activation)
+        hotkey.cancelled.connect(
+            lambda: request_controller.handle_activation() if request_controller.is_busy() else None
+        )
         if hasattr(hotkey, "control_pressed"):
             from desktop_agent.ui.voice_region_selector import VoiceRegionSelector
 

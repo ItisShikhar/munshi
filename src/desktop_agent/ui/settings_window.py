@@ -112,7 +112,7 @@ from desktop_agent.ui.settings_controls import (
 )
 from desktop_agent.ui.surfaces import panel_border_color, workspace_surfaces
 from desktop_agent.ui.theme import (
-    ACRYLIC_PANEL_RGBA, BRAND_BLUE, BRAND_BLUE_HOVER, WHITE, feature_color, render_settings_colors, settings_color,
+    ACRYLIC_PANEL_RGBA, ACRYLIC_SURFACE_ALPHA, BRAND_BLUE, BRAND_BLUE_HOVER, WHITE, feature_color, render_settings_colors, settings_color,
     settings_palette, theme_for,
 )
 from desktop_agent.ui.typography import medium_ui_font
@@ -2071,6 +2071,9 @@ class SettingsWindow(QMainWindow):
         if shell.property("acrylicBackdrop") and self.isWindow():
             # Preserve the contrast between surfaces over a bright backdrop.
             panel = QColor(*ACRYLIC_PANEL_RGBA["dark" if dark else "light"])
+        elif shell.property("acrylicBackdrop"):
+            chrome.setAlpha(ACRYLIC_SURFACE_ALPHA)
+            panel.setAlpha(ACRYLIC_SURFACE_ALPHA)
         shell.set_colors(chrome=chrome, panel=panel, border=border)
         style = render_settings_colors(
             self._settings_style_template

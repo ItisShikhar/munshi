@@ -139,7 +139,7 @@ class WindowsTextInput:
         if callback is not None:
             callback(keys)
 
-    def type_text(self, text: str, *, mode: TextEditMode = TextEditMode.UPDATE) -> int:
+    def type_text(self, text: str, *, mode: TextEditMode = TextEditMode.UPDATE, preflight=None) -> int:
         """Apply request text to the focused field using update, append, or prepend.
 
         Short terms complete in at most 0.5 seconds. Longer input is paced to finish
@@ -151,6 +151,10 @@ class WindowsTextInput:
             raise ValueError("Text input supports line breaks and tabs, but not other control characters.")
 
         self._approve_action("Type text", text)
+        if mode is TextEditMode.REPLACE_SELECTION and preflight is None:
+            raise ValueError("selection_preflight_required")
+        if preflight is not None:
+            preflight()
         self._position_caret(mode)
         duration = (
             self._SHORT_TEXT_DURATION_SECONDS
@@ -261,6 +265,8 @@ class WindowsTextInput:
 
     def _position_caret(self, mode: TextEditMode) -> None:
         """Select existing field text or move to its edge before insertion."""
+        if mode is TextEditMode.REPLACE_SELECTION:
+            return
         if mode is TextEditMode.UPDATE:
             self._send_virtual_key(self._VK_CONTROL, key_up=False)
             try:

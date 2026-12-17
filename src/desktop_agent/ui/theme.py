@@ -10,6 +10,8 @@ WHITE = "#ffffff"
 BLACK = "#000000"
 NAV_OVERLAY_ALPHA = {"dark": (16, 24), "light": (12, 22)}
 ACRYLIC_PANEL_RGBA = {"dark": (17, 16, 15, 234), "light": (238, 235, 231, 225)}
+ACRYLIC_SURFACE_ALPHA = 217
+ACRYLIC_TINT_ALPHA = 128
 
 @dataclass(frozen=True)
 class Theme:

@@ -211,8 +211,19 @@ class VoiceRequestController(QObject):
     @Slot()
     def handle_cancel_activation(self) -> None:
         """Cancel preparation or recording when the cancel gesture is used."""
-        if self._state in {InteractionState.PREPARING, InteractionState.LISTENING}:
-            self.handle_activation()
+        if self._state is InteractionState.PREPARING:
+            self._auto_run_queue = False
+            self._record_diagnostic("cancel_requested", stage="preflight")
+            self._state = InteractionState.CANCELLING
+            self._sync_request_ui()
+        elif self._state is InteractionState.LISTENING:
+            self._auto_run_queue = False
+            self._record_diagnostic("cancel_requested", stage="microphone")
+            self._state = InteractionState.CANCELLING
+            self._sync_request_ui()
+            self._response_window.dismiss_voice_capture()
+            if self._capture_worker is not None:
+                self._capture_worker.cancel()
         elif self._state is InteractionState.PROCESSING and self._cancel_event is not None:
             self._auto_run_queue = False
             self._cancel_event.set()
@@ -306,22 +317,20 @@ class VoiceRequestController(QObject):
 
     @Slot()
     def handle_activation(self, *, voice_only: bool = False) -> None:
-        """Start a request, cancel active recording, or ignore a busy activation."""
+        """Start, finish, or cancel a request according to its current state."""
         if self._state is InteractionState.PREPARING:
-            self._auto_run_queue = False
-            self._record_diagnostic("cancel_requested", stage="preflight")
-            self._state = InteractionState.CANCELLING
-            self._sync_request_ui()
+            self.handle_cancel_activation()
             return
 
         if self._state is InteractionState.LISTENING:
-            self._auto_run_queue = False
-            self._record_diagnostic("cancel_requested", stage="microphone")
-            self._state = InteractionState.CANCELLING
-            self._sync_request_ui()
-            self._response_window.dismiss_voice_capture()
-            if self._capture_worker is not None:
-                self._capture_worker.cancel()
+            if self._finishing_recording:
+                self.handle_cancel_activation()
+            else:
+                self.handle_finish_recording()
+            return
+
+        if self._state is InteractionState.PROCESSING:
+            self.handle_cancel_activation()
             return
 
         if self._state is not InteractionState.IDLE:
@@ -549,6 +558,12 @@ class VoiceRequestController(QObject):
             ),
         )
         worker = self._audio_capture_worker_factory(profile.audio_input_device)
+        if callable(getattr(worker, "set_manual_finish", None)):
+            worker.set_manual_finish(
+                self._response_window.isVisible()
+                and not self._response_window.isMinimized()
+                and not self._response_window._hidden_to_tray
+            )
         self._capture_worker = worker
         self._finishing_recording = False
         self._sync_request_ui()
@@ -611,6 +626,9 @@ class VoiceRequestController(QObject):
             self._record_diagnostic("composer_waveform_shown" if visible else "composer_waveform_hidden")
 
     def _on_audio_captured(self, audio_wav: bytes) -> None:
+        if self._state is InteractionState.CANCELLING:
+            self._on_recording_cancelled()
+            return
         if self._state is not InteractionState.LISTENING:
             return
         if self._voice_region_selector is not None:
@@ -631,7 +649,11 @@ class VoiceRequestController(QObject):
         if request_id is None:
             self._finish_cycle()
             return
-        self._response_window.begin_activity(request_id)
+        try:
+            self._diagnostics.queue_audio_recording(request_id, audio_wav)
+        except (OSError, ValueError, RuntimeError):
+            logging.getLogger(__name__).warning("Could not queue audio diagnostics")
+        self._response_window.begin_activity(request_id, audio_wav=audio_wav)
         worker = _ProcessWorker(self._service, profile, audio_wav, request_id)
         self._process_worker = worker
         worker.completed.connect(self._on_request_completed)

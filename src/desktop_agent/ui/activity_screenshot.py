@@ -161,7 +161,7 @@ class ActivityScreenshotStack(QWidget):
     @staticmethod
     def _capture_size(item):
         image_size = item[2].size().scaled(286, 270, Qt.AspectRatioMode.KeepAspectRatio)
-        return QSize(max(150, image_size.width() + 16) + 38, image_size.height() + 36 + 20)
+        return QSize(image_size.width() + 12, image_size.height() + 12)
 
     def _position_navigation(self):
         self.previous.move(self.width() - 79, 14)
@@ -231,8 +231,7 @@ class ActivityScreenshotStack(QWidget):
     def mousePressEvent(self, event):
         if (
             event.button() == Qt.MouseButton.LeftButton
-            and event.position().y() >= 42
-            and event.position().y() < self.height() - 10
+            and event.position().y() >= 0
         ):
             self._animation.stop()
             self._drag_start = event.position().x()
@@ -309,18 +308,19 @@ class ActivityScreenshotStack(QWidget):
             painter.setTransform(transform, True)
         painter.rotate(angle)
         painter.scale(scale, scale)
-        width = self.width() - 38
-        height = self.height() - 20
+        width = self.width() - 12
+        height = self.height() - 12
         rect = QRectF(-width / 2, -height / 2, width, height)
-        painter.setPen(QPen(QColor(feature_color("approval_menu_border", self._dark)), 1))
-        painter.setBrush(QColor(feature_color("screenshot_card", self._dark)))
-        painter.drawPath(_continuous_rect(rect, 13))
+        painter.setClipPath(_continuous_rect(rect, 10))
+        image = item[2]
+        painter.drawPixmap(rect, image, QRectF(image.rect()))
+        painter.fillRect(QRectF(rect.left(), rect.top(), rect.width(), 27), QColor(0, 0, 0, 150))
         header_icon = item[3].pixmap(14, 14)
         painter.drawPixmap(round(rect.left() + 9), round(rect.top() + 7), header_icon)
         caption_font = painter.font()
         caption_font.setPixelSize(TYPE.metadata)
         painter.setFont(caption_font)
-        painter.setPen(QColor(feature_color("screenshot_caption", self._dark)))
+        painter.setPen(QColor("#ffffff"))
         available = max(0, round(width - (115 if self._revealed_count > 1 else 36)))
         label = painter.fontMetrics().elidedText(item[1], Qt.TextElideMode.ElideRight, available)
         painter.drawText(
@@ -328,20 +328,6 @@ class ActivityScreenshotStack(QWidget):
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
             label,
         )
-        image_rect = QRectF(rect.left() + 8, rect.top() + 28, rect.width() - 16, rect.height() - 36)
-        painter.save()
-        painter.setClipPath(_continuous_rect(image_rect, 7))
-        painter.fillRect(image_rect, QColor(feature_color("screenshot_background", self._dark)))
-        image = item[2]
-        size = image.size().scaled(image_rect.size().toSize(), Qt.AspectRatioMode.KeepAspectRatio)
-        target = QRectF(
-            image_rect.center().x() - size.width() / 2,
-            image_rect.center().y() - size.height() / 2,
-            size.width(),
-            size.height(),
-        )
-        painter.drawPixmap(target, image, QRectF(image.rect()))
-        painter.restore()
         painter.restore()
 
     def paintEvent(self, event):
