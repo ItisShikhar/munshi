@@ -50,6 +50,12 @@ class ModelMetadata:
     default_effort: ThinkingEffort
 
 
+@dataclass(frozen=True, slots=True)
+class ModelCompany:
+    name: str
+    logo_icon: str | None
+
+
 _catalog = json.loads(files("desktop_agent.domain").joinpath("model_catalog.json").read_text("utf-8"))
 PROVIDERS = {
     Provider(key): ProviderConfiguration(
@@ -67,6 +73,10 @@ MODEL_METADATA = {
     model_id: ModelMetadata(info["name"], tuple(info["thinking_levels"]), info["default_effort"])
     for model_id, info in _catalog["models"].items()
 }
+MODEL_COMPANIES = {
+    company_id: ModelCompany(info["name"], info["logo_icon"])
+    for company_id, info in _catalog["model_companies"].items()
+}
 TRANSCRIPTION_MODELS = {
     Provider(key): tuple(map(tuple, models)) for key, models in _catalog["transcription_models"].items()
 }
@@ -75,6 +85,12 @@ OPENAI_REFERENCE_PRICES = _catalog["openai_reference_prices"]
 PER_SECOND_AUDIO_MODELS = frozenset(_catalog["per_second_audio_models"])
 MODEL_CAPABILITIES = _catalog["capability_ratings"]
 DECISION_MODELS: tuple[str, ...] = tuple(_catalog["decision_models"])
+
+
+def model_company(model_id: str, provider: str = "") -> ModelCompany | None:
+    """Look up the model author across direct calls and routed model IDs."""
+    namespace, separator, _ = model_id.partition("/")
+    return MODEL_COMPANIES.get((namespace if separator else provider).strip().casefold())
 
 
 def model_metadata(model_id: str) -> ModelMetadata | None:

@@ -19,32 +19,35 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
+    QFont,
+    QFontMetrics,
     QIcon,
     QImage,
     QImageReader,
     QPainter,
     QPen,
     QPixmap,
-    QTransform,
 )
-from PySide6.QtWidgets import QDialog, QFileIconProvider, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDialog, QFileIconProvider, QLabel, QScrollArea, QVBoxLayout, QWidget
 
 from desktop_agent.i18n import translate
-from desktop_agent.ui.design_tokens import CORNERS, SCREENSHOT, TYPE
+from desktop_agent.ui.design_tokens import SCREENSHOT, SPACING, TYPE
 from desktop_agent.ui.motion import SCREENSHOT_TRANSITION_MS, reduce_motion
-from desktop_agent.ui.theme import feature_color
 from desktop_agent.ui.settings_controls import _continuous_rect
+from desktop_agent.ui.tertiary_button import TertiaryButton
+from desktop_agent.ui.theme import BLACK, feature_color, theme_for
 
 
 class ActivityScreenshotStack(QWidget):
-    """Show screenshots as a layered, draggable deck with a caption below."""
+    """Show screenshots as a horizontally stacked, draggable deck."""
 
     def __init__(self, icon_provider, dark=True, parent=None):
         super().__init__(parent)
         self.setObjectName("activityScreenshotStack")
         self.setFixedSize(SCREENSHOT.width, SCREENSHOT.height)
         self._icon_provider = icon_provider
-        self._from_size = self._to_size = self.size()
+        self._card_size = self.size()
+        self._from_size = self._to_size = self._card_size
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAccessibleName(translate("Screenshot"))
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -61,25 +64,17 @@ class ActivityScreenshotStack(QWidget):
         self._animation.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._animation.valueChanged.connect(self._on_animation)
         self._animation.finished.connect(self._show_next_capture)
-        self.previous = QPushButton(self)
-        self.next = QPushButton(self)
+        # The screenshot header has a dark scrim in either app theme.
+        nav_style = dict(dark=True, icon_name="caret-right-bold", icon_size=SCREENSHOT.navigation_icon)
+        self.previous = TertiaryButton("", back_icon=True, parent=self, **nav_style)
+        self.next = TertiaryButton("", parent=self, **nav_style)
         for button, name in (
             (self.previous, "Previous screenshot"),
             (self.next, "Next screenshot"),
         ):
-            glyph = icon_provider("caret-right", muted=True)
-            if button is self.previous:
-                glyph = QIcon(glyph.pixmap(SCREENSHOT.navigation_button, SCREENSHOT.navigation_button).transformed(QTransform().scale(-1, 1)))
-            button.setIcon(glyph)
-            button.setIconSize(QSize(SCREENSHOT.navigation_icon, SCREENSHOT.navigation_icon))
             button.setFixedSize(SCREENSHOT.navigation_button, SCREENSHOT.navigation_button)
             button.setAccessibleName(translate(name))
             button.setToolTip(translate(name))
-            button.setStyleSheet(
-                "QPushButton { background: transparent; border: none; }"
-                f"QPushButton:hover {{ background: {feature_color('screenshot_navigation_hover', self._dark)};"
-                f"border-radius: {CORNERS.menu}px; }}"
-            )
         self._position_navigation()
         self.previous.clicked.connect(lambda: self._select(self._index - 1))
         self.next.clicked.connect(lambda: self._select(self._index + 1))
@@ -161,20 +156,41 @@ class ActivityScreenshotStack(QWidget):
     @staticmethod
     def _capture_size(item):
         image_size = item[2].size().scaled(286, 270, Qt.AspectRatioMode.KeepAspectRatio)
-        return QSize(image_size.width() + 12, image_size.height() + 12)
+        padding = 2 * SCREENSHOT.card_padding
+        return QSize(image_size.width() + padding, image_size.height() + padding)
+
+    def _stack_gutter(self):
+        return min(SCREENSHOT.max_stack_gutter, max(0, self._revealed_count - 1) * SCREENSHOT.stack_peek)
+
+    def _counter_text(self):
+        return f"{self._index + 1}/{self._revealed_count}"
+
+    def _counter_font(self):
+        font = QFont(self.font())
+        font.setPixelSize(SCREENSHOT.counter_font_size)
+        font.setWeight(QFont.Weight(TYPE.bold))
+        return font
 
     def _position_navigation(self):
-        self.previous.move(self.width() - 79, 14)
-        self.next.move(self.width() - 35, 14)
+        button_size = SCREENSHOT.navigation_button
+        padding = SCREENSHOT.card_padding
+        right = self._card_size.width() - padding - SPACING.micro
+        y = padding + (SCREENSHOT.header_height - button_size) // 2
+        counter_width = QFontMetrics(self._counter_font()).horizontalAdvance(self._counter_text())
+        counter_width += 2 * SPACING.micro
+        self.next.move(right - button_size, y)
+        self.previous.move(self.next.x() - counter_width - button_size, y)
+        self._counter_rect = QRectF(self.next.x() - counter_width, y, counter_width, button_size)
 
     def _apply_size(self, size):
-        self.setFixedSize(size)
+        self._card_size = size
+        self.setFixedSize(size.width() + self._stack_gutter(), size.height())
         self._position_navigation()
 
     def _show_next_capture(self):
         if not self._pending_captures or self._drag_start is not None:
             return
-        self._from_size = self.size()
+        self._from_size = self._card_size
         self._index = self._pending_captures.popleft()
         self._to_size = self._capture_size(self._items[self._index])
         self._revealed_count = self._index + 1
@@ -214,7 +230,7 @@ class ActivityScreenshotStack(QWidget):
     def _select(self, index):
         if 0 <= index < self._revealed_count and index != self._index:
             direction = 1 if index > self._index else -1
-            self._from_size = self.size()
+            self._from_size = self._card_size
             self._index = index
             self._to_size = self._capture_size(self._items[index])
             self.setAccessibleDescription(self._items[index][1])
@@ -227,6 +243,7 @@ class ActivityScreenshotStack(QWidget):
         self.next.setVisible(multiple)
         self.previous.setEnabled(self._index > 0)
         self.next.setEnabled(self._index < self._revealed_count - 1)
+        self._position_navigation()
 
     def mousePressEvent(self, event):
         if (
@@ -259,7 +276,7 @@ class ActivityScreenshotStack(QWidget):
             ):
                 self._select(self._index + (-1 if delta > 0 else 1))
             else:
-                self._from_size = self._to_size = self.size()
+                self._from_size = self._to_size = self._card_size
                 self._animate_from(self._offset)
                 if abs(delta) < 5 and self._index >= 0:
                     self._open_capture(self._items[self._index])
@@ -299,35 +316,48 @@ class ActivityScreenshotStack(QWidget):
             return
         super().keyPressEvent(event)
 
-    def _draw_card(self, painter, item, x, y, angle, scale=1.0, perspective=0.0):
+    def _draw_card(self, painter, item, rect, *, front=False):
         painter.save()
-        painter.translate(x, y)
-        if perspective:
-            transform = QTransform()
-            transform.rotate(perspective, Qt.Axis.YAxis)
-            painter.setTransform(transform, True)
-        painter.rotate(angle)
-        painter.scale(scale, scale)
-        width = self.width() - 12
-        height = self.height() - 12
-        rect = QRectF(-width / 2, -height / 2, width, height)
-        painter.setClipPath(_continuous_rect(rect, 10))
+        path = _continuous_rect(rect, SCREENSHOT.card_radius)
+        shadow = path.translated(0, SCREENSHOT.shadow_offset_y)
+        shadow_color = QColor(BLACK)
+        for width, alpha in SCREENSHOT.shadow_strokes:
+            shadow_color.setAlpha(alpha)
+            painter.strokePath(shadow, QPen(shadow_color, width))
+        painter.setClipPath(path)
         image = item[2]
-        painter.drawPixmap(rect, image, QRectF(image.rect()))
-        painter.fillRect(QRectF(rect.left(), rect.top(), rect.width(), 27), QColor(0, 0, 0, 150))
-        header_icon = item[3].pixmap(14, 14)
-        painter.drawPixmap(round(rect.left() + 9), round(rect.top() + 7), header_icon)
-        caption_font = painter.font()
-        caption_font.setPixelSize(TYPE.metadata)
-        painter.setFont(caption_font)
-        painter.setPen(QColor("#ffffff"))
-        available = max(0, round(width - (115 if self._revealed_count > 1 else 36)))
-        label = painter.fontMetrics().elidedText(item[1], Qt.TextElideMode.ElideRight, available)
-        painter.drawText(
-            QRectF(rect.left() + 29, rect.top() + 3, available, 22),
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            label,
+        # Crop to the card during mixed-aspect transitions without stretching pixels.
+        scale = max(rect.width() / image.width(), rect.height() / image.height())
+        source_width, source_height = rect.width() / scale, rect.height() / scale
+        source_rect = QRectF(
+            (image.width() - source_width) / 2, (image.height() - source_height) / 2,
+            source_width, source_height,
         )
+        painter.drawPixmap(rect, image, source_rect)
+        painter.fillRect(
+            QRectF(rect.left(), rect.top(), rect.width(), SCREENSHOT.header_height),
+            QColor(0, 0, 0, 150),
+        )
+        if front:
+            header_icon = item[3].pixmap(14, 14)
+            painter.drawPixmap(round(rect.left() + 9), round(rect.top() + 7), header_icon)
+            caption_font = painter.font()
+            caption_font.setPixelSize(TYPE.metadata)
+            painter.setFont(caption_font)
+            painter.setPen(QColor("#ffffff"))
+            available = (
+                self.previous.x() - SCREENSHOT.card_padding - 29 if self._revealed_count > 1
+                else rect.width() - 36
+            )
+            available = max(0, round(available))
+            label = painter.fontMetrics().elidedText(item[1], Qt.TextElideMode.ElideRight, available)
+            painter.drawText(
+                QRectF(rect.left() + 29, rect.top() + 3, available, 22),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                label,
+            )
+        else:
+            painter.strokePath(path, QPen(QColor(theme_for(self._dark).window_border), 2))
         painter.restore()
 
     def paintEvent(self, event):
@@ -336,37 +366,24 @@ class ActivityScreenshotStack(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        center_x, center_y = self.width() / 2, self.height() / 2
+        inset = SCREENSHOT.card_padding
+        rect = QRectF(inset, inset, self._card_size.width() - 2 * inset, self.height() - 2 * inset)
         behind = [
-            item
-            for index, item in enumerate(self._items[: self._revealed_count])
+            item for index, item in enumerate(self._items[: self._revealed_count])
             if index != self._index
-        ][-2:]
-        for depth, item in enumerate(behind):
-            self._draw_card(
-                painter,
-                item,
-                center_x - 4 + (depth * 5),
-                center_y - (len(behind) - depth) * 3,
-                -3.5 if depth == 0 else 3.5,
-                0.95 + depth * 0.02,
-            )
-        self._draw_card(
-            painter,
-            self._items[self._index],
-            center_x + self._offset,
-            center_y,
-            max(-12.0, min(12.0, self._offset / 8)),
-            perspective=max(-20.0, min(20.0, self._offset / 5)),
-        )
+        ]
+        if behind:
+            gutter = self.width() - self._card_size.width()
+            peek = gutter / len(behind)
+            for depth, item in zip(range(len(behind), 0, -1), behind, strict=True):
+                shrink = 1.0 - SCREENSHOT.stack_scale_step ** depth
+                vertical_inset = rect.height() * shrink / 2
+                # Anchor the right edge so the scale never eats into the peek.
+                card_rect = rect.adjusted(rect.width() * shrink, vertical_inset, 0, -vertical_inset)
+                self._draw_card(painter, item, card_rect.translated(depth * peek, 0))
+        self._draw_card(painter, self._items[self._index], rect.translated(self._offset, 0), front=True)
         if self._revealed_count > 1:
-            font = painter.font()
-            font.setPixelSize(TYPE.tiny)
-            painter.setFont(font)
+            painter.setFont(self._counter_font())
             painter.setPen(QColor(feature_color("screenshot_indicator", self._dark)))
-            painter.drawText(
-                QRectF(self.width() - 54, 15, 20, 26),
-                Qt.AlignmentFlag.AlignCenter,
-                f"{self._index + 1}/{self._revealed_count}",
-            )
+            painter.drawText(self._counter_rect, Qt.AlignmentFlag.AlignCenter, self._counter_text())
         painter.end()

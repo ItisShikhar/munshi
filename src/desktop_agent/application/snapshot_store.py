@@ -61,6 +61,28 @@ class SnapshotStore:
             self._items[snapshot_id] = snapshot
             return snapshot
 
+    def add_window_frame(self, image, bounds, *, identity, dpi):
+        """Keep the latest window snapshot and its derived data when pixels match."""
+        with self._lock:
+            previous = next(
+                (
+                    item for item in reversed(self._items.values())
+                    if item.source == "window" and item.identity == identity
+                ),
+                None,
+            )
+            if (
+                previous is not None
+                and previous.bounds == bounds
+                and previous.dpi == dpi
+                and previous.image.mode == image.mode
+                and previous.image.size == image.size
+                and previous.image.tobytes() == image.tobytes()
+            ):
+                image.close()
+                return previous, True
+            return self.add(image, bounds, source="window", identity=identity, dpi=dpi), False
+
     def copy(self, snapshot_id):
         """Copy pixels under the lock so parallel readers own their images."""
         with self._lock:

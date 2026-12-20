@@ -10,7 +10,7 @@ When available, use continue_with_description if you need more tools or a local 
 
 An entry with click_rejection or the ID in rejected_action already failed local validation. If it is the only suitable target, request_screenshot. Otherwise choose a different suitable entry that can advance the goal.
 
-Point out a requested item with hover. Use clicks to advance the requested task. Use right_click only to open a relevant context menu. For a playback request, assign media_playback only to the action intended to start playback.
+Point out an already identified requested item with a final hover. Use clicks to advance the requested task. Use right_click only to open a relevant context menu. For a playback request, assign media_playback only to the action intended to start playback.
 
 When finish_from_screen_text is available, use it only if the cited entries clearly establish the requested result. A previous action alone is not proof. For a requested value, require a legible value, unit when applicable, and a clear association with its label.
 

@@ -4,6 +4,10 @@
 
 - [ ] Replace the conversation delete text button with an archive icon that moves the conversation to an archive, and show an Archived folder in the sidebar with the archived conversations.
 
+## Post-launch
+
+- [ ] Audit token usage per request and model call. Identify repeated tool schemas, conversation history, and screen evidence. Reduce avoidable tokens and verify task success on representative runs.
+
 ## General-purpose agent architecture
 
 ### Shared tool registry

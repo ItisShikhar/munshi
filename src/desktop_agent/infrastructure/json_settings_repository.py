@@ -42,8 +42,6 @@ class JsonSettingsRepository:
             updates["text_planner_model"] = ""
         if decision:
             updates["decision_model"] = decision
-            if settings.decision_model_for_tool_filtering != "off":
-                updates["decision_model_for_tool_filtering"] = decision
         # A deliberate speed choice is request-scoped; Auto leaves routing unchanged.
         if provider == "openrouter":
             for category in ("conversation", "planner"):

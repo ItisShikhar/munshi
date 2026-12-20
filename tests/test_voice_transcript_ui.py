@@ -198,6 +198,26 @@ class VoiceTranscriptUiTests(unittest.TestCase):
         window._exit_requested = True
         window.close()
 
+    def test_dictation_keeps_a_caret_and_accepts_typing_after_stop(self):
+        window = ResponseWindow()
+        editor = window.request_input
+        window.set_task_active(True, recording=True)
+        window.set_voice_transcript("The calculator")
+        self.assertFalse(editor.textCursor().hasSelection())
+        self.assertEqual(editor.textCursor().position(), len("The calculator"))
+        window.set_voice_transcript("The calculator without shortcuts")
+        self.assertFalse(editor.textCursor().hasSelection())
+        window.set_task_active(False, finishing_recording=True)
+        editor.insertPlainText(" please")
+        window.finish_voice_transcript("Calculator without shortcuts")
+        window.set_task_active(False)
+        self.assertFalse(editor.textCursor().hasSelection())
+        for character in " now":
+            editor.insertPlainText(character)
+        self.assertEqual(editor.toPlainText(), "Calculator without shortcuts please now")
+        window._exit_requested = True
+        window.close()
+
     def test_manual_edits_survive_live_and_final_dictation(self):
         window = ResponseWindow()
         editor = window.request_input

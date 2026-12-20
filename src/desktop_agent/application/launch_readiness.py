@@ -19,8 +19,6 @@ from desktop_agent.application.snapshot_tools import _optional_capture_dpi, _ui_
 from desktop_agent.domain.desktop_action import LaunchReadinessQuestion
 from desktop_agent.domain.screen_capture import CapturedScreen
 
-# Use the same WebP-capable model for both routes so the mode only changes the evidence.
-READINESS_MODEL = "liquid/d1.3-ultra"
 READINESS_QUESTION = (
     "Is the requested control or area ready for the next interaction, OR is the app's initial "
     "interface ready for the user to start interacting with it?"
@@ -204,6 +202,7 @@ class LaunchReadinessProbe:
                             question,
                             mode,
                             job_id=result["job_id"],
+                            model_id=settings.decision_model,
                         )
                     except (OSError, RuntimeError, ValueError, AttributeError, ImportError) as exc:
                         return {**result, "status": "unavailable", "error_type": type(exc).__name__}
@@ -314,7 +313,9 @@ class LaunchReadinessProbe:
                 )
         return observation
 
-    def evaluate(self, capture, image, bounds, question: LaunchReadinessQuestion, mode, *, job_id):
+    def evaluate(
+        self, capture, image, bounds, question: LaunchReadinessQuestion, mode, *, job_id, model_id
+    ):
         """Build one observation and ask one binary question about it."""
         context = {"requested_interaction": question.model_dump(mode="json")}
         started = perf_counter()
@@ -351,7 +352,7 @@ class LaunchReadinessProbe:
         answers = self._client(
             state=state,
             questions={"ready": {"type": "noul", "instructions": _READINESS_INSTRUCTIONS}},
-            model_id=READINESS_MODEL,
+            model_id=model_id,
             job_id=job_id,
             prefetch=False,
             stage="launch_readiness",

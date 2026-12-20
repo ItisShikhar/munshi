@@ -695,18 +695,16 @@ class SettingsWindow(QMainWindow):
         self.decision_models_checkbox = _SettingsSwitch(
             translate("settings.decision_models_enabled")
         )
-        self.decision_models_checkbox.setToolTip(translate("settings.decision_model_help"))
+        self.decision_models_checkbox.setToolTip(translate("settings.ocr_decision_help"))
         provider_form.addRow(self.decision_models_checkbox)
         self.decision_model_combo = SettingsComboBox()
-        self.tool_filter_model_combo = SettingsComboBox()
-        self.tool_filter_model_combo.addItem(translate("Off"), "off")
+        self.tool_filtering_checkbox = _SettingsSwitch(translate("settings.tool_filtering_enabled"))
         for model_id in DECISION_MODELS:
             self.decision_model_combo.addItem(model_id, model_id)
-            self.tool_filter_model_combo.addItem(model_id, model_id)
         self.decision_model_combo.setToolTip(translate("settings.decision_model_help"))
         provider_form.addRow(translate("settings.decision_model"), self.decision_model_combo)
-        self.tool_filter_model_combo.setToolTip(translate("settings.tool_filter_model_help"))
-        provider_form.addRow(translate("settings.tool_filter_model"), self.tool_filter_model_combo)
+        self.tool_filtering_checkbox.setToolTip(translate("settings.tool_filtering_help"))
+        provider_form.addRow(self.tool_filtering_checkbox)
         self.decision_availability_label = QLabel("")
         self.decision_availability_label.setWordWrap(True)
         self.decision_availability_label.hide()
@@ -714,8 +712,6 @@ class SettingsWindow(QMainWindow):
         self._decision_unavailable_generation = {}
         self.decision_model_status.connect(self._decision_model_status_changed)
         self.decision_model_combo.popupOpening.connect(self._refresh_decision_model_availability)
-        self.tool_filter_model_combo.popupOpening.connect(self._refresh_decision_model_availability)
-        self.decision_models_checkbox.toggled.connect(self.decision_model_combo.setEnabled)
         self.planning_model = QLabel("Uses the vision planner model")
         self.planning_model.setToolTip(
             "When a screenshot is needed, Munshi uses the vision planner model "
@@ -1484,16 +1480,15 @@ class SettingsWindow(QMainWindow):
         decision_form = QFormLayout()
         decision_form.addRow("Provider platform", self.decision_provider_combo)
         decision_form.addRow("OpenRouter API key", self.decision_key_input_container)
-        move_rows(provider_form, decision_form, self.decision_availability_label)
+        move_rows(provider_form, decision_form, self.decision_model_combo, self.decision_availability_label)
         ocr_decision_form = QFormLayout()
         move_rows(
             provider_form,
             ocr_decision_form,
             self.decision_models_checkbox,
-            self.decision_model_combo,
         )
         tool_filter_form = QFormLayout()
-        move_rows(provider_form, tool_filter_form, self.tool_filter_model_combo)
+        move_rows(provider_form, tool_filter_form, self.tool_filtering_checkbox)
         provider_form.takeRow(self.token_usage_label)
         page_layouts["Advanced"].addSpacing(_SETTINGS_SECTION_GAP)
         automation_heading = QLabel("Automation")
@@ -1992,10 +1987,7 @@ class SettingsWindow(QMainWindow):
         self._decision_check_inflight = True
         self.decision_availability_label.setText("Checking decision model availability...")
         self.decision_availability_label.show()
-        selected = (
-            self.decision_model_combo.currentData(),
-            self.tool_filter_model_combo.currentData(),
-        )
+        selected = (self.decision_model_combo.currentData(),)
         checker = self._decision_availability_checker
 
         def run():
@@ -2025,13 +2017,11 @@ class SettingsWindow(QMainWindow):
             )
             self._set_decision_model_available(model, True)
         elif event == "fallback":
-            changed = False
-            for combo in (self.decision_model_combo, self.tool_filter_model_combo):
-                if combo.currentData() == model:
-                    index = combo.findData(replacement)
-                    if index >= 0:
-                        combo.setCurrentIndex(index)
-                        changed = True
+            combo = self.decision_model_combo
+            index = combo.findData(replacement)
+            changed = combo.currentData() == model and index >= 0
+            if changed:
+                combo.setCurrentIndex(index)
             self.decision_availability_label.setText(
                 f"{model} has no available provider. Switched to {replacement}."
             )
@@ -2054,19 +2044,19 @@ class SettingsWindow(QMainWindow):
                 self.decision_availability_label.hide()
 
     def _set_decision_model_available(self, model: str, available: bool) -> None:
-        for combo in (self.decision_model_combo, self.tool_filter_model_combo):
-            index = combo.findData(model)
-            if index < 0:
-                continue
-            item = combo.model().item(index)
-            if item is not None:
-                item.setEnabled(available)
-            combo.setItemText(index, model if available else f"{model} (unavailable)")
-            combo.setItemData(
-                index,
-                "" if available else "No available OpenRouter endpoint",
-                Qt.ItemDataRole.ToolTipRole,
-            )
+        combo = self.decision_model_combo
+        index = combo.findData(model)
+        if index < 0:
+            return
+        item = combo.model().item(index)
+        if item is not None:
+            item.setEnabled(available)
+        combo.setItemText(index, model if available else f"{model} (unavailable)")
+        combo.setItemData(
+            index,
+            "" if available else "No available OpenRouter endpoint",
+            Qt.ItemDataRole.ToolTipRole,
+        )
 
     def _restore_decision_model(self, model: str, generation: int) -> None:
         if self._decision_unavailable_generation.get(model) == generation:
@@ -2212,15 +2202,10 @@ class SettingsWindow(QMainWindow):
         self.launch_readiness_attempts.setValue(self._settings.launch_readiness_attempts)
         self.launch_readiness_cycles.setValue(self._settings.launch_readiness_cycles)
         self.decision_models_checkbox.setChecked(self._settings.decision_models_enabled)
-        self.decision_model_combo.setEnabled(self._settings.decision_models_enabled)
         self.decision_model_combo.setCurrentIndex(
             self.decision_model_combo.findData(self._settings.decision_model)
         )
-        self.tool_filter_model_combo.setCurrentIndex(
-            self.tool_filter_model_combo.findData(
-                self._settings.decision_model_for_tool_filtering,
-            )
-        )
+        self.tool_filtering_checkbox.setChecked(self._settings.tool_filtering_enabled)
         for combo, value in (
             (self.openai_reasoning_combo, self._settings.openai_reasoning_effort),
             (self.openai_verbosity_combo, self._settings.openai_verbosity),
@@ -2665,7 +2650,6 @@ class SettingsWindow(QMainWindow):
             self.text_model_combo,
             self.verification_model_combo,
             self.decision_model_combo,
-            self.tool_filter_model_combo,
         )
 
     def _setup_model_details(self):
@@ -2681,7 +2665,7 @@ class SettingsWindow(QMainWindow):
         for combo in self._model_selectors():
             source = (
                 "openrouter"
-                if combo in (self.decision_model_combo, self.tool_filter_model_combo)
+                if combo is self.decision_model_combo
                 else provider
             )
             for index in range(combo.count()):
@@ -2736,7 +2720,7 @@ class SettingsWindow(QMainWindow):
         ids = set()
         for combo in self._model_selectors():
             if (
-                combo not in (self.decision_model_combo, self.tool_filter_model_combo)
+                combo is not self.decision_model_combo
                 and self._selected_provider() != Provider.OPENROUTER
             ):
                 continue
@@ -3100,7 +3084,7 @@ class SettingsWindow(QMainWindow):
                     "openai_programmatic_tools": self.openai_programmatic_checkbox.isChecked(),
                     "decision_models_enabled": self.decision_models_checkbox.isChecked(),
                     "decision_model": self.decision_model_combo.currentData(),
-                    "decision_model_for_tool_filtering": self.tool_filter_model_combo.currentData(),
+                    "tool_filtering_enabled": self.tool_filtering_checkbox.isChecked(),
                     "launch_readiness_mode": self.launch_readiness_combo.currentData(),
                     "launch_readiness_classifier": self.launch_readiness_classifier_combo.currentData(),
                     "launch_readiness_attempts": self.launch_readiness_attempts.value(),

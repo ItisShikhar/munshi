@@ -136,3 +136,4 @@ class VisualTargetProposal:
     screen_icon_label: str | None = None
     screen_icon_label_source: str | None = None
     companion_message: str | None = None
+    finish_after_hover: bool = False

@@ -46,7 +46,7 @@
   },
   "decision_models_enabled": true,
   "decision_model": "liquid/d1.3-ultra",
-  "decisionModelForToolFiltering": "typesafe/jev-1.14",
+  "tool_filtering_enabled": true,
   "tool_filter_min_probability": 0.5,
   "decision_wait_seconds": 3.0,
   "decision_min_probability": 0.75,

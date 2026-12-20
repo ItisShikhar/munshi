@@ -94,9 +94,7 @@ class AppSettings(BaseModel):
     text_verification_models: dict[str, str]
     decision_models_enabled: bool
     decision_model: DecisionModel
-    decision_model_for_tool_filtering: DecisionModel | Literal["off"] = Field(
-        alias="decisionModelForToolFiltering",
-    )
+    tool_filtering_enabled: bool
     tool_filter_min_probability: float = Field(ge=0, le=1)
     decision_wait_seconds: float = Field(ge=0.1, le=5)
     decision_min_probability: float = Field(ge=0.5, le=1)
@@ -174,10 +172,6 @@ class AppSettings(BaseModel):
             return value
         defaults = _copy_default_settings_payload()
         merged = {**defaults, **value}
-        if "decision_model_for_tool_filtering" in merged:
-            merged["decisionModelForToolFiltering"] = merged.pop(
-                "decision_model_for_tool_filtering",
-            )
         raw_limits = value.get("automation_limits")
         if isinstance(raw_limits, dict):
             merged["automation_limits"] = {**defaults["automation_limits"], **raw_limits}
@@ -323,6 +317,9 @@ class AppSettings(BaseModel):
 
         defaults = _copy_default_settings_payload()
         payload = {key: item for key, item in value.items() if key in defaults}
+        # Preserve an explicit Off from older settings without rewriting files on load.
+        if "tool_filtering_enabled" not in payload and value.get("decisionModelForToolFiltering") == "off":
+            payload["tool_filtering_enabled"] = False
         candidate = {**defaults, **payload}
         raw_provider_models = payload.get("provider_models")
         if isinstance(raw_provider_models, dict):

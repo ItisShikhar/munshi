@@ -80,6 +80,8 @@ desktop_agent = [
     "assets/icons/lucide/LICENSE.txt",
     "assets/icons/simple-icons/*.svg",
     "assets/icons/simple-icons/LICENSE.txt",
+    "assets/icons/model-companies/*.svg",
+    "assets/icons/model-companies/LICENSE.txt",
     "assets/models/*.onnx",
     "assets/models/*.npz",
     "assets/models/*-license.txt",

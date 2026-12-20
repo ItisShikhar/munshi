@@ -17,6 +17,16 @@ from desktop_agent.domain.screen_capture import VisualTargetProposal
 from desktop_agent.infrastructure.prompt_templates import render_prompt
 
 
+FinishAfterHover = Annotated[
+    bool,
+    Field(description=(
+        "True only for a final hover that points out the already identified item the user "
+        "asked to find. Include the answer in companion_message. Leave false for hover to "
+        "reveal, inspect, verify an outcome, or prepare a follow-up action."
+    )),
+]
+
+
 class _ScreenTextAction(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -30,6 +40,7 @@ class _ScreenTextAction(BaseModel):
         description="Ranked icon label used to identify this target, when applicable.",
     )
     scroll_amount: Literal["fine", "medium", "coarse"] | None = None
+    finish_after_hover: FinishAfterHover = False
     companion_message: str | None = Field(
         default=None,
         min_length=1,
@@ -256,6 +267,7 @@ def select_screen_map_element(arguments: dict[str, object], screen_text: ScreenT
         description=selected_label[:240],
         companion_message=action.companion_message.strip() if action.companion_message else None,
         action_kind=action.action,
+        finish_after_hover=action.action == "hover" and action.finish_after_hover,
         scroll_amount=(
             (action.scroll_amount or "medium") if action.action.startswith("scroll_") else None
         ),

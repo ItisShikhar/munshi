@@ -474,13 +474,14 @@ def register_snapshot_tools(
                 raise ValueError("window_moved_during_capture")
             if dpi is not None and dpi_reader(identity) != dpi:
                 raise ValueError("window_dpi_changed_during_capture")
-            snapshot = current.snapshots.add(
-                image, bounds, source="window", identity=identity, dpi=dpi
+            snapshot, reused = current.snapshots.add_window_frame(
+                image, bounds, identity=identity, dpi=dpi
             )
         except Exception:
             image.close()
             raise
-        publish_snapshot(snapshot, str(before.get("title") or "App"), identity[1])
+        if not reused:
+            publish_snapshot(snapshot, str(before.get("title") or "App"), identity[1])
         return SnapshotResult(snapshot=metadata(snapshot))
 
     def capture_displays(_args, _context=None):

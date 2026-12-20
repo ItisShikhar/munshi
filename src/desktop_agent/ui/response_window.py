@@ -92,13 +92,13 @@ from desktop_agent.product_metadata import (
 )
 from desktop_agent.i18n import PRODUCT_NAME, available_languages, translate
 from desktop_agent.ui.activity_screenshot import ActivityScreenshotStack
-from desktop_agent.ui.activity_plan import PlanGraphView, proposed_plan_graph
+from desktop_agent.ui.activity_plan import PlanGraphScroll, proposed_plan_graph
 from desktop_agent.ui.recorded_waveform import RecordedWaveform, waveform_peaks
 from desktop_agent.ui.approval_menu import ApprovalMenu
 from desktop_agent.ui.design_tokens import CONTROL_SIZE, CORNERS, SPACING, TOOLTIP, TYPE, WINDOW
 from desktop_agent.ui.design_tokens import POPOVER
 from desktop_agent.ui.flow_layout import WrappingButtonLayout
-from desktop_agent.ui.icons import lucide_icon
+from desktop_agent.ui.icons import lucide_icon, model_icon_name
 from desktop_agent.ui.in_app_toast import InAppToast
 from desktop_agent.ui.motion import CHEVRON_DURATION_MS, PANE_TRANSITION_MS, reduce_motion
 from desktop_agent.ui.pane_transition import paint_pane_frames
@@ -615,12 +615,33 @@ class _ComposerInput(QPlainTextEdit):
         self.document().setDocumentMargin(0)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._transcribing = False
         self._dictation_range: tuple[int, int] | None = None
         self._last_transcript = ""
         self._edited_transcript = ""
         self._dictation_edited = False
         self._updating_dictation = False
         self.document().contentsChange.connect(self._track_dictation_edit)
+
+    def set_transcribing(self, transcribing: bool) -> None:
+        self._transcribing = transcribing
+        self._refresh_placeholder(focused=self.hasFocus())
+
+    def _refresh_placeholder(self, *, focused: bool) -> None:
+        if self._transcribing:
+            # The native placeholder shares the caret's text origin.
+            text = "" if focused else translate("Transcribing…")
+        else:
+            text = translate("Ask Munshi to help with a task...")
+        self.setPlaceholderText(text)
+
+    def focusInEvent(self, event) -> None:
+        super().focusInEvent(event)
+        self._refresh_placeholder(focused=True)
+
+    def focusOutEvent(self, event) -> None:
+        super().focusOutEvent(event)
+        self._refresh_placeholder(focused=False)
 
     def begin_dictation(self) -> None:
         end = self.document().characterCount() - 1
@@ -717,18 +738,53 @@ class _ComposerInput(QPlainTextEdit):
                 text = " " + text
             cursor.setPosition(start)
         cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
-        if cursor.selectedText() == text:
+        current = cursor.selectedText().replace("\u2029", "\n")
+        if current == text:
             return
+
+        # Edit only the changed span. In Qt, cursor offsets count UTF-16 units.
+        prefix = 0
+        for old_char, new_char in zip(current, text):
+            if old_char != new_char:
+                break
+            prefix += 1
+        suffix = 0
+        for old_char, new_char in zip(reversed(current[prefix:]), reversed(text[prefix:])):
+            if old_char != new_char:
+                break
+            suffix += 1
+        change_start = start + len(current[:prefix].encode("utf-16-le")) // 2
+        change_end = end - len(current[len(current) - suffix:].encode("utf-16-le")) // 2
+        replacement = text[prefix:len(text) - suffix]
+
         user_cursor = self.textCursor()
-        user_cursor.setKeepPositionOnInsert(True)
+        position, anchor = user_cursor.position(), user_cursor.anchor()
+        cursor.setPosition(change_start)
+        cursor.setPosition(change_end, QTextCursor.MoveMode.KeepAnchor)
         self._updating_dictation = True
         try:
-            if text:
-                cursor.insertText(text)
+            if replacement:
+                cursor.insertText(replacement)
             else:
                 cursor.removeSelectedText()
-            self._dictation_range = (start, cursor.position())
-            self.setTextCursor(user_cursor)
+            new_end = cursor.position()
+            delta = new_end - change_end
+            self._dictation_range = (start, end + delta)
+
+            def remap(offset: int) -> int:
+                if offset < change_start:
+                    return offset
+                if offset >= change_end:
+                    return offset + delta
+                return new_end
+
+            # Restore a real caret, not a tracked Qt cursor whose anchor can
+            # move independently during insertion.
+            selection_overlaps = min(position, anchor) < change_end and max(position, anchor) > change_start
+            caret = QTextCursor(self.document())
+            caret.setPosition(remap(position) if selection_overlaps else remap(anchor))
+            caret.setPosition(remap(position), QTextCursor.MoveMode.KeepAnchor)
+            self.setTextCursor(caret)
         finally:
             self._updating_dictation = False
 
@@ -953,8 +1009,9 @@ class _ActivityModelDetail(QPlainTextEdit):
 class _ActivityToggle(QPushButton):
     """A compact activity label with a separately positioned animated chevron."""
 
-    def __init__(self, text: str, expanded: bool):
+    def __init__(self, text: str, expanded: bool, *, leading_icon: str | None = None):
         super().__init__(text)
+        self._leading_icon = leading_icon
         self.setObjectName("activityDisclosure")
         self.setCheckable(True)
         self.setChecked(expanded)
@@ -973,8 +1030,10 @@ class _ActivityToggle(QPushButton):
         icon_size = WINDOW.conversation_chevron_size if conversation else 16
         gap = WINDOW.conversation_chevron_gap if conversation else WINDOW.activity_chevron_gap
         inset = 8 if conversation else WINDOW.message_text_horizontal
+        leading_width = icon_size + SPACING.icon_gap if self._leading_icon else 0
         return QSize(
-            inset + self.fontMetrics().horizontalAdvance(self.text()) + gap + icon_size + inset,
+            inset + leading_width + self.fontMetrics().horizontalAdvance(self.text())
+            + gap + icon_size + inset,
             max(28, self.fontMetrics().height() + 8) if conversation else _activity_row_height(self),
         )
 
@@ -1011,12 +1070,18 @@ class _ActivityToggle(QPushButton):
         text_width = self.fontMetrics().horizontalAdvance(self.text())
         conversation = self.objectName() == "conversationSection"
         inset = 8 if conversation else WINDOW.message_text_horizontal
+        icon_size = WINDOW.conversation_chevron_size if conversation else 16
+        if self._leading_icon:
+            _paint_lucide(
+                painter, self._leading_icon, color,
+                QRectF(inset, (self.height() - icon_size) / 2, icon_size, icon_size),
+            )
+            inset += icon_size + SPACING.icon_gap
         painter.drawText(
             QRectF(inset, 0, text_width, self.height()),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
             self.text(),
         )
-        icon_size = WINDOW.conversation_chevron_size if conversation else 16
         gap = WINDOW.conversation_chevron_gap if conversation else WINDOW.activity_chevron_gap
         painter.translate(inset + text_width + gap + icon_size / 2, self.height() / 2)
         painter.rotate(self._chevron_angle)
@@ -1922,7 +1987,7 @@ class ResponseWindow(QDialog):
         self.approval_mode_button.clicked.connect(self._show_approval_menu)
         self.request_input = _ComposerInput()
         composer.editor = self.request_input
-        self.request_input.setPlaceholderText(translate("Ask Munshi to help with a task..."))
+        self.request_input.set_transcribing(self._finishing_recording)
         self.request_input.setFixedHeight(CONTROL_SIZE.composer_input_height)
         self.request_input.setTabChangesFocus(True)
         composer_layout.addWidget(self.request_input)
@@ -2475,7 +2540,7 @@ class ResponseWindow(QDialog):
         self.conversations_toggle.setText(translate("Conversations"))
         self.conversations_toggle.setAccessibleName(translate("Conversations"))
         self.empty_conversations_label.setText(translate("Your conversations will appear here."))
-        self.request_input.setPlaceholderText(translate("Ask Munshi to help with a task..."))
+        self.request_input.set_transcribing(self._finishing_recording)
         self.delete_button.setText(translate("Delete conversation"))
         for name, source in (
             ("emptyTitle", "What can I help you do?"),
@@ -3155,10 +3220,7 @@ class ResponseWindow(QDialog):
         self._stopping = stopping
         self._recording = recording
         self._finishing_recording = finishing_recording
-        self.request_input.setPlaceholderText(
-            translate("Transcribing…") if finishing_recording
-            else translate("Ask Munshi to help with a task...")
-        )
+        self.request_input.set_transcribing(finishing_recording)
         self.voice_waveform._dark = self._dark
         showing_waveform = recording and not finishing_recording
         self.composer_stack.set_recording(showing_waveform)
@@ -3977,21 +4039,15 @@ class ResponseWindow(QDialog):
                 plan_content = QWidget()
                 plan_layout = QVBoxLayout(plan_content)
                 plan_layout.setContentsMargins(
-                    WINDOW.activity_indent + WINDOW.message_text_horizontal, 0, 0, 0
+                    WINDOW.activity_indent + WINDOW.message_text_horizontal,
+                    SPACING.micro, 0, SPACING.related,
                 )
                 plan_layout.setSpacing(SPACING.activity_row_gap)
                 note = _ActivityLabel(translate("Proposed paths may change; they are not proof of execution."))
                 note.setObjectName("messageRole")
                 note.setWordWrap(True)
                 plan_layout.addWidget(note)
-                view = PlanGraphView(graph, self._dark)
-                scroll = QScrollArea()
-                scroll.setObjectName("proposedPlanGraph")
-                scroll.setWidgetResizable(True)
-                scroll.setFrameShape(QFrame.Shape.NoFrame)
-                scroll.setWidget(view)
-                scroll.setFixedHeight(min(360, view.minimumHeight() + 4))
-                plan_layout.addWidget(scroll)
+                plan_layout.addWidget(PlanGraphScroll(graph, self._dark))
                 copy_plan = QPushButton(translate("activity.mermaid_diagram"))
                 copy_plan.setIcon(self._lucide_icon("copy", muted=True))
                 copy_plan.setObjectName("diagnosticsAction")
@@ -4022,7 +4078,11 @@ class ResponseWindow(QDialog):
                                 if type(score) in (int, float):
                                     lines.append(f"  {str(name).replace('_', ' ')}  {score:.1%}")
                 text = "\n".join(lines)
-            toggle = _ActivityToggle(translate("Model response - {stage}", stage=stage), False)
+            toggle = _ActivityToggle(
+                translate("Model response - {stage}", stage=stage),
+                False,
+                leading_icon="git-branch" if kind == "decision_response" else None,
+            )
             branch = QWidget()
             branch_layout = QVBoxLayout(branch)
             branch_layout.setContentsMargins(
@@ -4074,6 +4134,8 @@ class ResponseWindow(QDialog):
                 text = str(payload.get("explanation", ""))
             elif event == "llm_call_started":
                 text = translate("activity.using_model", model=payload.get("model_id", "the model"))
+            elif event == "decision_call_started":
+                text = translate("activity.using_decision_model", model=payload.get("model", ""))
             elif event == "llm_retry_scheduled":
                 text = translate("Retrying the model request...")
             elif event == "llm_call_failed":
@@ -4087,11 +4149,15 @@ class ResponseWindow(QDialog):
             label.setWordWrap(True)
             icon_name = {
                 "pointer_resumed": "play",
-                "llm_call_started": "git-branch",
+                "decision_call_started": "git-branch",
                 "llm_retry_scheduled": "arrow-clockwise",
                 "llm_call_failed": "x",
                 "planner_tool_choice_explained": "arrow-elbow-down-right",
             }.get(event)
+            if event == "llm_call_started":
+                icon_name = model_icon_name(
+                    payload.get("model_id") or "", payload.get("provider") or ""
+                )
             if icon_name:
                 row = QWidget()
                 row_layout = QHBoxLayout(row)

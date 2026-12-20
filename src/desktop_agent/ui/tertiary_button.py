@@ -12,13 +12,18 @@ from desktop_agent.ui.theme import theme_for
 class TertiaryButton(QPushButton):
     """Muted text and icon that brighten on hover without a background."""
 
-    def __init__(self, text: str, *, dark: bool, back_icon: bool = False, parent=None):
+    def __init__(
+        self, text: str, *, dark: bool, back_icon: bool = False,
+        icon_name: str | None = None, icon_size: int = CONTROL_SIZE.settings_dropdown_icon,
+        parent=None,
+    ):
         super().__init__(text, parent)
         self._dark = dark
         self._back_icon = back_icon
+        self._icon_name = icon_name or ("caret-right" if back_icon else None)
         self.setObjectName("tertiaryButton")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setIconSize(QSize(CONTROL_SIZE.settings_dropdown_icon, CONTROL_SIZE.settings_dropdown_icon))
+        self.setIconSize(QSize(icon_size, icon_size))
         theme = theme_for(dark)
         self.setStyleSheet(f"""
             QPushButton#tertiaryButton {{ background: transparent; border: none;
@@ -30,12 +35,14 @@ class TertiaryButton(QPushButton):
         self._update_icon(False)
 
     def _update_icon(self, active: bool) -> None:
-        if self._back_icon:
+        if self._icon_name:
             theme = theme_for(self._dark)
-            pixmap = lucide_icon("caret-right", theme.text if active else theme.diagnostics).pixmap(
-                CONTROL_SIZE.settings_dropdown_icon, CONTROL_SIZE.settings_dropdown_icon
-            )
-            self.setIcon(QIcon(pixmap.transformed(QTransform().rotate(180))))
+            size = self.iconSize()
+            icon = lucide_icon(self._icon_name, theme.text if active else theme.diagnostics, size=size.width())
+            if self._back_icon:
+                pixmap = icon.pixmap(size).transformed(QTransform().rotate(180))
+                icon = QIcon(pixmap)
+            self.setIcon(icon)
 
     def enterEvent(self, event):
         self._update_icon(True)

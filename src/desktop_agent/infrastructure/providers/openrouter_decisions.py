@@ -11,7 +11,12 @@ from urllib.request import Request, urlopen
 
 from desktop_agent.application.errors import SecureStorageUnavailable
 from desktop_agent.application.prompt_csv import CSV_EVIDENCE_POLICY, prompt_csv
-from desktop_agent.application.usage_context import check_request_cancelled, provider_resources, request_id_context
+from desktop_agent.application.usage_context import (
+    check_request_cancelled,
+    model_overrides_context,
+    provider_resources,
+    request_id_context,
+)
 from desktop_agent.domain.providers import DECISION_MODELS, Provider
 
 _UNAVAILABLE_SECONDS = 300
@@ -126,12 +131,16 @@ class OpenRouterDecisions:
         key = self._key()
         if not key:
             raise ValueError("openrouter_decision_key_missing")
-        models = list(DECISION_MODELS)
-        if model_id in models:
-            index = models.index(model_id)
-            models = models[index:] + models[:index]
+        explicit_model = (model_overrides_context.get() or {}).get("decision")
+        if explicit_model:
+            models = [explicit_model]
         else:
-            models.insert(0, model_id)
+            models = list(DECISION_MODELS)
+            if model_id in models:
+                index = models.index(model_id)
+                models = models[index:] + models[:index]
+            else:
+                models.insert(0, model_id)
         for index, candidate in enumerate(models):
             check_request_cancelled()
             with self._lock:
@@ -158,11 +167,12 @@ class OpenRouterDecisions:
                 continue
             if answers is not None:
                 self._notify("available", candidate)
-                if candidate != model_id:
+                if not explicit_model and candidate != model_id:
                     self._notify("fallback", model_id, candidate)
                 return answers
             return {}
-        self._notify("exhausted", model_id)
+        if not explicit_model:
+            self._notify("exhausted", model_id)
         return {}
 
     def _request(self, key, state, questions, model_id, job_id, prefetch, stage):
@@ -201,7 +211,8 @@ class OpenRouterDecisions:
             try:
                 self._diagnostics.record_event(
                     request_id,
-                    f"{stage}_request_started",
+                    "decision_call_started",
+                    stage=stage,
                     job_id=job_id,
                     prefetch=prefetch,
                     model=model_id,

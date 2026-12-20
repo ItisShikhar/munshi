@@ -4,7 +4,7 @@ import logging
 import re
 import time
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import closing, contextmanager
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, replace
@@ -104,6 +104,8 @@ def _icon_edge_similarity(original, current):
         return None
     return float(np.dot(first, second) / (first_norm * second_norm))
 
+
+_DISPATCH_CAPTURE_TIMEOUT_SECONDS = 5.0
 
 _dispatch_capture_workers = ThreadPoolExecutor(
     max_workers=2,
@@ -2468,14 +2470,25 @@ class ScreenshotActionGrounder:
                         "so the task stopped safely.",
                         None,
                     )
+                hover_answer = (
+                    proposal.companion_message
+                    if proposal.action_kind == "hover"
+                    and proposal.finish_after_hover
+                    and proposal.hover_then_keys is None
+                    and proposal.hover_then_text is None
+                    and not plan.playback_is_complete_goal
+                    else None
+                )
                 try:
-                    before_pointer = self._capture_pre_action_snapshot(
-                        observed_identity,
-                        decision.target_bounds,
-                        request_id,
-                        step_number,
-                        reference_screen=screens[0] if len(screens) == 1 else None,
-                    )
+                    before_pointer = ()
+                    if not hover_answer:
+                        before_pointer = self._capture_pre_action_snapshot(
+                            observed_identity,
+                            decision.target_bounds,
+                            request_id,
+                            step_number,
+                            reference_screen=screens[0] if len(screens) == 1 else None,
+                        )
                     dispatch = self._dispatch_click(
                         request_id=request_id,
                         step_number=step_number,
@@ -2784,6 +2797,11 @@ class ScreenshotActionGrounder:
                     target_x=point[0],
                     target_y=point[1],
                 )
+                if hover_answer:
+                    self._diagnostics.record_event(
+                        request_id, "screenshot_guidance_completed", step_count=len(completed_steps)
+                    )
+                    return hover_answer, None
                 interface_settle_pending = True
                 pending_settle_seconds, pending_settle_source = _post_action_settle(proposal)
                 pending_settle_action = proposal.action_kind
@@ -4318,32 +4336,37 @@ class ScreenshotActionGrounder:
         before: CapturedScreen, after: CapturedScreen, box: tuple[int, int, int, int]
     ) -> bool:
         """Conservatively compare the proposed control and a small surrounding area."""
-        from PIL import Image, ImageChops, ImageStat
-
-        if (before.width, before.height) != (after.width, after.height):
-            return False
-        x1, y1, x2, y2 = box
-        margin_x = max(4, round((x2 - x1) * before.width / 5000))
-        margin_y = max(4, round((y2 - y1) * before.height / 5000))
-        rect = (
-            max(0, round(x1 * before.width / 1000) - margin_x),
-            max(0, round(y1 * before.height / 1000) - margin_y),
-            min(before.width, round(x2 * before.width / 1000) + margin_x),
-            min(before.height, round(y2 * before.height / 1000) + margin_y),
-        )
         with (
-            Image.open(BytesIO(before.image_bytes)) as first,
-            Image.open(BytesIO(after.image_bytes)) as second,
+            ScreenshotActionGrounder._copy_navigation_pixels(before) as first,
+            ScreenshotActionGrounder._copy_navigation_pixels(after) as second,
         ):
-            with first.convert("RGB") as first_rgb, second.convert("RGB") as second_rgb:
-                with first_rgb.crop(rect) as a, second_rgb.crop(rect) as b:
-                    with ImageChops.difference(a, b) as difference:
-                        mean_difference = sum(ImageStat.Stat(difference).mean) / 3
-                        with difference.convert("L") as luminance:
-                            histogram = luminance.histogram()
-                            changed_fraction = sum(histogram[36:]) / max(
-                                1, luminance.width * luminance.height
-                            )
+            return ScreenshotActionGrounder._target_image_region_matches(first, second, box)
+
+    @staticmethod
+    def _target_image_region_matches(first, second, box: tuple[int, int, int, int]) -> bool:
+        from PIL import ImageChops, ImageStat
+
+        if first.size != second.size:
+            return False
+        width, height = first.size
+        x1, y1, x2, y2 = box
+        margin_x = max(4, round((x2 - x1) * width / 5000))
+        margin_y = max(4, round((y2 - y1) * height / 5000))
+        rect = (
+            max(0, round(x1 * width / 1000) - margin_x),
+            max(0, round(y1 * height / 1000) - margin_y),
+            min(width, round(x2 * width / 1000) + margin_x),
+            min(height, round(y2 * height / 1000) + margin_y),
+        )
+        with first.crop(rect) as a, second.crop(rect) as b:
+            with a.convert("RGB") as rgb_a, b.convert("RGB") as rgb_b:
+                with ImageChops.difference(rgb_a, rgb_b) as difference:
+                    mean_difference = sum(ImageStat.Stat(difference).mean) / 3
+                    with difference.convert("L") as luminance:
+                        histogram = luminance.histogram()
+                        changed_fraction = sum(histogram[36:]) / max(
+                            1, luminance.width * luminance.height
+                        )
         return mean_difference <= 8 and changed_fraction <= 0.15
 
     def _recover_target_window(
@@ -5419,12 +5442,22 @@ class ScreenshotActionGrounder:
                 if screen.capture_backend != "windows_graphics_capture":
                     raise _ScreenshotGeometryChanged("target_activated_after_desktop_capture")
                 try:
-                    fresh = self._screen_capture.capture_window(expected_foreground_identity[0])
-                    unchanged = (
-                        fresh.capture_backend == "windows_graphics_capture"
-                        and fresh.screen_bounds == screen.screen_bounds
-                        and self._target_pixels_match(screen, fresh, proposal.box_1000)
-                    )
+                    if screen.snapshot_id is not None and not screen.image_bytes:
+                        image, bounds = self._screen_capture.capture_native_window(
+                            expected_foreground_identity[0]
+                        )
+                        with closing(image), self._copy_navigation_pixels(screen) as before:
+                            unchanged = (
+                                bounds == screen.screen_bounds
+                                and self._target_image_region_matches(before, image, proposal.box_1000)
+                            )
+                    else:
+                        fresh = self._screen_capture.capture_window(expected_foreground_identity[0])
+                        unchanged = (
+                            fresh.capture_backend == "windows_graphics_capture"
+                            and fresh.screen_bounds == screen.screen_bounds
+                            and self._target_pixels_match(screen, fresh, proposal.box_1000)
+                        )
                 except Exception:
                     unchanged = False
                 self._diagnostics.record_event(
@@ -5587,10 +5620,11 @@ class ScreenshotActionGrounder:
 
         def observe_hover():
             return self._capture_hover_diagnostics(
-                    request_id=request_id,
-                    step_number=step_number,
-                    point=point,
-                )
+                request_id=request_id,
+                step_number=step_number,
+                point=point,
+                target_identity=expected_foreground_identity,
+            )
         validate_before_click()
         if cursor_origin is None:
             try:
@@ -6043,9 +6077,21 @@ class ScreenshotActionGrounder:
                     succeeded=succeeded,
                 )
 
+        capture_jobs: list[tuple[str, Future[tuple[CapturedScreen, ...]]]] = []
+
+        def prepare_captures() -> None:
+            capture_jobs.extend(captures_ready.result(timeout=_DISPATCH_CAPTURE_TIMEOUT_SECONDS))
+            wait([job for _, job in capture_jobs], timeout=_DISPATCH_CAPTURE_TIMEOUT_SECONDS)
+
         def write_captures() -> None:
             saved = []
-            for view, job in captures_ready.result():
+            for view, job in capture_jobs:
+                if not job.done():
+                    job.cancel()
+                    self._record_dispatch_capture_event(
+                        request_id, "dispatch_capture_timed_out", **details, view=view,
+                    )
+                    continue
                 try:
                     screens = job.result()
                 except Exception as exc:
@@ -6105,6 +6151,7 @@ class ScreenshotActionGrounder:
                     request_id,
                     write_captures,
                     optional_image=True,
+                    prepare=prepare_captures,
                 )
             except Exception:
                 accepted = False
@@ -6120,9 +6167,9 @@ class ScreenshotActionGrounder:
         session = window_tool_session.get()
         selected_window = session.selected_capture_window if session is not None else None
         views = []
-        if selected_window is None:
+        if selected_window is None and self._is_desktop_diagnostic_target(target_identity):
             views.append(("desktop", capture_desktop))
-        if selected_window is None or selected_window == target_identity:
+        elif selected_window is None or selected_window == target_identity:
             views.append(("app", capture_app))
         jobs = []
         try:
@@ -6142,6 +6189,7 @@ class ScreenshotActionGrounder:
         finally:
             captures_ready.set_result(jobs)
         if not queued:
+            prepare_captures()
             write_captures()
 
     def _record_dispatch_capture_event(self, request_id: str, event: str, **details) -> None:
@@ -6673,14 +6721,21 @@ class ScreenshotActionGrounder:
             for key in ("name", "role", "automation_id", "rectangle", "process_id")
         )
 
+    def _is_desktop_diagnostic_target(self, identity: tuple[int, int]) -> bool:
+        try:
+            return self._window_manager.is_desktop_window(identity) is True
+        except (AttributeError, OSError, RuntimeError, ValueError):
+            return False
+
     def _capture_hover_diagnostics(
         self,
         *,
         request_id: str,
         step_number: int,
         point: tuple[int, int],
+        target_identity: tuple[int, int],
     ) -> None:
-        """Save what the desktop displayed while the real pointer hovered at a target."""
+        """Save the bounded target while the real pointer hovers over it."""
         try:
             actual_before = self._pointer.position()
         except OSError:
@@ -6702,11 +6757,17 @@ class ScreenshotActionGrounder:
         try:
             session = window_tool_session.get()
             selected_window = session.selected_capture_window if session is not None else None
-            if selected_window is None:
+            if selected_window is None and self._is_desktop_diagnostic_target(target_identity):
                 screens = self._tool_registry.call("capture_displays", {}).screens
-            else:
-                screen = self._tool_registry.call("capture_window", {"handle": selected_window[0]}).screen
+            elif selected_window is None or selected_window == target_identity:
+                self._observer.window_bounds_for_identity(target_identity)
+                screen = self._tool_registry.call(
+                    "capture_window", {"handle": target_identity[0]}
+                ).screen
+                self._observer.window_bounds_for_identity(target_identity)
                 screens = (screen,)
+            else:
+                return
         except Exception as exc:
             self._diagnostics.record_event(
                 request_id,

@@ -126,7 +126,7 @@ FEATURE_COLORS = MappingProxyType({
     "screenshot_card": ("#302f2e", "#ecebea"),
     "screenshot_caption": ("#bbb9b6", "#666461"),
     "screenshot_background": ("#151515", "#dedddc"),
-    "screenshot_indicator": ("#a9a7a5", "#6d6b68"),
+    "screenshot_indicator": ("#c1bfbd", "#c1bfbd"),
     "meter_active": ("#e0e0e0", "#4c4c4c"),
     "meter_inactive": ("#454545", "#d6d6d6"),
     "keycap_background": ("#f6f8fa", "#343638"),
@@ -134,7 +134,6 @@ FEATURE_COLORS = MappingProxyType({
     "keycap_border": ("#c4cbd1", "#767b80"),
     "keycap_bottom": ("#8c959f", "#a3a8ad"),
     "toast_background": ("#18181c", "#18181c"),
-    "screenshot_navigation_hover": ("rgba(128,128,128,45)", "rgba(128,128,128,45)"),
     "mascot_sad_shade": ("#2c3050", "#2c3050"),
     "pointer_trail": ("#5c9dff", "#5c9dff"),
 })

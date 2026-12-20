@@ -4,13 +4,16 @@ import json
 import math
 from dataclasses import dataclass
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF
-from PySide6.QtWidgets import QWidget
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import (
+    QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QPolygonF, QTextLayout, QTextOption,
+)
+from PySide6.QtWidgets import QFrame, QScrollArea, QWidget
 
-from desktop_agent.ui.theme import theme_for
-from desktop_agent.ui.design_tokens import PLAN_GRAPH, SPACING
+from desktop_agent.ui.design_tokens import PLAN_GRAPH, SPACING, TYPE
+from desktop_agent.i18n import translate
 from desktop_agent.ui.settings_controls import _continuous_rect
+from desktop_agent.ui.theme import theme_for
 
 
 @dataclass(frozen=True)
@@ -98,68 +101,124 @@ def proposed_plan_graph(calls) -> PlanGraph | None:
 
 
 class PlanGraphView(QWidget):
-    """Render alternating horizontal rows with explicit branch and loop routes."""
+    """Render alternating horizontal rows with separate lanes for branches."""
+
+    minimum_size_changed = Signal()
 
     def __init__(self, graph: PlanGraph, dark: bool, parent=None):
         super().__init__(parent)
         self.graph = graph
         self.dark = dark
-        self.setAccessibleName("Proposed plan")
+        self.setAccessibleName(translate("Proposed plan"))
         self.setAccessibleDescription(graph.mermaid())
+        self._layout_graph()
+
+    @staticmethod
+    def _wrap(text, font, width):
+        layout = QTextLayout(text, font)
+        options = QTextOption(Qt.AlignmentFlag.AlignHCenter)
+        options.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        layout.setTextOption(options)
+        height = 0.0
+        layout.beginLayout()
+        while (line := layout.createLine()).isValid():
+            line.setLineWidth(width)
+            line.setPosition(QPointF(0, height))
+            height += line.height()
+        layout.endLayout()
+        return layout, height
+
+    def _layout_graph(self):
         metrics = PLAN_GRAPH
-        columns = min(metrics.columns, max(1, len(graph.nodes)))
+        columns = min(metrics.columns, max(1, len(self.graph.nodes)))
+        rows = math.ceil(len(self.graph.nodes) / columns)
+        pitch = metrics.node_width + metrics.column_gap
+        indices = {node_id: i for i, (node_id, _) in enumerate(self.graph.nodes)}
+
+        node_font = QFont(self.font())
+        node_font.setWeight(QFont.Weight(TYPE.semibold))
+        node_text = {
+            node_id: self._wrap(
+                label, node_font, metrics.node_width - 2 * metrics.node_horizontal_padding
+            )
+            for node_id, label in self.graph.nodes
+        }
+        label_font = QFont(self.font())
+        if label_font.pixelSize() > 0:
+            label_font.setPixelSize(max(1, round(label_font.pixelSize() * 0.9)))
+        else:
+            label_font.setPointSizeF(max(1.0, label_font.pointSizeF() * 0.9))
+        font_metrics = QFontMetricsF(label_font)
+        labels = {}
+        leads = set()
+        route_kinds = []
+        top_bands = [0.0] * rows
+        lower_routes = [[] for _ in range(rows)]
+        for i, edge in enumerate(self.graph.edges):
+            source, target = indices[edge.source], indices[edge.target]
+            row = source // columns
+            adjacent = target == source + 1 and (source, target) not in leads
+            if adjacent:
+                leads.add((source, target))
+            horizontal = adjacent and row == target // columns
+            route_kinds.append("horizontal" if horizontal else "turn" if adjacent else "branch")
+            if edge.label != "next":
+                width = min(metrics.label_width, math.ceil(font_metrics.horizontalAdvance(edge.label)) + 2)
+                layout, height = self._wrap(edge.label, label_font, width)
+                labels[i] = (layout, width, height)
+                if horizontal:
+                    top_bands[row] = max(top_bands[row], height + SPACING.icon_gap)
+            if not horizontal and (not adjacent or i in labels):
+                lower_routes[row].append(i)
+
         self._positions = {}
-        self._indices = {node_id: index for index, (node_id, _) in enumerate(graph.nodes)}
-        self._routes = []
-        counts = {}
-        for edge in graph.edges:
-            source_index = self._indices[edge.source]
-            target_index = self._indices[edge.target]
-            if target_index != source_index + 1:
-                row = source_index // columns
-                counts[row] = counts.get(row, 0) + 1
-        y = metrics.outer_padding
-        rows = math.ceil(len(graph.nodes) / columns)
+        self._node_text = node_text
+        lane_y = {}
+        y = float(metrics.outer_padding)
         for row in range(rows):
-            for column in range(columns):
-                index = row * columns + column
-                if index >= len(graph.nodes):
-                    break
+            y += top_bands[row]
+            nodes = self.graph.nodes[row * columns:(row + 1) * columns]
+            height = math.ceil(max(node_text[node_id][1] for node_id, _ in nodes))
+            height += 2 * metrics.node_vertical_padding
+            for column, (node_id, _) in enumerate(nodes):
                 visual_column = column if row % 2 == 0 else columns - 1 - column
-                node_id = graph.nodes[index][0]
-                x = metrics.outer_padding + visual_column * (metrics.node_width + metrics.column_gap)
-                self._positions[node_id] = QRectF(x, y, metrics.node_width, metrics.node_height)
-                self._indices[node_id] = index
-            y += metrics.node_height + max(metrics.row_gap, (counts.get(row, 0) + 1) * metrics.branch_lane_gap)
-        grid_right = metrics.outer_padding + columns * metrics.node_width + (columns - 1) * metrics.column_gap
-        lanes = {}
-        for edge in graph.edges:
-            source = self._positions[edge.source]
-            target = self._positions[edge.target]
-            source_index = self._indices[edge.source]
-            target_index = self._indices[edge.target]
-            row = source_index // columns
-            # Draw adjacent steps directly, including the vertical turn at each row end.
-            if target_index == source_index + 1 and source.top() == target.top():
-                points = (
-                    [source.topRight() + QPointF(0, source.height() / 2), target.topLeft() + QPointF(0, target.height() / 2)]
-                    if row % 2 == 0 else
-                    [source.topLeft() + QPointF(0, source.height() / 2), target.topRight() + QPointF(0, target.height() / 2)]
-                )
-                anchor = QPointF((points[0].x() + points[1].x()) / 2, source.top() - SPACING.related)
-            elif target_index == source_index + 1 or (
-                target.top() > source.top()
-                and target.center().x() == source.center().x()
-                and target_index // columns == row + 1
-            ):
-                points = [QPointF(source.center().x(), source.bottom()), QPointF(target.center().x(), target.top())]
-                anchor = QPointF(source.center().x(), (source.bottom() + target.top()) / 2)
+                x = metrics.outer_padding + visual_column * pitch
+                self._positions[node_id] = QRectF(x, y, metrics.node_width, height)
+            bottom = y + height
+            y = bottom
+            for i in lower_routes[row]:
+                label_height = labels[i][2] if i in labels else 0.0
+                y += metrics.branch_lane_gap + label_height
+                lane_y[i] = y
+            y = max(y + SPACING.related, bottom + metrics.row_gap)
+
+        grid_right = metrics.outer_padding + (columns - 1) * pitch + metrics.node_width
+        self._routes = []
+        self._captions = []
+        left, right = 0.0, float(grid_right)
+        bottom = max((rect.bottom() for rect in self._positions.values()), default=0.0)
+        branch_lanes = [0] * rows
+        for i, (edge, route) in enumerate(zip(self.graph.edges, route_kinds, strict=True)):
+            source, target = self._positions[edge.source], self._positions[edge.target]
+            row = indices[edge.source] // columns
+            if route == "horizontal":
+                end_x = source.right() if row % 2 == 0 else source.left()
+                start_x = target.left() if row % 2 == 0 else target.right()
+                points = [QPointF(end_x, source.center().y()), QPointF(start_x, target.center().y())]
+                anchor = QPointF((end_x + start_x) / 2, source.top() - SPACING.icon_gap)
+            elif route == "turn":
+                x = source.center().x()
+                points = [QPointF(x, source.bottom()), QPointF(x, target.top())]
+                label_x = x - SPACING.icon_gap if row % 2 == 0 else x + SPACING.icon_gap
+                if i in labels:
+                    label_x += labels[i][1] / 2 * (-1 if row % 2 == 0 else 1)
+                anchor = QPointF(label_x, lane_y.get(i, source.bottom()))
             else:
-                lane = lanes.get(row, 0)
-                lanes[row] = lane + 1
-                gutter = source.bottom() + (lane + 1) * metrics.branch_lane_gap
-                side = grid_right + metrics.outer_padding + lane * metrics.branch_lane_gap
-                target_gutter = target.top() - metrics.branch_lane_gap / 2
+                lane = branch_lanes[row]
+                branch_lanes[row] += 1
+                gutter = lane_y[i]
+                side = grid_right + (lane + 1) * metrics.branch_lane_gap
+                target_gutter = target.top() - SPACING.icon_gap
                 points = [
                     QPointF(source.center().x(), source.bottom()),
                     QPointF(source.center().x(), gutter),
@@ -168,15 +227,32 @@ class PlanGraphView(QWidget):
                     QPointF(target.center().x(), target_gutter),
                     QPointF(target.center().x(), target.top()),
                 ]
-                anchor = QPointF((source.center().x() + side) / 2, gutter)
-            self._routes.append((edge, points, anchor))
-        right = max([grid_right] + [point.x() for _, points, _ in self._routes for point in points])
-        bottom = max([metrics.node_height] + [rect.bottom() for rect in self._positions.values()] +
-                     [point.y() for _, points, _ in self._routes for point in points])
-        self.setMinimumSize(
-            round(right + metrics.label_width / 2 + metrics.outer_padding),
-            round(bottom + metrics.outer_padding),
+                anchor = QPointF((source.center().x() + side) / 2, gutter - SPACING.micro)
+            self._routes.append(points)
+            right = max(right, *(point.x() for point in points))
+            bottom = max(bottom, *(point.y() for point in points))
+            if i in labels:
+                layout, width, height = labels[i]
+                rect = QRectF(anchor.x() - width / 2, anchor.y() - height, width, height)
+                self._captions.append((layout, rect))
+                left = min(left, rect.left())
+                right = max(right, rect.right())
+                bottom = max(bottom, rect.bottom())
+
+        # A caption over an outer column may extend past the node grid.
+        self._offset_x = metrics.outer_padding - left if left < 0 else 0
+        minimum = QSize(
+            math.ceil(right + self._offset_x + metrics.outer_padding),
+            math.ceil(bottom + metrics.outer_padding),
         )
+        if minimum != self.minimumSize():
+            self.setMinimumSize(minimum)
+            self.minimum_size_changed.emit()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.FontChange and hasattr(self, "graph"):
+            self._layout_graph()
 
     def paintEvent(self, event):
         del event
@@ -184,11 +260,13 @@ class PlanGraphView(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         theme = theme_for(self.dark)
         painter.fillRect(self.rect(), QColor(theme.panel))
-        for edge, points, _ in self._routes:
+        painter.translate(self._offset_x, 0)
+        muted = QColor(theme.muted)
+        for points in self._routes:
             path = QPainterPath(points[0])
             for point in points[1:]:
                 path.lineTo(point)
-            painter.setPen(QPen(QColor(theme.muted), 1.2))
+            painter.setPen(QPen(muted, PLAN_GRAPH.arrow_stroke))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawPath(path)
             end, previous = points[-1], points[-2]
@@ -199,24 +277,53 @@ class PlanGraphView(QWidget):
                 end - QPointF(math.cos(angle - math.pi / 6) * size, math.sin(angle - math.pi / 6) * size),
                 end - QPointF(math.cos(angle + math.pi / 6) * size, math.sin(angle + math.pi / 6) * size),
             ])
-            painter.setBrush(QColor(theme.muted))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(muted)
             painter.drawPolygon(arrow)
-        for edge, _, anchor in self._routes:
-            if edge.label == "next":
-                continue
-            width = min(PLAN_GRAPH.label_width, painter.fontMetrics().horizontalAdvance(edge.label) + 2 * SPACING.related)
-            rect = QRectF(anchor.x() - width / 2, anchor.y() - painter.fontMetrics().height(),
-                          width, painter.fontMetrics().height())
-            painter.fillRect(rect, QColor(theme.panel))
-            painter.setPen(QColor(theme.muted))
-            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter,
-                             painter.fontMetrics().elidedText(edge.label, Qt.TextElideMode.ElideRight, width))
-        for node_id, label in self.graph.nodes:
-            rect = self._positions[node_id]
+        for node_id, rect in self._positions.items():
             painter.setPen(QPen(QColor(theme.panel_border), 1))
             painter.setBrush(QColor(theme.field))
             painter.drawPath(_continuous_rect(rect, PLAN_GRAPH.node_radius))
             painter.setPen(QColor(theme.text))
-            painter.drawText(rect.adjusted(SPACING.compact, SPACING.related, -SPACING.compact, -SPACING.related),
-                             Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, label)
+            layout, height = self._node_text[node_id]
+            layout.draw(
+                painter,
+                QPointF(rect.left() + PLAN_GRAPH.node_horizontal_padding, rect.center().y() - height / 2),
+            )
+        for layout, rect in self._captions:
+            painter.fillRect(rect, QColor(theme.panel))
+            painter.setPen(muted)
+            layout.draw(painter, rect.topLeft())
         painter.end()
+
+
+class PlanGraphScroll(QScrollArea):
+    """Fit the diagram and its scrollbar into the allotted activity space."""
+
+    def __init__(self, graph: PlanGraph, dark: bool):
+        super().__init__()
+        self.setObjectName("proposedPlanGraph")
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        view = PlanGraphView(graph, dark)
+        self.setWidget(view)
+        view.minimum_size_changed.connect(self._fit_height)
+        self._fit_height()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_height()
+
+    def _fit_height(self):
+        view = self.widget()
+        if view is None:
+            return
+        height = view.minimumHeight()
+        width = self.width()
+        if height > PLAN_GRAPH.max_view_height:
+            width -= self.verticalScrollBar().sizeHint().width()
+        if view.minimumWidth() > width:
+            height += self.horizontalScrollBar().sizeHint().height()
+        height = min(height, PLAN_GRAPH.max_view_height)
+        if self.minimumHeight() != height:
+            self.setFixedHeight(height)

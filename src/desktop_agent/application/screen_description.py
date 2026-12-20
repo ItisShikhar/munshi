@@ -4,7 +4,6 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import replace
-from functools import partial
 from time import perf_counter
 
 from pydantic import Field, PrivateAttr, model_validator
@@ -39,13 +38,19 @@ def describe_capture(
     if session is None or not screen.snapshot_id:
         return ScreenTextCapture(screen, None)
     ocr_available = registry.capability_available("local_ocr")
-    read_icons = None
-    if registry.is_available("recognize_snapshot_icons"):
-        read_icons = partial(
-            registry.call,
-            "recognize_snapshot_icons",
-            {"snapshot_id": screen.snapshot_id, "region": icon_region},
+    def recognize_icons():
+        snapshot = session.snapshots.get(screen.snapshot_id)
+        validate_snapshot(session, capture, snapshot)
+        return session.snapshots.derive(
+            snapshot,
+            ("screen_map_icons", icon_region),
+            lambda: registry.call(
+                "recognize_snapshot_icons",
+                {"snapshot_id": screen.snapshot_id, "region": icon_region},
+            ),
         )
+
+    read_icons = recognize_icons if registry.is_available("recognize_snapshot_icons") else None
     icon_job = (
         _icon_workers.submit(copy_context().run, read_icons)
         if ocr_available and read_icons is not None

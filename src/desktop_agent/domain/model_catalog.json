@@ -106,6 +106,18 @@
       "verification_model_label": "GPT-6 Luna (Fast, low)"
     }
   },
+  "model_companies": {
+    "openai": {"name": "OpenAI", "logo_icon": "model-openai"},
+    "anthropic": {"name": "Anthropic", "logo_icon": "model-anthropic"},
+    "google": {"name": "Google", "logo_icon": "model-google"},
+    "deepseek": {"name": "DeepSeek", "logo_icon": "model-deepseek"},
+    "moonshotai": {"name": "Moonshot AI", "logo_icon": "model-moonshot"},
+    "elevenlabs": {"name": "ElevenLabs", "logo_icon": "model-elevenlabs"},
+    "liquid": {"name": "Liquid AI", "logo_icon": "model-liquid"},
+    "microsoft": {"name": "Microsoft", "logo_icon": "model-microsoft"},
+    "perplexity": {"name": "Perplexity", "logo_icon": "model-perplexity"},
+    "typesafe": {"name": "TypeSafe AI", "logo_icon": null}
+  },
   "models": {
     "openai/gpt-6.1-terra": {
       "name": "GPT-6.1 Terra",

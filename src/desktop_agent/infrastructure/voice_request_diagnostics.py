@@ -117,6 +117,7 @@ class LocalVoiceRequestDiagnostics:
             self._append_event(path, encoded)
         if event in {
             "llm_call_started",
+            "decision_call_started",
             "llm_retry_scheduled",
             "llm_call_failed",
             "planner_tool_choice_explained",
@@ -160,11 +161,14 @@ class LocalVoiceRequestDiagnostics:
         write: Callable[[], object],
         *,
         optional_image: bool = False,
+        prepare: Callable[[], None] | None = None,
     ) -> bool:
-        """Accept an owned diagnostic payload before the request starts finalizing."""
+        """Queue an artifact, preparing it outside the storage lock if needed."""
 
         def perform() -> None:
             try:
+                if prepare is not None:
+                    prepare()
                 with self._storage_lock:
                     write()
             except Exception as exc:

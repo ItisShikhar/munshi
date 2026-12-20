@@ -163,8 +163,17 @@ class TooltipMetrics:
 class ScreenshotMetrics:
     width: int = 324
     height: int = 222
-    navigation_button: int = 28
-    navigation_icon: int = 14
+    card_padding: int = 6
+    card_radius: int = 10
+    header_height: int = 27
+    stack_peek: int = 24
+    max_stack_gutter: int = 144
+    stack_scale_step: float = 0.9995
+    shadow_offset_y: int = 2
+    shadow_strokes: tuple[tuple[int, int], ...] = ((8, 10), (5, 16), (2, 24))
+    navigation_button: int = 20
+    navigation_icon: int = 12
+    counter_font_size: int = 9
 
 
 @dataclass(frozen=True)
@@ -266,15 +275,18 @@ class WindowMetrics:
 @dataclass(frozen=True)
 class PlanGraphMetrics:
     columns: int = 3
-    node_width: int = 200
-    node_height: int = 64
-    column_gap: int = 64
-    row_gap: int = 88
-    outer_padding: int = 24
-    branch_lane_gap: int = 24
-    arrow_size: int = 5
-    node_radius: int = 12
-    label_width: int = 184
+    node_width: int = 154
+    node_horizontal_padding: int = 8
+    node_vertical_padding: int = 6
+    column_gap: int = 34
+    row_gap: int = 20
+    outer_padding: int = 10
+    branch_lane_gap: int = 8
+    arrow_size: int = 4
+    arrow_stroke: float = 1.0
+    node_radius: int = 9
+    label_width: int = 170
+    max_view_height: int = 300
 
 
 PLAN_GRAPH = PlanGraphMetrics()

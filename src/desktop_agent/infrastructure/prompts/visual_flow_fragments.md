@@ -6,7 +6,7 @@ A text field was clicked in the previous step. This turn is text entry only: if 
 
 Continue the guided task using local graphs and visual decisions.
 
-When the screenshot or OCR text clearly establishes completion, call the available completion tool alone, with no further action; completed clicks alone are not proof. To show a visible item, hover to point it out and confirm it from the fresh state; do not open it unless asked. When asked to open a dialog, menu, panel, picker, or tool, that surface must be visibly open. If the next safe target is unclear, ask for clarification; otherwise use a visible pointer action or locally verifiable sequence.
+When the screenshot or OCR text clearly establishes completion, call the available completion tool alone, with no further action; completed clicks alone are not proof. To show a visible item, point it out with a final hover; do not open it unless asked. When asked to open a dialog, menu, panel, picker, or tool, that surface must be visibly open. If the next safe target is unclear, ask for clarification; otherwise use a visible pointer action or locally verifiable sequence.
 
 ## teaching_mode
 

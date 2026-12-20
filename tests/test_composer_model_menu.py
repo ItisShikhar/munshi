@@ -1,4 +1,5 @@
 """Regression coverage for composer model choices and request isolation."""
+import json
 import os
 import tempfile
 import unittest
@@ -13,6 +14,7 @@ from PySide6.QtWidgets import QApplication, QPushButton, QSlider
 from desktop_agent.application.usage_context import model_overrides_context
 from desktop_agent.infrastructure.json_settings_repository import JsonSettingsRepository
 from desktop_agent.infrastructure.providers.langchain_action_planner import LangChainActionPlanner
+from desktop_agent.infrastructure.providers.openrouter_decisions import OpenRouterDecisions
 from desktop_agent.ui.composer_model_menu import ComposerModelMenu
 from desktop_agent.ui.voice_request_controller import _TextProcessWorker
 
@@ -47,6 +49,47 @@ class ComposerModelTest(unittest.TestCase):
             self.assertEqual(service.settings.model_for(), choices["planner"])
             self.assertIsNone(model_overrides_context.get())
             self.assertEqual(repo.load(), baseline)
+
+    def test_tool_filter_uses_the_same_model_as_other_decisions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            repo = JsonSettingsRepository(path)
+            planner = LangChainActionPlanner.__new__(LangChainActionPlanner)
+            planner._tool_filter_decisions = Mock()
+            self.assertEqual(planner._tool_filter_model(repo.load()), repo.load().decision_model)
+
+            # A previously saved model ID enables filtering without selecting a second model.
+            path.write_text('{"decisionModelForToolFiltering": "typesafe/jev-1.14"}', encoding="utf-8")
+            self.assertEqual(planner._tool_filter_model(repo.load()), repo.load().decision_model)
+            token = model_overrides_context.set({"decision": "liquid/d1.2"})
+            try:
+                self.assertEqual(planner._tool_filter_model(repo.load()), "liquid/d1.2")
+                path.write_text('{"decisionModelForToolFiltering": "off"}', encoding="utf-8")
+                self.assertEqual(planner._tool_filter_model(repo.load()), "off")
+            finally:
+                model_overrides_context.reset(token)
+
+            self.assertIn("decisionModelForToolFiltering", json.loads(path.read_text(encoding="utf-8")))
+            repo.save(repo.load())
+            persisted = json.loads(path.read_text(encoding="utf-8"))
+            self.assertIs(persisted["tool_filtering_enabled"], False)
+            self.assertNotIn("decisionModelForToolFiltering", persisted)
+
+    def test_explicit_decision_choice_does_not_fall_back_to_another_model(self):
+        decisions = OpenRouterDecisions(Mock(), Mock())
+        decisions._key = Mock(return_value="test-key")
+        decisions._request = Mock(return_value=(None, True))
+        token = model_overrides_context.set({"decision": "liquid/d1.2"})
+        try:
+            self.assertEqual(decisions(
+                state={}, questions={}, model_id="liquid/d1.3-ultra",
+                job_id="test", prefetch=False, stage="planner_tool_filter",
+            ), {})
+            decisions._request.assert_called_once_with(
+                "test-key", {}, {}, "liquid/d1.2", "test-0", False, "planner_tool_filter",
+            )
+        finally:
+            model_overrides_context.reset(token)
 
     def test_speed_override_and_auto_reset(self):
         with tempfile.TemporaryDirectory() as directory:

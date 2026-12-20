@@ -89,6 +89,7 @@ from desktop_agent.infrastructure.providers.planner_tool_filter import (
 )
 from desktop_agent.infrastructure.providers.retry_policy import retry_request
 from desktop_agent.infrastructure.providers.screen_text_planner import (
+    FinishAfterHover,
     finish_from_screen_map,
     screen_element_tool,
     screen_text_completion_tool,
@@ -669,9 +670,9 @@ class LangChainActionPlanner:
         return environment
 
     def _tool_filter_model(self, settings):
-        if self._tool_filter_decisions is None:
+        if self._tool_filter_decisions is None or not settings.tool_filtering_enabled:
             return "off"
-        return getattr(settings, "decision_model_for_tool_filtering", "off")
+        return settings.decision_model
 
     def _shortlist(
         self,
@@ -2291,6 +2292,7 @@ class LangChainActionPlanner:
                         ),
                     ),
                 ] = "unknown",
+                finish_after_hover: FinishAfterHover = False,
                 companion_message: Annotated[
                     str | None,
                     Field(
@@ -4117,6 +4119,7 @@ class LangChainActionPlanner:
             risk=risk,
             description=description.strip(),
             companion_message=companion_message.strip() if companion_message else None,
+            finish_after_hover=action_kind == "hover" and arguments.get("finish_after_hover") is True,
             target_kind=target_kind,
             click_then_type=click_then_type,
             submit_after_typing=submit_after_typing,
