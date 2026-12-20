@@ -8,6 +8,7 @@ import wave
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
 from desktop_agent.infrastructure.conversation_history import ConversationHistory
@@ -145,7 +146,7 @@ class VoiceTranscriptUiTests(unittest.TestCase):
         window.set_voice_transcript("Hello testing")
         window.set_task_active(False, recording=False, finishing_recording=True)
         self.assertEqual(window.request_input.toPlainText(), "Existing draft Hello testing")
-        self.assertTrue(window.request_input.isReadOnly())
+        self.assertFalse(window.request_input.isReadOnly())
         window.set_task_active(False)
         self.assertFalse(window.request_input.isReadOnly())
         window._exit_requested = True
@@ -167,15 +168,54 @@ class VoiceTranscriptUiTests(unittest.TestCase):
         self.assertTrue(window.queue_button.isHidden())
         self.assertTrue(window.approval_mode_button.isHidden())
         self.assertTrue(window.screen_area_button.isHidden())
-        self.assertTrue(window.request_input.isReadOnly())
+        self.assertFalse(window.request_input.isReadOnly())
         window.set_voice_transcript("Open calculator")
-        self.assertEqual(window.request_input.toPlainText(), "Open calculator")
+        self.assertEqual(window.request_input.toPlainText(), "An unsent draft Open calculator")
         window._queue_request()
-        self.assertEqual(window.request_input.toPlainText(), "Open calculator")
+        self.assertEqual(window.request_input.toPlainText(), "An unsent draft Open calculator")
         window.set_task_active(True, recording=False)
         self.assertEqual(window.request_input.toPlainText(), "An unsent draft")
         self.assertFalse(window.request_input.isReadOnly())
         self.assertFalse(window.queue_button.isHidden())
+        window._exit_requested = True
+        window.close()
+
+    def test_contextual_revisions_update_untouched_words_after_manual_edit(self):
+        window = ResponseWindow()
+        editor = window.request_input
+        window.set_task_active(True, recording=True)
+        window.set_voice_transcript("Open the calender and show today")
+        cursor = editor.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        cursor.movePosition(QTextCursor.MoveOperation.PreviousWord, QTextCursor.MoveMode.KeepAnchor)
+        editor.setTextCursor(cursor)
+        editor.insertPlainText("tomorrow")
+        window.set_voice_transcript("Open the calendar and show today at noon")
+        self.assertEqual(editor.toPlainText(), "Open the calendar and show tomorrow at noon")
+        window.set_task_active(False, finishing_recording=True)
+        window.finish_voice_transcript("Open the calendar and show today at noon.")
+        self.assertEqual(editor.toPlainText(), "Open the calendar and show tomorrow at noon.")
+        window._exit_requested = True
+        window.close()
+
+    def test_manual_edits_survive_live_and_final_dictation(self):
+        window = ResponseWindow()
+        editor = window.request_input
+        window.set_task_active(True, recording=True)
+        editor.insertPlainText("Please")
+        window.set_voice_transcript("open paint")
+        cursor = editor.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        cursor.movePosition(QTextCursor.MoveOperation.PreviousWord, QTextCursor.MoveMode.KeepAnchor)
+        editor.setTextCursor(cursor)
+        editor.insertPlainText("Calculator")
+
+        window.set_voice_transcript("open paint and show history")
+        window.set_task_active(False, finishing_recording=True)
+        window.finish_voice_transcript("open paint and show history")
+        window.set_task_active(False)
+
+        self.assertEqual(editor.toPlainText(), "Please open Calculator and show history")
         window._exit_requested = True
         window.close()
 

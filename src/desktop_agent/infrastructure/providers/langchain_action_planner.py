@@ -4226,13 +4226,13 @@ class LangChainActionPlanner:
                 "human",
                 prompt_csv(
                     {
-                        "request": transcript[:MAX_REQUEST_CHARACTERS],
                         "goal": goal[:240],
                         "application": application,
                         "observation": evidence,
                     }
                 ),
             ),
+            ("human", "Original user request:\n" + transcript[:MAX_REQUEST_CHARACTERS]),
         ]
         response = self._invoke(
             model, messages, "ocr_verification", model_id, retry_count_override=0

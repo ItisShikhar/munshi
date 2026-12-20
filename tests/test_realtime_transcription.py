@@ -224,7 +224,6 @@ class RealtimeTranscriptionTests(unittest.IsolatedAsyncioTestCase):
 
         response = MagicMock()
         response.append_activity = lambda *_args: None
-        response.request_input.toPlainText.side_effect = ["Open", "Existing draft Open"]
         controller = VoiceRequestController(
             service=Mock(), cursor_session=Mock(), response_window=response,
             settings_window=MagicMock(), diagnostics=Mock(), pointer_input=Mock(),
@@ -246,7 +245,7 @@ class RealtimeTranscriptionTests(unittest.IsolatedAsyncioTestCase):
         controller._on_audio_captured(b"audio")
         response.begin_activity.assert_not_called()
         live.completed.emit("Open Calculator")
-        response.request_input.setPlainText.assert_called_once_with("Existing draft Open Calculator")
+        response.finish_voice_transcript.assert_called_once_with("Open Calculator")
         controller._start_voice_processing.assert_not_called()
         self.assertTrue(controller._review_ready)
 

@@ -75,7 +75,7 @@ class WindowsPointerInput:
     _MAX_STEP_PIXELS = 42
     _USER_MOVE_TOLERANCE_PIXELS = 8
     _POINTER_IDLE_SECONDS = 0.6
-    _POINTER_PAUSE_LIMIT_SECONDS = 30.0
+    _POINTER_IDLE_MOVEMENT_PIXELS = 2
     _HOVER_DWELL_SECONDS = 0.4
     _CLICK_SETTLE_SECONDS = 0.1
     _HOVER_EVENT_STEPS = 4
@@ -288,11 +288,13 @@ class WindowsPointerInput:
         with _measure_stage(timing_callback, "validation_before_click"):
             validate_before_click()
         self._raise_if_escape_pressed()
-        if (
+        while (
             self._distance(self._read_position_or_fail(destination, previous_position), destination)
             > self._USER_MOVE_TOLERANCE_PIXELS
         ):
-            raise UserInterruptedPointerMove("Pointer moved during final click validation.")
+            self._ensure_cursor_at(destination, previous_position, timing_callback)
+            validate_before_click()
+            self._raise_if_escape_pressed()
 
         down_flag, up_flag = buttons[button]
         inputs = (_Input * (click_count * 2))(
@@ -427,6 +429,7 @@ class WindowsPointerInput:
         if self._send_input(1, down, ctypes.sizeof(_Input)) != 1:
             raise NativePointerUnavailable(source_point, cursor_movement_failed=False)
         released = False
+        self._drag_button_down = True
         try:
             with _measure_stage(timing_callback, "drag_movement"):
                 _, destination_point, destination_previous = self._animate_to_target(
@@ -455,6 +458,7 @@ class WindowsPointerInput:
                 )
             return origin
         finally:
+            self._drag_button_down = False
             if not released:
                 up = (_Input * 1)(
                     _Input(type=self._INPUT_MOUSE, mi=_MouseInput(0, 0, 0, self._LEFTUP, 0, 0))
@@ -560,7 +564,11 @@ class WindowsPointerInput:
         """Animate to the center of a target while watching for user interruption."""
         left, top, right, bottom = target.rectangle
         destination = ((left + right) // 2, (top + bottom) // 2)
-        origin = self._read_position_or_fail(destination, None)
+        origin = (
+            self._read_position_or_fail(destination, None)
+            if getattr(self, "_drag_button_down", False)
+            else self._wait_for_pointer_idle_impl(destination)
+        )
         self._move_along_route(origin, destination, animate, timing_callback, curved=curved)
         previous_position = self._read_position_or_fail(destination, origin)
         self._ensure_cursor_at(destination, previous_position, timing_callback, curved=curved)
@@ -708,19 +716,26 @@ class WindowsPointerInput:
             return self._wait_for_pointer_idle_impl(destination)
 
     def _wait_for_pointer_idle_impl(self, destination: tuple[int, int]) -> tuple[int, int]:
+        if getattr(self, "_drag_button_down", False):
+            # Release an in-flight drag before yielding the pointer.
+            raise UserInterruptedPointerMove("pointer_interrupted_during_drag")
         current = self._read_position_or_fail(destination, None)
         stable_since = time.monotonic()
-        pause_started = stable_since
-        while time.monotonic() - pause_started < self._POINTER_PAUSE_LIMIT_SECONDS:
-            self._raise_if_escape_pressed()
+        while True:
+            self._raise_if_cancelled()
             time.sleep(0.05)
             updated = self._read_position_or_fail(destination, current)
-            if self._distance(updated, current) > self._USER_MOVE_TOLERANCE_PIXELS:
+            now = time.monotonic()
+            if self._mouse_button_down() or (
+                self._distance(updated, current) > self._POINTER_IDLE_MOVEMENT_PIXELS
+            ):
                 current = updated
-                stable_since = time.monotonic()
-            elif time.monotonic() - stable_since >= self._POINTER_IDLE_SECONDS:
+                stable_since = now
+            elif now - stable_since >= self._POINTER_IDLE_SECONDS:
                 return updated
-        raise UserInterruptedPointerMove("Pointer did not become idle before the pause limit.")
+
+    def wait_for_pointer_idle(self) -> None:
+        self._wait_for_pointer_idle_impl(self.position())
 
     def _animate_from(
         self,
@@ -751,13 +766,23 @@ class WindowsPointerInput:
         """Stop a pending pointer chain if Escape is pressed."""
         self._raise_if_escape_pressed()
 
-    def _raise_if_escape_pressed(self) -> None:
+    def _raise_if_cancelled(self) -> None:
         if getattr(self, "_cancel_requested", lambda: False)():
             raise UserInterruptedPointerMove("The user cancelled the request.")
         if self._get_async_key_state(0x1B) & 0x8000:
             raise UserInterruptedPointerMove("Escape cancelled the pointer action.")
-        if any(self._get_async_key_state(button) & 0x8000 for button in (0x01, 0x02, 0x04)):
-            raise UserInterruptedPointerMove("User mouse input interrupted the pointer action.")
+
+    def _mouse_button_down(self) -> bool:
+        # An injected drag holds the left button until Windows gets the release.
+        buttons = (0x02, 0x04) if getattr(self, "_drag_button_down", False) else (0x01, 0x02, 0x04)
+        return any(self._get_async_key_state(button) & 0x8000 for button in buttons)
+
+    def _raise_if_escape_pressed(self) -> None:
+        self._raise_if_cancelled()
+        if self._mouse_button_down():
+            if getattr(self, "_drag_button_down", False):
+                raise UserInterruptedPointerMove("pointer_interrupted_during_drag")
+            self.wait_for_pointer_idle()
 
     @staticmethod
     def _distance(first: tuple[int, int], second: tuple[int, int]) -> int:

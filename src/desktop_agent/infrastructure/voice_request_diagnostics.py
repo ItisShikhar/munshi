@@ -125,6 +125,8 @@ class LocalVoiceRequestDiagnostics:
             "conditional_plan_repair_requested",
             "screenshot_target_planning_failed",
             "approval_requested",
+            "pointer_interrupted",
+            "pointer_resumed",
             "request_planner_tool_completed",
             "visual_ocr_observation_completed",
         }:

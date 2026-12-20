@@ -87,5 +87,24 @@ class UserInterruptedPointerMove(Exception):
     """Raised when the user moves the pointer during Munshi's animated route."""
 
 
+def request_error_key(error: Exception) -> str:
+    """Map technical failures to stable, localized messages."""
+    if isinstance(error, UserInterruptedPointerMove):
+        if "cancel" in str(error).casefold():
+            return "error.request_cancelled"
+        return "error.pointer_interrupted"
+    if isinstance(error, NativePointerUnavailable):
+        return "error.pointer_unavailable"
+    if isinstance(error, ScreenCaptureError):
+        return "error.capture_failed"
+    if isinstance(error, ActionTargetChanged):
+        return "error.target_changed"
+    if isinstance(error, TimeoutError) or "timeout" in type(error).__name__.lower():
+        return "error.request_timeout"
+    if isinstance(error, ConnectionError) or getattr(error, "status_code", None) is not None:
+        return "error.provider_unavailable"
+    return "error.request_failed"
+
+
 class ActionTargetChanged(Exception):
     """Raised when a foreground window or control changes before execution."""

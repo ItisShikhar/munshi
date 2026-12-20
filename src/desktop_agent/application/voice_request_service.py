@@ -357,12 +357,9 @@ class VoiceRequestService:
                 )
             except OSError:
                 pass
-            raise VoiceRequestError(
-                translate(
-                    "error.unexpected_request_failure",
-                    exception_type=type(exc).__name__,
-                )
-            ) from None
+            from desktop_agent.application.errors import request_error_key
+
+            raise VoiceRequestError(translate(request_error_key(exc))) from None
 
         if conversation_id is not None:
             try:

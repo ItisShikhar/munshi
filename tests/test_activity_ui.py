@@ -18,6 +18,30 @@ class ActivityUiTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_decision_details_are_readable_and_hide_exchange_ids(self):
+        window = ResponseWindow()
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        window._append_activity_row(layout, {
+            "type": "decision_response",
+            "stage": "request_route_abcdef123456-0",
+            "response": {
+                "model": "example/decision",
+                "answers": {"route": {
+                    "choice": "conversation",
+                    "probabilities": {"conversation": 0.8, "desktop": 0.2},
+                }},
+            },
+        })
+        detail = container.findChild(QPlainTextEdit).toPlainText()
+        self.assertIn("80.0%", detail)
+        self.assertIn("conversation", detail)
+        self.assertNotIn('"probabilities"', detail)
+        self.assertTrue(all("abcdef123456" not in button.text()
+                            for button in container.findChildren(QPushButton)))
+        window._exit_requested = True
+        window.close()
+
     def test_elapsed_duration_uses_minutes_and_seconds(self):
         self.assertEqual(ResponseWindow._activity_heading({"completed": True, "elapsed_seconds": 130}), "Worked for 2m 10s")
         self.assertEqual(ResponseWindow._activity_heading({"completed": True, "elapsed_seconds": 36}), "Worked for 36s")
@@ -71,7 +95,7 @@ class ActivityUiTests(unittest.TestCase):
         window._append_activity_row(layout, payload)
         view = container.findChild(PlanGraphView)
         self.assertIsNotNone(view)
-        copy = next(button for button in container.findChildren(QPushButton) if button.text() == "Copy Mermaid")
+        copy = next(button for button in container.findChildren(QPushButton) if button.text() == "Mermaid Diagram")
         copy.click()
         self.assertIn("flowchart TD", self.app.clipboard().text())
         detail = container.findChild(QPlainTextEdit)

@@ -7,10 +7,9 @@ from time import monotonic
 from uuid import uuid4
 
 from PySide6.QtCore import QObject, QSignalBlocker, QThread, QTimer, Signal, Slot
-from PySide6.QtGui import QTextCursor
 
 from desktop_agent.application.usage_context import model_overrides_context
-from desktop_agent.application.errors import VoiceRequestError
+from desktop_agent.application.errors import VoiceRequestError, request_error_key
 from desktop_agent.application.ports import DesktopPointerInput, VoiceRequestDiagnostics
 from desktop_agent.application.voice_request_service import VoiceRequestService
 from desktop_agent.domain.interaction import InteractionState
@@ -40,7 +39,7 @@ class _PrepareWorker(QThread):
             self.failed.emit(str(exc))
         except Exception as exc:
             self.failed.emit(
-                translate("error.prepare_unexpected", exception_type=type(exc).__name__)
+                translate(request_error_key(exc))
             )
         finally:
             model_overrides_context.reset(token)
@@ -77,7 +76,7 @@ class _ProcessWorker(QThread):
         except VoiceRequestError as exc:
             self.failed.emit(str(exc))
         except Exception as exc:
-            self.failed.emit(translate("error.voice_unexpected", exception_type=type(exc).__name__))
+            self.failed.emit(translate(request_error_key(exc)))
         finally:
             model_overrides_context.reset(token)
             self._audio_wav = b""
@@ -153,7 +152,7 @@ class _TextProcessWorker(QThread):
         except VoiceRequestError as exc:
             self.failed.emit(str(exc))
         except Exception as exc:
-            self.failed.emit(translate("error.text_unexpected", exception_type=type(exc).__name__))
+            self.failed.emit(translate(request_error_key(exc)))
         finally:
             model_overrides_context.reset(token)
             self._text = ""
@@ -221,7 +220,6 @@ class VoiceRequestController(QObject):
         self._review_send_pending = False
         self._review_ready = False
         self._review_partial = ""
-        self._review_displayed_partial = ""
         self._last_activation_at = 0.0
         self.activity_received.connect(response_window.append_activity)
         if callable(getattr(type(diagnostics), "set_activity_listener", None)):
@@ -275,6 +273,7 @@ class VoiceRequestController(QObject):
         elif self._state is InteractionState.PROCESSING and self._cancel_event is not None:
             self._auto_run_queue = False
             self._cancel_event.set()
+            self._response_window.clear_approval_card()
             self._state = InteractionState.CANCELLING
             self._sync_request_ui()
             self._record_diagnostic("cancel_requested", stage="processing")
@@ -743,8 +742,6 @@ class VoiceRequestController(QObject):
             return
         if self._selected_region is not None:
             profile = replace(profile, selected_region=self._selected_region, pointer_window=self._selected_region_window)
-        if self._review_voice:
-            self._review_displayed_partial = self._response_window.request_input.toPlainText()
         self._state = InteractionState.PROCESSING
         self._response_window.dismiss_voice_capture()
         self._finishing_recording = False
@@ -822,14 +819,7 @@ class VoiceRequestController(QObject):
             self._on_no_speech()
             return
         self._record_diagnostic("draft_transcription_completed", character_count=len(text))
-        draft = self._response_window.request_input.toPlainText()
-        partial = self._review_displayed_partial
-        if partial and draft.endswith(partial):
-            draft = draft[:-len(partial)].rstrip()
-        self._response_window.request_input.setPlainText(
-            f"{draft} {text}" if draft.strip() else text
-        )
-        self._response_window.request_input.moveCursor(QTextCursor.MoveOperation.End)
+        self._response_window.finish_voice_transcript(text)
         self._review_ready = True
         send = self._review_send_pending
         self._review_voice = False
@@ -1055,6 +1045,7 @@ class VoiceRequestController(QObject):
             self._voice_region_selector.cancel()
         self._selected_region = None
         self._selected_region_window = None
+        self._response_window.clear_approval_card()
         self._response_window.finish_activity(self._active_request_id)
         self._response_window.dismiss_voice_capture()
         self._finishing_recording = False

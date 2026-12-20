@@ -2572,7 +2572,8 @@ class ScreenshotActionGrounder:
                             )
                             return translate("error.repeated_blocked_target"), None
                         previous_blocked_target = blocked
-                    if geometry_replans >= self._automation_limit("geometry_replans"):
+                    foreground_changed = str(exc) == "foreground_changed_before_click"
+                    if not foreground_changed and geometry_replans >= self._automation_limit("geometry_replans"):
                         message = (
                             "Another window covers the requested app at the selected click "
                             "point. Move the target into view and retry the task."
@@ -2584,7 +2585,8 @@ class ScreenshotActionGrounder:
                             message,
                             None,
                         )
-                    geometry_replans += 1
+                    if not foreground_changed:
+                        geometry_replans += 1
                     if exc.details.get("hover_completed"):
                         completed_steps.append(
                             f"Hovered {proposal.description!r}; the follow-up action is unconfirmed. "
@@ -5382,6 +5384,10 @@ class ScreenshotActionGrounder:
             current_identity = self._observer.foreground_identity()
             activated = not observed_surface and current_identity != expected_foreground_identity
             if activated:
+                wait_for_idle = getattr(type(self._pointer), "wait_for_pointer_idle", None)
+                if callable(wait_for_idle):
+                    self._pointer.wait_for_pointer_idle()
+                    current_identity = self._observer.foreground_identity()
                 recovered = self._retry_target_foreground(
                     expected_foreground_identity,
                     current_identity,

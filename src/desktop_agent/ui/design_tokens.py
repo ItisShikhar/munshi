@@ -262,6 +262,22 @@ class WindowMetrics:
     activity_bottom: int = 0
 
 
+
+@dataclass(frozen=True)
+class PlanGraphMetrics:
+    columns: int = 3
+    node_width: int = 200
+    node_height: int = 64
+    column_gap: int = 64
+    row_gap: int = 88
+    outer_padding: int = 24
+    branch_lane_gap: int = 24
+    arrow_size: int = 5
+    node_radius: int = 12
+    label_width: int = 184
+
+
+PLAN_GRAPH = PlanGraphMetrics()
 SPACING = Spacing()
 TYPE = Typography()
 CORNERS = Corners()

@@ -7,6 +7,7 @@ import sys
 from collections import deque
 from ctypes import wintypes
 from datetime import datetime
+from difflib import SequenceMatcher
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from time import monotonic
@@ -54,6 +55,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFrame,
     QGraphicsOpacityEffect,
+    QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -613,6 +615,122 @@ class _ComposerInput(QPlainTextEdit):
         self.document().setDocumentMargin(0)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._dictation_range: tuple[int, int] | None = None
+        self._last_transcript = ""
+        self._edited_transcript = ""
+        self._dictation_edited = False
+        self._updating_dictation = False
+        self.document().contentsChange.connect(self._track_dictation_edit)
+
+    def begin_dictation(self) -> None:
+        end = self.document().characterCount() - 1
+        self._dictation_range = (end, end)
+        self._last_transcript = ""
+        self._edited_transcript = ""
+        self._dictation_edited = False
+
+    def _track_dictation_edit(self, position: int, removed: int, added: int) -> None:
+        if self._dictation_range is None or self._updating_dictation:
+            return
+        start, end = self._dictation_range
+        if position + removed <= start:
+            delta = added - removed
+            self._dictation_range = (start + delta, end + delta)
+        elif position < end:
+            self._dictation_edited = True
+            if position >= start and position + removed <= end:
+                self._dictation_range = (start, end + added - removed)
+            else:
+                # An edit straddled the draft and the dictation. Keep it intact
+                # and append subsequent speech in a new range.
+                self._edited_transcript = self._last_transcript
+                end = self.document().characterCount() - 1
+                self._dictation_range = (end, end)
+
+    def update_dictation(self, text: str) -> None:
+        if self._dictation_range is None or text == self._last_transcript:
+            return
+        previous = self._last_transcript
+        self._last_transcript = text
+        if self._edited_transcript:
+            original = self._edited_transcript.split()
+            words = text.split()
+            # Only append speech beyond the edited words. Provider corrections
+            # to the earlier text must not overwrite what the user typed.
+            operation, _, _, start, end = SequenceMatcher(
+                None, original, words, autojunk=False,
+            ).get_opcodes()[-1]
+            text = " ".join(words[start:end]) if operation == "insert" else ""
+        elif self._dictation_edited:
+            start, end = self._dictation_range
+            cursor = QTextCursor(self.document())
+            cursor.setPosition(start)
+            cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+            current = cursor.selectedText().replace("\u2029", "\n")
+            text = self._merge_dictation_revision(previous, current, text)
+        self._replace_dictation(text)
+
+    @staticmethod
+    def _merge_dictation_revision(previous: str, current: str, revised: str) -> str:
+        def tokens(text):
+            return re.findall(r"\w+|[^\w\s]+|\s+", text)
+
+        base = tokens(previous.lstrip())
+
+        def changes(text):
+            updated = tokens(text.lstrip())
+            return [
+                (start, end, updated[new_start:new_end])
+                for kind, start, end, new_start, new_end in
+                SequenceMatcher(None, base, updated, autojunk=False).get_opcodes()
+                if kind != "equal"
+            ]
+
+        manual = changes(current)
+        accepted = [
+            (start, end, replacement)
+            for start, end, replacement in changes(revised)
+            if not any(
+                (start < manual_end and manual_start < end)
+                or (start == manual_start and (start == end or manual_start == manual_end))
+                for manual_start, manual_end, _ in manual
+            )
+        ]
+        for start, end, replacement in sorted(manual + accepted, key=lambda change: change[:2], reverse=True):
+            base[start:end] = replacement
+        return "".join(base)
+
+    def end_dictation(self, *, keep: bool) -> None:
+        if not keep and not self._dictation_edited:
+            self._replace_dictation("")
+        self._dictation_range = None
+
+    def _replace_dictation(self, text: str) -> None:
+        if self._dictation_range is None:
+            return
+        start, end = self._dictation_range
+        cursor = QTextCursor(self.document())
+        cursor.setPosition(start)
+        if text and start:
+            cursor.movePosition(QTextCursor.MoveOperation.PreviousCharacter, QTextCursor.MoveMode.KeepAnchor)
+            if not cursor.selectedText().isspace():
+                text = " " + text
+            cursor.setPosition(start)
+        cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+        if cursor.selectedText() == text:
+            return
+        user_cursor = self.textCursor()
+        user_cursor.setKeepPositionOnInsert(True)
+        self._updating_dictation = True
+        try:
+            if text:
+                cursor.insertText(text)
+            else:
+                cursor.removeSelectedText()
+            self._dictation_range = (start, cursor.position())
+            self.setTextCursor(user_cursor)
+        finally:
+            self._updating_dictation = False
 
     def configure_text_viewport(self) -> None:
         self.setViewportMargins(8, 4, 8, 2)
@@ -786,6 +904,24 @@ class _ActivityLabel(_SelectableLabel):
         size = super().minimumSizeHint()
         size.setHeight(max(size.height(), _activity_row_height(self)))
         return size
+
+
+def _format_activity_output(value, depth=0) -> str:
+    indent = "  " * depth
+    if isinstance(value, dict):
+        lines = []
+        for key, item in value.items():
+            label = str(key).replace("_", " ")
+            if isinstance(item, (dict, list)):
+                lines.append(f"{indent}{label}")
+                lines.append(_format_activity_output(item, depth + 1))
+            else:
+                text = f"{item:.1%}" if isinstance(item, float) and 0 <= item <= 1 else str(item)
+                lines.append(f"{indent}{label}: {text}")
+        return "\n".join(lines)
+    if isinstance(value, list):
+        return "\n".join(_format_activity_output(item, depth) for item in value)
+    return indent + str(value)
 
 
 class _ActivityModelDetail(QPlainTextEdit):
@@ -1159,21 +1295,42 @@ class _TooltipController(QObject):
         panel = QWidget()
         panel.setObjectName("tooltipPanel")
         popup_layout.addWidget(panel)
-        row = QHBoxLayout(panel)
-        row.setContentsMargins(WINDOW.tooltip_left, WINDOW.tooltip_vertical, WINDOW.tooltip_right, WINDOW.tooltip_vertical)
+        content = QVBoxLayout(panel)
+        content.setContentsMargins(WINDOW.tooltip_left, WINDOW.tooltip_vertical, WINDOW.tooltip_right, WINDOW.tooltip_vertical)
+        content.setSpacing(SPACING.related)
+        self.summary = QWidget()
+        row = QHBoxLayout(self.summary)
+        row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(WINDOW.tooltip_gap)
+        content.addWidget(self.summary)
+        self.voice_shortcuts = QWidget()
+        shortcuts = QGridLayout(self.voice_shortcuts)
+        shortcuts.setContentsMargins(0, 0, 0, 0)
+        shortcuts.setHorizontalSpacing(WINDOW.tooltip_gap)
+        shortcuts.setVerticalSpacing(SPACING.related)
+        self.voice_shortcut_rows = []
+        for index in range(3):
+            action = QLabel(objectName="tooltipText")
+            hint = QWidget()
+            hint_layout = QHBoxLayout(hint)
+            hint_layout.setContentsMargins(0, 0, 0, 0)
+            hint_layout.setSpacing(WINDOW.tooltip_gap)
+            before = QLabel(objectName="tooltipText")
+            key = QLabel(objectName="tooltipShortcut")
+            after = QLabel(objectName="tooltipText")
+            for part in (before, key, after):
+                hint_layout.addWidget(part)
+            hint_layout.addStretch()
+            shortcuts.addWidget(action, index, 0)
+            shortcuts.addWidget(hint, index, 1)
+            self.voice_shortcut_rows.append((action, before, key, after))
+        content.addWidget(self.voice_shortcuts)
         self.label = QLabel()
         self.label.setObjectName("tooltipText")
-        self.gesture_before = QLabel()
-        self.gesture_before.setObjectName("tooltipText")
         self.shortcut = QLabel()
         self.shortcut.setObjectName("tooltipShortcut")
-        self.gesture_after = QLabel()
-        self.gesture_after.setObjectName("tooltipText")
         row.addWidget(self.label)
-        row.addWidget(self.gesture_before)
         row.addWidget(self.shortcut)
-        row.addWidget(self.gesture_after)
 
     def register(self, widget: QWidget, label: str, shortcut: str = "") -> None:
         widget.setProperty("munshiTooltip", label)
@@ -1231,22 +1388,21 @@ class _TooltipController(QObject):
             return
         self.label.setText(self._tooltip_text(target))
         shortcut = str(target.property("munshiTooltipShortcut") or "")
-        before = after = ""
-        if target is self._owner.microphone_button and not (
-            self._owner._recording or self._owner._task_active or self._owner._stopping
-        ):
-            gesture = self._owner._activation_gesture_provider()
-            template = {"double-left-ctrl": "Double-tap {key}", "hold-left-ctrl": "Hold {key}"}.get(gesture)
-            if template and self._owner._microphone_available:
-                marker = "__MUNSHI_KEY__"
-                before, _, after = translate(template, key=marker).partition(marker)
-                shortcut = translate("Left Ctrl")
-            else:
-                shortcut = ""
-        self.gesture_before.setText(before.strip())
-        self.gesture_before.setVisible(bool(before.strip()))
-        self.gesture_after.setText(after.strip())
-        self.gesture_after.setVisible(bool(after.strip()))
+        show_voice_shortcuts = target is self._owner.microphone_button and self._owner._microphone_available and (
+            self._owner._recording or not (self._owner._task_active or self._owner._stopping)
+        ) and not self._owner._finishing_recording
+        self.summary.setVisible(not show_voice_shortcuts)
+        self.voice_shortcuts.setVisible(show_voice_shortcuts)
+        if show_voice_shortcuts:
+            marker = "__MUNSHI_KEY__"
+            descriptions = self._owner._microphone_shortcut_rows(marker)
+            for widgets, (action, hint, key) in zip(self.voice_shortcut_rows, descriptions, strict=True):
+                action_label, before_label, key_label, after_label = widgets
+                before, _, after = hint.partition(marker)
+                action_label.setText(action)
+                for label, text in ((before_label, before.strip()), (key_label, key), (after_label, after.strip())):
+                    label.setText(text)
+                    label.setVisible(bool(text))
         self.shortcut.setText(shortcut)
         self.shortcut.setVisible(bool(shortcut))
         target_window = target.window()
@@ -1571,7 +1727,6 @@ class ResponseWindow(QDialog):
         self._stopping = False
         self._recording = False
         self._voice_window_previous = None
-        self._voice_saved_draft = ""
         self._finishing_recording = False
         self._microphone_available = True
         self._pending_requests = []
@@ -2859,10 +3014,13 @@ class ResponseWindow(QDialog):
             self.voice_waveform.set_level(level)
 
     def set_voice_transcript(self, text: str) -> None:
-        """Display interim speech without overwriting the user's saved draft."""
-        if self._recording and self.request_input.toPlainText() != text:
-            self.request_input.setPlainText(text)
-            self.request_input.moveCursor(QTextCursor.MoveOperation.End)
+        """Update only the dictation text that the user has left untouched."""
+        if self._recording or self._finishing_recording:
+            self.request_input.update_dictation(text)
+
+    def finish_voice_transcript(self, text: str) -> None:
+        self.request_input.update_dictation(text)
+        self.request_input.end_dictation(keep=True)
 
     def _on_microphone_button_clicked(self) -> None:
         if self._recording:
@@ -2922,6 +3080,12 @@ class ResponseWindow(QDialog):
             and not self._finishing_recording
             and (active or self._microphone_available)
         )
+        if self._microphone_available and not self._finishing_recording and (self._recording or not active):
+            marker = "__MUNSHI_KEY__"
+            self.microphone_button.setAccessibleDescription(". ".join(
+                f"{action}: {hint.replace(marker, key)}"
+                for action, hint, key in self._microphone_shortcut_rows(marker)
+            ))
         icon_color = theme_for(self._dark).panel if active and self._dark else WHITE if active else None
         if self._finishing_recording or self._stopping:
             self._paint_transcription_spinner()
@@ -2950,6 +3114,22 @@ class ResponseWindow(QDialog):
         if hint is not None and isValid(hint):
             hint.set_gesture(self._activation_gesture_provider(), self._microphone_available)
 
+    def _microphone_shortcut_rows(self, marker: str) -> tuple[tuple[str, str, str], ...]:
+        gesture = self._activation_gesture_provider()
+        template = {"double-left-ctrl": "Double-tap {key}", "hold-left-ctrl": "Hold {key}"}.get(gesture)
+        if template:
+            hint = translate(template, key=marker)
+            key = translate("Left Ctrl")
+            return tuple(
+                (translate(action), hint, key)
+                for action in ("mic.start", "mic.stop", "mic.send")
+            )
+        return (
+            (translate("mic.start"), translate("mic.click_start"), ""),
+            (translate("mic.stop"), translate("mic.click_stop"), ""),
+            (translate("mic.send"), marker, translate("mic.enter")),
+        )
+
     def _activation_gesture_label(self) -> str:
         gesture = self._activation_gesture_provider()
         source = {"double-left-ctrl": "Double-tap Left Ctrl", "hold-left-ctrl": "Hold Left Ctrl"}.get(gesture)
@@ -2966,20 +3146,11 @@ class ResponseWindow(QDialog):
         recording: bool = False,
         finishing_recording: bool = False,
     ) -> None:
-        was_recording = self._recording
-        if recording and not was_recording:
-            self._voice_saved_draft = self.request_input.toPlainText()
-            self.request_input.clear()
-            self.request_input.setReadOnly(True)
-        elif was_recording and not recording:
-            partial = self.request_input.toPlainText()
-            draft = self._voice_saved_draft
-            if finishing_recording and partial.strip():
-                self.request_input.setPlainText(f"{draft} {partial}" if draft.strip() else partial)
-            else:
-                self.request_input.setPlainText(draft)
-            self._voice_saved_draft = ""
-        self.request_input.setReadOnly(recording or finishing_recording)
+        if recording and not self._recording:
+            self.request_input.begin_dictation()
+        elif not recording and not finishing_recording:
+            if self._recording or self._finishing_recording:
+                self.request_input.end_dictation(keep=self._finishing_recording)
         self._task_active = active and not stopping
         self._stopping = stopping
         self._recording = recording
@@ -3652,7 +3823,7 @@ class ResponseWindow(QDialog):
         return translate("Worked for {duration}", duration=duration)
 
     def finish_activity(self, request_id: str | None) -> None:
-        """Collapse a completed stream once while preserving later user choices."""
+        """Keep proposed plans visible when their Activity stream completes."""
         if not request_id:
             return
         for records in self._activity_records.values():
@@ -3672,13 +3843,20 @@ class ResponseWindow(QDialog):
                         widget = record.get("_usage_widget")
                         if widget is not None and isValid(widget):
                             widget.set_usage(usage)
-                record["expanded"] = False
+                has_plan = any(
+                    event.get("type") == "model_response"
+                    and proposed_plan_graph(event.get("tool_calls")) is not None
+                    for event in record["events"]
+                )
+                if not has_plan:
+                    record["expanded"] = False
                 panel = self._activity_panels.get(request_id)
                 if panel is not None and isValid(panel):
                     panel._activity_toggle.setText(self._activity_heading(record))
                     panel._activity_toggle.setAccessibleName(panel._activity_toggle.text())
                     panel._activity_toggle.updateGeometry()
-                    panel._activity_toggle.setChecked(False)
+                    if not has_plan:
+                        panel._activity_toggle.setChecked(False)
                 return
 
     def _append_activity_row(self, layout, payload: dict, *, animate=True) -> None:
@@ -3753,7 +3931,8 @@ class ResponseWindow(QDialog):
                     layout._screenshot_count += 1
                     layout._last_screenshot_toggle.setText(translate("Viewed {count} images", count=layout._screenshot_count))
         elif kind in {"model_response", "decision_response"}:
-            stage = str(payload.get("stage", "model")).replace("_", " ")
+            raw_stage = re.sub(r"_[0-9a-f]{8,}(?:-\d+)?$", "", str(payload.get("stage", "model")))
+            stage = translate("activity.stage." + raw_stage) if raw_stage in {"request_route", "planner_tool_filter", "request_planning", "conversation"} else raw_stage.replace("_", " ")
             if kind == "model_response":
                 output = {
                     key: payload[key] for key in ("content", "tool_calls") if payload.get(key)
@@ -3794,7 +3973,7 @@ class ResponseWindow(QDialog):
             layout._last_screenshot_stack = None
             graph = proposed_plan_graph(payload.get("tool_calls")) if kind == "model_response" else None
             if graph is not None:
-                plan_toggle = _ActivityToggle(translate("Proposed plan"), False)
+                plan_toggle = _ActivityToggle(translate("Proposed plan"), True)
                 plan_content = QWidget()
                 plan_layout = QVBoxLayout(plan_content)
                 plan_layout.setContentsMargins(
@@ -3813,18 +3992,36 @@ class ResponseWindow(QDialog):
                 scroll.setWidget(view)
                 scroll.setFixedHeight(min(360, view.minimumHeight() + 4))
                 plan_layout.addWidget(scroll)
-                copy_plan = QPushButton(translate("Copy Mermaid"))
+                copy_plan = QPushButton(translate("activity.mermaid_diagram"))
+                copy_plan.setIcon(self._lucide_icon("copy", muted=True))
                 copy_plan.setObjectName("diagnosticsAction")
                 def copy_mermaid(_checked=False, source=graph.mermaid()):
                     QApplication.clipboard().setText(source)
                     self._in_app_toast.show_message(translate("answer.copied"), dark=self._dark)
                 copy_plan.clicked.connect(copy_mermaid)
                 plan_layout.addWidget(copy_plan, 0, Qt.AlignmentFlag.AlignLeft)
-                plan_content.hide()
                 plan_toggle.toggled.connect(plan_content.setVisible)
                 layout.addWidget(plan_toggle, 0, Qt.AlignmentFlag.AlignLeft)
                 layout.addWidget(plan_content)
-            text = json.dumps(output, ensure_ascii=False, indent=2, default=str)
+            text = (
+                str(output["content"]) if isinstance(output, dict) and set(output) == {"content"}
+                else _format_activity_output(output)
+            )
+            if kind == "decision_response" and isinstance(response, dict):
+                answers = response.get("answers", {})
+                lines = [str(response.get("model", ""))]
+                if isinstance(answers, dict):
+                    for question, answer in answers.items():
+                        if not isinstance(answer, dict):
+                            continue
+                        choice = str(answer.get("choice", ""))
+                        lines.append(translate("activity.decision_choice", question=question.replace("_", " "), choice=choice))
+                        probabilities = answer.get("probabilities", {})
+                        if isinstance(probabilities, dict):
+                            for name, score in probabilities.items():
+                                if type(score) in (int, float):
+                                    lines.append(f"  {str(name).replace('_', ' ')}  {score:.1%}")
+                text = "\n".join(lines)
             toggle = _ActivityToggle(translate("Model response - {stage}", stage=stage), False)
             branch = QWidget()
             branch_layout = QVBoxLayout(branch)
@@ -3871,10 +4068,12 @@ class ResponseWindow(QDialog):
                 row_layout.addStretch(1)
                 layout.addWidget(row)
                 return
-            if event == "planner_tool_choice_explained":
+            if event == "pointer_resumed":
+                text = translate("activity.resumed")
+            elif event == "planner_tool_choice_explained":
                 text = str(payload.get("explanation", ""))
             elif event == "llm_call_started":
-                text = translate("Asking {model}", model=payload.get("model_id", "the model"))
+                text = translate("activity.using_model", model=payload.get("model_id", "the model"))
             elif event == "llm_retry_scheduled":
                 text = translate("Retrying the model request...")
             elif event == "llm_call_failed":
@@ -3886,7 +4085,25 @@ class ResponseWindow(QDialog):
             label.setObjectName("messageRole")
             label.setIndent(WINDOW.message_text_horizontal)
             label.setWordWrap(True)
-            layout.addWidget(label)
+            icon_name = {
+                "pointer_resumed": "play",
+                "llm_call_started": "git-branch",
+                "llm_retry_scheduled": "arrow-clockwise",
+                "llm_call_failed": "x",
+                "planner_tool_choice_explained": "arrow-elbow-down-right",
+            }.get(event)
+            if icon_name:
+                row = QWidget()
+                row_layout = QHBoxLayout(row)
+                row_layout.setContentsMargins(WINDOW.message_text_horizontal, 0, 0, 0)
+                row_layout.setSpacing(SPACING.icon_gap)
+                icon = QLabel()
+                icon.setPixmap(self._lucide_icon(icon_name, muted=True).pixmap(16, 16))
+                row_layout.addWidget(icon)
+                row_layout.addWidget(label, 1)
+                layout.addWidget(row)
+            else:
+                layout.addWidget(label)
 
     def _render_messages(self, messages, *, activity_conversation=None) -> None:
         previous_scroll = self.message_scroll.verticalScrollBar().value()
@@ -4101,7 +4318,7 @@ class ResponseWindow(QDialog):
         self.request_input.moveCursor(QTextCursor.MoveOperation.End)
 
     def _queue_request(self) -> None:
-        if self._recording:
+        if self._recording or self._finishing_recording:
             return
         text = self.request_input.toPlainText()
         if text.strip():
