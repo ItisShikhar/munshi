@@ -1634,7 +1634,7 @@ class _ModelSelectorButton(QPushButton):
 
 
 class _SendButton(QPushButton):
-    """Paint the circle and arrow from the same pointer state."""
+    """Paint the hoverable send button or the standard stop control."""
 
     def __init__(self):
         super().__init__()
@@ -1658,7 +1658,9 @@ class _SendButton(QPushButton):
         super().hideEvent(event)
 
     def paintEvent(self, event):
-        del event
+        if self.objectName() == "stopRequestButton":
+            super().paintEvent(event)
+            return
         hovered = self._hovered and self.isEnabled()
         color = WHITE if hovered else BRAND_BLUE
         if color not in self._arrow_icons:
@@ -2033,12 +2035,12 @@ class ResponseWindow(QDialog):
         self.queue_button = _SendButton()
         self.queue_button.setObjectName("sendRequestButton")
         self.queue_button.setAccessibleName(translate("Send message"))
-        self.queue_button.setToolTip(translate("Send message"))
+        self._tooltip_controller.register(self.queue_button, translate("Send message"))
         self.queue_button.setFixedSize(CONTROL_SIZE.composer_button, CONTROL_SIZE.composer_button)
-        self.queue_button.clicked.connect(self._queue_request)
+        self.queue_button.clicked.connect(self._on_send_button_clicked)
         self.request_input.submitted.connect(self._queue_request)
+        self.request_input.textChanged.connect(self._refresh_send_button)
         request_row.addWidget(self.queue_button)
-        self.stop_button = self.microphone_button
         composer_layout.addLayout(request_row)
         request_row.setAlignment(Qt.AlignmentFlag.AlignBottom)
         self.composer_stack = _ComposerStack(self.queue_scroll, composer)
@@ -2350,19 +2352,14 @@ class ResponseWindow(QDialog):
         for button, icon_name in (
             (self.settings_button, "settings-2"),
             (self.new_chat_button, "chat-circle-dots"),
-            (self.queue_button, "arrow-up"),
         ):
-            icon_color = (
-                (WHITE if button.underMouse() else BRAND_BLUE)
-                if button is self.queue_button else sidebar_text
-            )
-            button.setIcon(lucide_icon(icon_name, icon_color))
+            button.setIcon(lucide_icon(icon_name, sidebar_text))
             icon_size = round(18 * self._ui_zoom)
             button.setIconSize(QSize(icon_size, icon_size))
         self.conversation_list.doItemsLayout()
         if self._settings_page is not None:
             self._settings_page.set_sidebar_item_height(self.settings_button.sizeHint().height())
-        self._refresh_microphone_button()
+        self._refresh_composer_buttons()
         self._refresh_screen_area_button()
         self.composer_stack.composer.layout().invalidate()
         self.composer_stack.set_scale(self._ui_zoom)
@@ -3090,16 +3087,27 @@ class ResponseWindow(QDialog):
     def _on_microphone_button_clicked(self) -> None:
         if self._recording:
             self.finish_recording_requested.emit()
-        elif self._task_active:
-            self.stop_requested.emit()
-        elif not self._stopping:
+        elif not (self._task_active or self._stopping or self._finishing_recording):
             self.microphone_requested.emit()
+
+    def _send_button_stops_task(self) -> bool:
+        return self._stopping or (
+            self._task_active and not self.request_input.toPlainText().strip()
+        )
+
+    def _on_send_button_clicked(self) -> None:
+        if self._stopping:
+            return
+        if self._send_button_stops_task():
+            self.stop_requested.emit()
+        else:
+            self._queue_request()
 
     def _advance_transcription_spinner(self) -> None:
         self._transcription_spinner_angle = (self._transcription_spinner_angle + 30) % 360
-        self._paint_transcription_spinner()
+        self._paint_composer_spinner()
 
-    def _paint_transcription_spinner(self) -> None:
+    def _paint_composer_spinner(self) -> None:
         size = round(18 * self._ui_zoom)
         pixmap = QPixmap(size, size)
         pixmap.fill(Qt.GlobalColor.transparent)
@@ -3113,20 +3121,18 @@ class ResponseWindow(QDialog):
         painter.drawArc(QRectF(inset, inset, size - 2 * inset, size - 2 * inset),
                         -self._transcription_spinner_angle * 16, 250 * 16)
         painter.end()
-        self.microphone_button.setIcon(QIcon(pixmap))
-        self.microphone_button.setIconSize(QSize(size, size))
+        button = self.queue_button if self._stopping else self.microphone_button
+        button.setIcon(QIcon(pixmap))
+        button.setIconSize(QSize(size, size))
 
     def _refresh_microphone_button(self) -> None:
-        active = self._task_active or self._stopping
-        self.microphone_button.setObjectName("stopRequestButton" if active else "microphoneButton")
+        recording = self._recording and not self._finishing_recording
+        can_start = self._microphone_available and not (self._task_active or self._stopping)
+        self.microphone_button.setObjectName("stopRequestButton" if recording else "microphoneButton")
         if self._finishing_recording:
             description = "Finishing recording"
-        elif self._stopping:
-            description = "Stopping current task"
-        elif self._recording:
+        elif recording:
             description = "Stop recording and process"
-        elif active:
-            description = "Stop current task"
         else:
             description = (
                 "Start voice request"
@@ -3138,43 +3144,66 @@ class ResponseWindow(QDialog):
         self._tooltip_controller.update_tooltip(
             self.microphone_button,
             description,
-            self._activation_gesture_label() if not active and not self._recording and self._microphone_available else "",
+            self._activation_gesture_label() if can_start and not recording else "",
         )
         self.microphone_button.setEnabled(
-            not self._stopping
-            and not self._finishing_recording
-            and (active or self._microphone_available)
+            not self._finishing_recording and not self._stopping and (recording or can_start)
         )
-        if self._microphone_available and not self._finishing_recording and (self._recording or not active):
+        if self._microphone_available and not self._finishing_recording and (recording or can_start):
             marker = "__MUNSHI_KEY__"
             self.microphone_button.setAccessibleDescription(". ".join(
                 f"{action}: {hint.replace(marker, key)}"
                 for action, hint, key in self._microphone_shortcut_rows(marker)
             ))
-        icon_color = theme_for(self._dark).panel if active and self._dark else WHITE if active else None
-        if self._finishing_recording or self._stopping:
-            self._paint_transcription_spinner()
-            if not reduce_motion() and not self._transcription_spinner_timer.isActive():
+        theme = theme_for(self._dark)
+        self.microphone_button.setIcon(
+            self._lucide_icon("stop-fill" if recording else "microphone", color_override=theme.panel if recording else None)
+        )
+        icon_size = round((12 if recording else 18) * self._ui_zoom)
+        self.microphone_button.setIconSize(QSize(icon_size, icon_size))
+        self.microphone_button.style().unpolish(self.microphone_button)
+        self.microphone_button.style().polish(self.microphone_button)
+
+    def _refresh_send_button(self) -> None:
+        button = self.queue_button
+        stop_mode = self._send_button_stops_task()
+        object_name = "stopRequestButton" if stop_mode else "sendRequestButton"
+        if button.objectName() != object_name:
+            button.setObjectName(object_name)
+            button.style().unpolish(button)
+            button.style().polish(button)
+        description = translate(
+            "Stopping current task" if self._stopping else "Stop current task" if stop_mode else "Send message"
+        )
+        if button.accessibleName() != description:
+            button.setAccessibleName(description)
+            self._tooltip_controller.update_tooltip(button, description)
+        button.setEnabled(not (self._stopping or self._finishing_recording))
+        if not self._stopping:
+            icon_size = round((12 if stop_mode else 18) * self._ui_zoom)
+            button.setIconSize(QSize(icon_size, icon_size))
+            if stop_mode:
+                button.setIcon(self._lucide_icon("stop-fill", color_override=theme_for(self._dark).panel))
+        button.update()
+
+    def _refresh_composer_buttons(self) -> None:
+        self._refresh_microphone_button()
+        self._refresh_send_button()
+        spinning = self._finishing_recording or self._stopping
+        if spinning:
+            self._paint_composer_spinner()
+        if spinning and not reduce_motion():
+            if not self._transcription_spinner_timer.isActive():
                 self._transcription_spinner_timer.start()
         else:
             self._transcription_spinner_timer.stop()
-            self.microphone_button.setIcon(
-                self._lucide_icon(
-                    "stop-fill" if active else "microphone",
-                    color_override=icon_color,
-                )
-            )
-            icon_size = round((12 if active else 18) * self._ui_zoom)
-            self.microphone_button.setIconSize(QSize(icon_size, icon_size))
-        self.microphone_button.style().unpolish(self.microphone_button)
-        self.microphone_button.style().polish(self.microphone_button)
 
     def set_activation_gesture_provider(self, provider) -> None:
         self._activation_gesture_provider = provider
         self.refresh_activation_gesture()
 
     def refresh_activation_gesture(self, *_args) -> None:
-        self._refresh_microphone_button()
+        self._refresh_composer_buttons()
         hint = self._empty_activation_hint
         if hint is not None and isValid(hint):
             hint.set_gesture(self._activation_gesture_provider(), self._microphone_available)
@@ -3233,7 +3262,7 @@ class ResponseWindow(QDialog):
         self._composer_action_row.setStretch(1, 1 if showing_waveform else 0)
         self._composer_action_row.setStretch(2, 0 if showing_waveform else 1)
         self.composer_stack.composer.layout().invalidate()
-        self._refresh_microphone_button()
+        self._refresh_composer_buttons()
         self.set_pending_requests(self._pending_requests)
 
     def set_screen_area_selected(self, selected: bool) -> None:

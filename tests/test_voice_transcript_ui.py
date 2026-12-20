@@ -152,6 +152,48 @@ class VoiceTranscriptUiTests(unittest.TestCase):
         window._exit_requested = True
         window.close()
 
+    def test_text_request_stops_from_the_send_button(self):
+        window = ResponseWindow()
+        self.addCleanup(window.close)
+        window._exit_requested = True
+        window.set_microphone_available(True)
+        window.set_busy_behavior_provider(lambda: "queue")
+        submitted, queued, stopped = [], [], []
+
+        def start(text):
+            submitted.append(text)
+            window.set_task_active(True)
+
+        def stop():
+            stopped.append(True)
+            window.set_task_active(False, stopping=True)
+
+        window.immediate_text_submitted.connect(start)
+        window.text_request_submitted.connect(queued.append)
+        window.stop_requested.connect(stop)
+
+        window.request_input.setPlainText("Find Downloads")
+        window.queue_button.click()
+        self.assertEqual(submitted, ["Find Downloads"])
+        self.assertEqual(window.queue_button.objectName(), "stopRequestButton")
+        self.assertEqual(window.queue_button.accessibleName(), "Stop current task")
+        self.assertEqual(window.microphone_button.objectName(), "microphoneButton")
+        self.assertFalse(window.microphone_button.isEnabled())
+
+        window.request_input.setPlainText("Find my latest download too")
+        self.assertEqual(window.queue_button.accessibleName(), "Send message")
+        window.queue_button.click()
+        self.assertEqual(queued, ["Find my latest download too"])
+        self.assertEqual(window.queue_button.accessibleName(), "Stop current task")
+
+        window.queue_button.click()
+        self.assertEqual(stopped, [True])
+        self.assertEqual(window.queue_button.accessibleName(), "Stopping current task")
+        self.assertFalse(window.queue_button.isEnabled())
+        window.set_task_active(False)
+        self.assertEqual(window.queue_button.accessibleName(), "Send message")
+        self.assertTrue(window.microphone_button.isEnabled())
+
     def test_recording_keeps_composer_height_and_restores_existing_draft(self):
         window = ResponseWindow()
         window.resize(1000, 700)
@@ -165,6 +207,7 @@ class VoiceTranscriptUiTests(unittest.TestCase):
         self.assertFalse(window.request_input.isHidden())
         self.assertFalse(window.voice_waveform.isHidden())
         self.assertFalse(window.microphone_button.isHidden())
+        self.assertEqual(window.microphone_button.objectName(), "stopRequestButton")
         self.assertTrue(window.queue_button.isHidden())
         self.assertTrue(window.approval_mode_button.isHidden())
         self.assertTrue(window.screen_area_button.isHidden())
