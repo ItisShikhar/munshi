@@ -760,6 +760,34 @@ class _SidebarButton(QPushButton):
         painter.drawControl(QStyle.ControlElement.CE_PushButtonLabel, option)
 
 
+def _activity_row_height(widget: QWidget) -> int:
+    return max(
+        WINDOW.activity_row_min_height,
+        max(widget.fontMetrics().height(), widget.fontMetrics().lineSpacing())
+        + 2 * SPACING.activity_text_vertical,
+    )
+
+
+class _ActivityLabel(_SelectableLabel):
+    """Match disclosure rows while allowing longer activity text to wrap."""
+
+    def __init__(self, text=""):
+        super().__init__(text)
+        self.setContentsMargins(0, SPACING.activity_text_vertical, 0, SPACING.activity_text_vertical)
+        self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+
+    def sizeHint(self) -> QSize:
+        size = super().sizeHint()
+        size.setHeight(max(size.height(), _activity_row_height(self)))
+        return size
+
+    def minimumSizeHint(self) -> QSize:
+        size = super().minimumSizeHint()
+        size.setHeight(max(size.height(), _activity_row_height(self)))
+        return size
+
+
 class _ActivityModelDetail(QPlainTextEdit):
     """Fit short model replies and scroll within the height limit for longer ones."""
 
@@ -811,7 +839,7 @@ class _ActivityToggle(QPushButton):
         inset = 8 if conversation else WINDOW.message_text_horizontal
         return QSize(
             inset + self.fontMetrics().horizontalAdvance(self.text()) + gap + icon_size + inset,
-            max(24 if not conversation else 28, self.fontMetrics().height() + (8 if conversation else 4)),
+            max(28, self.fontMetrics().height() + 8) if conversation else _activity_row_height(self),
         )
 
     def _set_chevron_angle(self, angle):
@@ -3592,13 +3620,13 @@ class ResponseWindow(QDialog):
         layout = QVBoxLayout(panel)
         panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         layout.setContentsMargins(0, 0, WINDOW.message_text_horizontal, WINDOW.activity_bottom)
-        layout.setSpacing(SPACING.related)
+        layout.setSpacing(SPACING.activity_row_gap)
         heading = _ActivityToggle(self._activity_heading(record), record.get("expanded", True))
         layout.addWidget(heading, 0, Qt.AlignmentFlag.AlignLeft)
         content = QWidget()
         content_layout = QVBoxLayout(content)
         content_layout.setContentsMargins(WINDOW.activity_indent, 0, 0, 0)
-        content_layout.setSpacing(SPACING.related)
+        content_layout.setSpacing(SPACING.activity_row_gap)
         content.setVisible(heading.isChecked())
         layout.addWidget(content)
 
@@ -3660,7 +3688,7 @@ class ResponseWindow(QDialog):
             if not text:
                 return
             layout._last_screenshot_stack = None
-            label = _SelectableLabel(text)
+            label = _ActivityLabel(text)
             label.setObjectName("messageRole")
             label.setIndent(WINDOW.message_text_horizontal)
             label.setTextFormat(Qt.TextFormat.PlainText)
@@ -3691,7 +3719,7 @@ class ResponseWindow(QDialog):
                 group = QWidget()
                 group_layout = QVBoxLayout(group)
                 group_layout.setContentsMargins(0, 0, 0, 0)
-                group_layout.setSpacing(SPACING.micro)
+                group_layout.setSpacing(SPACING.activity_row_gap)
                 heading_row = QHBoxLayout()
                 heading_row.setContentsMargins(WINDOW.message_text_horizontal, 0, 0, 0)
                 heading_row.setSpacing(SPACING.icon_gap)
@@ -3772,8 +3800,8 @@ class ResponseWindow(QDialog):
                 plan_layout.setContentsMargins(
                     WINDOW.activity_indent + WINDOW.message_text_horizontal, 0, 0, 0
                 )
-                plan_layout.setSpacing(SPACING.related)
-                note = _SelectableLabel(translate("Proposed paths may change; they are not proof of execution."))
+                plan_layout.setSpacing(SPACING.activity_row_gap)
+                note = _ActivityLabel(translate("Proposed paths may change; they are not proof of execution."))
                 note.setObjectName("messageRole")
                 note.setWordWrap(True)
                 plan_layout.addWidget(note)
@@ -3820,7 +3848,7 @@ class ResponseWindow(QDialog):
                 icon = QLabel()
                 size = round(16 * self._ui_zoom)
                 icon.setPixmap(self._lucide_icon("hand-palm", muted=True).pixmap(size, size))
-                label = _SelectableLabel(translate("Requested permission"))
+                label = _ActivityLabel(translate("Requested permission"))
                 label.setObjectName("messageRole")
                 row_layout.addWidget(icon)
                 row_layout.addWidget(label)
@@ -3836,7 +3864,7 @@ class ResponseWindow(QDialog):
                 row_layout.setSpacing(SPACING.compact)
                 icon = QLabel()
                 icon.setPixmap(self._lucide_icon("scan-text", muted=True).pixmap(16, 16))
-                label = _SelectableLabel(translate("Ran OCR on image"))
+                label = _ActivityLabel(translate("Ran OCR on image"))
                 label.setObjectName("messageRole")
                 row_layout.addWidget(icon)
                 row_layout.addWidget(label)
@@ -3854,7 +3882,7 @@ class ResponseWindow(QDialog):
             else:
                 return
             layout._last_screenshot_stack = None
-            label = _SelectableLabel(text)
+            label = _ActivityLabel(text)
             label.setObjectName("messageRole")
             label.setIndent(WINDOW.message_text_horizontal)
             label.setWordWrap(True)

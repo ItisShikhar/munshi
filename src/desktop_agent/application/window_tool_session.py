@@ -18,6 +18,14 @@ class WindowToolSession:
     selected_capture_window: tuple[int, int] | None = None
     planner_tool_groups: dict[str, str] = field(default_factory=dict)
     document_snapshots: dict[str, object] = field(default_factory=dict)
+    extracted_information: dict[str, dict[str, str]] = field(default_factory=dict)
+
+    def remember_information(self, entries):
+        """Keep task facts across screen changes until this request ends."""
+        updated = {**self.extracted_information, **{entry["key"]: dict(entry) for entry in entries}}
+        if len(updated) > 32:
+            raise ValueError("request_information_capacity_reached")
+        self.extracted_information = updated
 
     def take_early_application(self, name: str) -> WindowActivation | None:
         early = self.early_application
@@ -33,6 +41,7 @@ class WindowToolSession:
     def close(self) -> None:
         self.snapshots.close()
         self.document_snapshots.clear()
+        self.extracted_information.clear()
 
     def list_windows(self, *, include_titles: bool = False) -> list[dict[str, object]]:
         result = []

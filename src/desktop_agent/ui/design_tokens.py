@@ -26,6 +26,8 @@ class Spacing:
     message_horizontal: int = 8
     message_vertical: int = 16
     message_gap: int = 12
+    activity_row_gap: int = 4
+    activity_text_vertical: int = 2
     composer_horizontal: int = 8
     composer_top: int = 10
     composer_bottom: int = 8
@@ -254,6 +256,7 @@ class WindowMetrics:
     approval_card_horizontal: int = 16
     approval_card_vertical: int = 14
     approval_card_gap: int = 10
+    activity_row_min_height: int = 24
     activity_indent: int = 12
     activity_detail_max_height: int = 180
     activity_bottom: int = 0
