@@ -1,9 +1,10 @@
 """Small multiline request bar docked to the top of a display."""
 
 import sys
+from math import cos, exp, sin
 from time import monotonic
 
-from PySide6.QtCore import QEasingCurve, QPoint, QRectF, Qt, QTimer, Signal, QVariantAnimation
+from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, Signal, QVariantAnimation
 from PySide6.QtGui import QColor, QCursor, QGuiApplication, QImage, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import QHBoxLayout, QPlainTextEdit, QToolButton, QWidget
 
@@ -12,11 +13,15 @@ from desktop_agent.ui.design_tokens import CORNERS, SPACING
 from desktop_agent.ui.icons import lucide_icon
 from desktop_agent.ui.motion import (
     QUICK_INPUT_BACKDROP_REFRESH_MS,
+    QUICK_INPUT_FLING_LOOKAHEAD_SECONDS,
+    QUICK_INPUT_FLING_SAMPLE_SECONDS,
     QUICK_INPUT_RELEASE_MS,
+    QUICK_INPUT_SPRING_DECAY,
+    QUICK_INPUT_SPRING_FREQUENCY,
     reduce_motion,
 )
 from desktop_agent.ui.settings_controls import _continuous_rect
-from desktop_agent.ui.theme import QUICK_INPUT_SURFACE_ALPHA, theme_for
+from desktop_agent.ui.theme import BLACK, QUICK_INPUT_SURFACE_ALPHA, WHITE, theme_for
 
 
 class _QuickEditor(QPlainTextEdit):
@@ -31,6 +36,27 @@ class _QuickEditor(QPlainTextEdit):
             event.accept()
             return
         super().keyPressEvent(event)
+
+
+class _QuickButton(QToolButton):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._normal_icon = self.icon()
+        self._hover_icon = self.icon()
+
+    def set_icon_colors(self, name: str, normal: str, hover: str) -> None:
+        self._normal_icon = lucide_icon(name, normal)
+        self._hover_icon = lucide_icon(name, hover)
+        self.setIcon(self._hover_icon if self.underMouse() else self._normal_icon)
+
+    def enterEvent(self, event) -> None:
+        super().enterEvent(event)
+        self.setIcon(self._hover_icon)
+
+    def leaveEvent(self, event) -> None:
+        super().leaveEvent(event)
+        self.setIcon(self._normal_icon)
 
 
 class QuickInput(QWidget):
@@ -49,7 +75,7 @@ class QuickInput(QWidget):
         self._backdrop_timer = QTimer(self)
         self._backdrop_timer.setInterval(QUICK_INPUT_BACKDROP_REFRESH_MS)
         self._backdrop_timer.timeout.connect(self._refresh_backdrop)
-        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.setCursor(Qt.CursorShape.ArrowCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self.setAccessibleName(translate("Ask with text"))
         self._theme = theme_for(owner._dark)
@@ -59,12 +85,16 @@ class QuickInput(QWidget):
         self._velocity = 0.0
         self._spring = QVariantAnimation(self)
         self._spring.setDuration(QUICK_INPUT_RELEASE_MS)
-        self._spring.setEasingCurve(QEasingCurve.Type.OutBack)
+        self._spring.setStartValue(0.0)
+        self._spring.setEndValue(QUICK_INPUT_RELEASE_MS / 1000)
+        self._fling_origin = self._fling_destination = self._fling_velocity = 0
         self._spring.valueChanged.connect(self._animate_release)
         QGuiApplication.instance().screenRemoved.connect(self._screen_removed)
 
         self.editor = _QuickEditor(self)
         self.editor.setAccessibleName(translate("Ask with text"))
+        self.editor.setCursor(Qt.CursorShape.IBeamCursor)
+        self.editor.viewport().setCursor(Qt.CursorShape.IBeamCursor)
         self.editor.setTabChangesFocus(True)
         self.editor.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.editor.document().setDocumentMargin(SPACING.micro)
@@ -72,6 +102,7 @@ class QuickInput(QWidget):
         self._send = self._button(self._submit)
         self._mic = self._button(self._start_voice)
         self._close = self._button(self.hide)
+        self._owner._tooltip_controller.register(self._close, translate("Minimize"))
         layout = QHBoxLayout(self)
         layout.setContentsMargins(
             SPACING.quick_input_left_padding,
@@ -89,7 +120,7 @@ class QuickInput(QWidget):
         self.editor.document().documentLayout().documentSizeChanged.connect(self._update_editor)
 
     def _button(self, handler):
-        button = QToolButton(self)
+        button = _QuickButton(self)
         button.setFixedSize(SPACING.quick_input_button, SPACING.quick_input_button)
         button.clicked.connect(handler)
         return button
@@ -97,6 +128,8 @@ class QuickInput(QWidget):
     def show_input(self, _checked: bool = False, *, activate: bool = True) -> None:
         self._theme = theme_for(self._owner._dark)
         theme = self._theme
+        self.setProperty("lightAppearance", not self._owner._dark)
+        self._owner._tooltip_controller.update_tooltip(self._close, translate("Minimize"))
         self.setFont(self._owner.font())
         self.setStyleSheet(
             "QWidget#munshiQuickInput { background: transparent; }"
@@ -109,9 +142,9 @@ class QuickInput(QWidget):
         for button, icon, label in (
             (self._send, "arrow-up", "Send message"),
             (self._mic, "microphone", "Ask with voice"),
-            (self._close, "x", "Close"),
+            (self._close, "x", "Minimize"),
         ):
-            button.setIcon(lucide_icon(icon, theme.text))
+            button.set_icon_colors(icon, theme.sidebar_text, WHITE if self._owner._dark else BLACK)
             button.setAccessibleName(translate(label))
         self._mic.setVisible(self._owner._microphone_available)
         self._mic.setEnabled(not self._owner._task_active and not self._owner._stopping)
@@ -130,9 +163,15 @@ class QuickInput(QWidget):
             self.activateWindow()
             self.editor.setFocus()
 
+    @staticmethod
+    def _dock_area(screen):
+        bounds = screen.availableGeometry()
+        gutter = min(SPACING.quick_input_side_gutter, max(0, (bounds.width() - SPACING.quick_input_width) // 2))
+        return bounds.adjusted(gutter, SPACING.quick_input_top_gutter, -gutter, 0)
+
     def _dock(self, screen, x: int | None = None) -> None:
         self._dock_screen = screen
-        bounds = screen.availableGeometry()
+        bounds = self._dock_area(screen)
         width = min(SPACING.quick_input_width, bounds.width())
         if self.width() != width:
             self.setFixedWidth(width)
@@ -140,7 +179,7 @@ class QuickInput(QWidget):
             x = bounds.left() + (bounds.width() - width) // 2
         self.move(
             max(bounds.left(), min(x, bounds.right() + 1 - width)),
-            bounds.top() + SPACING.quick_input_top_gutter,
+            bounds.top(),
         )
 
     def _screen_removed(self, screen) -> None:
@@ -161,6 +200,9 @@ class QuickInput(QWidget):
                 self._backdrop_timer.start()
 
     def hideEvent(self, event) -> None:
+        self._spring.stop()
+        self._last_drag = None
+        self.setCursor(Qt.CursorShape.ArrowCursor)
         self._backdrop_timer.stop()
         self._backdrop = QImage()
         super().hideEvent(event)
@@ -203,7 +245,7 @@ class QuickInput(QWidget):
 
     def mouseReleaseEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton and self._last_drag is not None:
-            self.setCursor(Qt.CursorShape.OpenHandCursor)
+            self.setCursor(Qt.CursorShape.ArrowCursor)
             self._end_drag(event.globalPosition().toPoint())
             event.accept()
             return
@@ -222,29 +264,60 @@ class QuickInput(QWidget):
         now = monotonic()
         if self._last_drag is not None:
             previous_x, previous_time = self._last_drag
+            elapsed = now - previous_time
             if point.x() != previous_x:
-                self._velocity = (point.x() - previous_x) / max(0.016, now - previous_time)
+                velocity = (point.x() - previous_x) / max(0.008, elapsed)
+                if elapsed >= QUICK_INPUT_FLING_SAMPLE_SECONDS:
+                    self._velocity = 0.0
+                else:
+                    self._velocity = self._velocity * 0.25 + velocity * 0.75
                 self._last_drag = (point.x(), now)
         self._dock(screen, point.x() - self._drag_offset)
 
     def _end_drag(self, point: QPoint) -> None:
         self._drag_to(point)
-        recent = self._last_drag is not None and monotonic() - self._last_drag[1] < 0.12
+        recent = (
+            self._last_drag is not None
+            and monotonic() - self._last_drag[1] < QUICK_INPUT_FLING_SAMPLE_SECONDS
+        )
         self._last_drag = None
         screen = self._dock_screen
         if screen is None or not recent or reduce_motion():
             return
-        bounds = screen.availableGeometry()
-        travel = max(-48, min(48, round(self._velocity * 0.055)))
-        destination = max(bounds.left(), min(self.x() + travel, bounds.right() + 1 - self.width()))
-        if destination != self.x():
-            self._spring.setStartValue(self.x())
-            self._spring.setEndValue(destination)
-            self._spring.start()
+        bounds = self._dock_area(screen)
+        maximum = bounds.right() + 1 - self.width()
+        limit = SPACING.quick_input_max_fling
+        travel = max(-limit, min(limit, round(self._velocity * QUICK_INPUT_FLING_LOOKAHEAD_SECONDS)))
+        if abs(travel) < SPACING.icon_gap:
+            return
+        self._fling_origin = self.x()
+        self._fling_destination = max(bounds.left(), min(self.x() + travel, maximum))
+        self._fling_velocity = travel / QUICK_INPUT_FLING_LOOKAHEAD_SECONDS
+        self._spring.start()
 
-    def _animate_release(self, x: int) -> None:
-        if self._dock_screen is not None:
-            self._dock(self._dock_screen, x)
+    def _animate_release(self, elapsed: float) -> None:
+        screen = self._dock_screen
+        if screen is None:
+            return
+        destination = self._fling_destination
+        if elapsed >= QUICK_INPUT_RELEASE_MS / 1000:
+            self._dock(screen, destination)
+            return
+        offset = self._fling_origin - destination
+        decay = QUICK_INPUT_SPRING_DECAY
+        frequency = QUICK_INPUT_SPRING_FREQUENCY
+        momentum = (self._fling_velocity + decay * offset) / frequency
+        x = destination + exp(-decay * elapsed) * (
+            offset * cos(frequency * elapsed) + momentum * sin(frequency * elapsed)
+        )
+        bounds = self._dock_area(screen)
+        maximum = bounds.right() + 1 - self.width()
+        # Reflect overshoot back inside the gutter with some energy lost on impact.
+        if x > maximum:
+            x = maximum - min(SPACING.quick_input_edge_rebound, (x - maximum) * 0.32)
+        elif x < bounds.left():
+            x = bounds.left() + min(SPACING.quick_input_edge_rebound, (bounds.left() - x) * 0.32)
+        self._dock(screen, round(x))
 
     def _update_editor(self) -> None:
         self._send.setEnabled(bool(self.editor.toPlainText().strip()))

@@ -1,11 +1,12 @@
 """Optional, temporary screen-region selection during voice recording."""
 
-from PySide6.QtCore import QPoint, QRect, Qt, Signal
+from PySide6.QtCore import QRect, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
-from desktop_agent.ui.theme import BRAND_BLUE
 from desktop_agent.i18n import translate
+from desktop_agent.ui.display_timing import interval_for_refresh
+from desktop_agent.ui.theme import BRAND_BLUE
 
 
 class _SelectionPreview(QWidget):
@@ -25,7 +26,9 @@ class _SelectionPreview(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(QPen(QColor(BRAND_BLUE), 2))
-        painter.setBrush(QColor(1, 0, 255, 36))
+        fill = QColor(BRAND_BLUE)
+        fill.setAlpha(36)
+        painter.setBrush(fill)
         painter.drawRect(self.rect().adjusted(1, 1, -1, -1))
 
 
@@ -47,6 +50,9 @@ class VoiceRegionSelector(QWidget):
         self._screen = None
         self._finish_on_release = False
         self._preview = _SelectionPreview()
+        self._drag_timer = QTimer(self)
+        self._drag_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._drag_timer.timeout.connect(self._refresh_drag)
         self.setWindowFlags(
             Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowDoesNotAcceptFocus
@@ -54,7 +60,6 @@ class VoiceRegionSelector(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
-        self.setMouseTracking(True)
 
     def begin(self, *, finish_on_release: bool = False) -> None:
         screen = QGuiApplication.screenAt(QCursor.pos())
@@ -62,10 +67,14 @@ class VoiceRegionSelector(QWidget):
             if finish_on_release:
                 self.completed.emit()
             return
+        self._stop_drag()
+        self._preview.hide()
         self._screen = screen
+        self.setScreen(screen)
+        self._preview.setScreen(screen)
+        self._drag_timer.setInterval(interval_for_refresh(screen.refreshRate()))
         self._finish_on_release = finish_on_release
         self._start = self._current = self._native_start = self._native_end = None
-        self._drawing = False
         self.setGeometry(screen.geometry())
         self.setCursor(Qt.CursorShape.CrossCursor)
         self.show()
@@ -94,21 +103,34 @@ class VoiceRegionSelector(QWidget):
         self._drawing = True
         self.drag_started.emit()
         self.grabMouse()
+        self._drag_timer.start()
         event.accept()
 
     def mouseMoveEvent(self, event) -> None:
-        if self._drawing:
-            self._current = event.position().toPoint()
-            try:
-                self._native_end = self._native_pointer.position()
-            except OSError:
-                self.cancel()
-                if self._finish_on_release:
-                    self.completed.emit()
-                event.accept()
-                return
-            self.update()
+        # The drag timer samples the latest cursor position at the monitor's refresh rate.
         event.accept()
+
+    def _refresh_drag(self) -> None:
+        current = self.mapFromGlobal(QCursor.pos())
+        if current != self._current:
+            self._current = current
+            self._show_preview(QRect(self._start, current).normalized().intersected(self.rect()))
+
+    def _show_preview(self, logical: QRect) -> None:
+        if logical.width() < 3 or logical.height() < 3:
+            self._preview.hide()
+            return
+        logical.moveTopLeft(self.mapToGlobal(logical.topLeft()))
+        self._preview.setGeometry(logical)
+        if not self._preview.isVisible():
+            self._preview.show()
+            self._preview.raise_()
+
+    def _stop_drag(self) -> None:
+        self._drag_timer.stop()
+        if self._drawing:
+            self._drawing = False
+            self.releaseMouse()
 
     def mouseReleaseEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton and self._drawing:
@@ -121,11 +143,11 @@ class VoiceRegionSelector(QWidget):
                     self.completed.emit()
                 event.accept()
                 return
-            self._drawing = False
-            self.releaseMouse()
-            self.update()
+            self._stop_drag()
             if self._finish_on_release:
                 self.finish()
+            else:
+                self._show_preview(QRect(self._start, self._current).normalized().intersected(self.rect()))
         event.accept()
 
     def finish(self) -> None:
@@ -138,8 +160,8 @@ class VoiceRegionSelector(QWidget):
                 self.cancel()
                 return
             self._current = self.mapFromGlobal(QCursor.pos())
-            self.releaseMouse()
-        self._drawing = False
+        self._stop_drag()
+        self._preview.hide()
         self.hide()
         if self._native_start is None or self._native_end is None or QGuiApplication.screenAt(QCursor.pos()) != self._screen:
             self.completed.emit()
@@ -149,20 +171,16 @@ class VoiceRegionSelector(QWidget):
         rectangle = (min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2))
         if rectangle[2] - rectangle[0] >= 6 and rectangle[3] - rectangle[1] >= 6:
             logical = QRect(self._start, self._current).normalized()
-            logical.moveTopLeft(self.mapToGlobal(logical.topLeft()))
-            self._preview.setGeometry(logical)
             self.selected.emit(rectangle)
-            self._preview.show()
-            self._preview.raise_()
+            self._show_preview(logical)
         self.completed.emit()
 
     def cancel_gesture(self) -> None:
         if self._finish_on_release:
             return
-        if self._drawing:
-            self.releaseMouse()
-        self._drawing = False
+        self._stop_drag()
         self.hide()
+        self._preview.hide()
 
     def cancel_draft(self) -> None:
         if self._finish_on_release and self.isVisible():
@@ -170,9 +188,7 @@ class VoiceRegionSelector(QWidget):
             self.completed.emit()
 
     def cancel(self) -> None:
-        if self._drawing:
-            self.releaseMouse()
-        self._drawing = False
+        self._stop_drag()
         self.hide()
         self._preview.hide()
 
@@ -188,9 +204,3 @@ class VoiceRegionSelector(QWidget):
             label = QRect((self.width() - width) // 2, 18, width, metrics.height() + 18)
             painter.drawRoundedRect(label, 8, 8)
             painter.drawText(label, Qt.AlignmentFlag.AlignCenter, message)
-        if self._start is not None and self._current is not None:
-            rectangle = QRect(self._start, self._current).normalized()
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setPen(QPen(QColor(BRAND_BLUE), 2))
-            painter.setBrush(QColor(1, 0, 255, 36))
-            painter.drawRect(rectangle)

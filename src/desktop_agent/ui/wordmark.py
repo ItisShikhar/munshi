@@ -10,8 +10,8 @@ _BRANDING = Path(__file__).resolve().parent.parent / "assets" / "branding"
 
 
 def application_icon() -> QIcon:
-    """Return the thinking mascot for Munshi's windows and tray."""
-    return QIcon(str(_BRANDING / "munshi-thinking-icon.svg"))
+    """Return the listening mascot for Munshi's windows and tray."""
+    return QIcon(str(_BRANDING / "munshi-listening-icon.svg"))
 
 
 def render_sidebar_wordmark(size: QSize, pixel_ratio: float, color: QColor) -> QPixmap:

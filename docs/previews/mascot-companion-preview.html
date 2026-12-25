@@ -3,19 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Munshi companion - animation study</title>
+<title>Munshi companion / Looks and poses</title>
 <style>
   :root { color-scheme: dark; font-family: Inter, "Segoe UI", sans-serif; }
   * { box-sizing: border-box; }
   body { margin: 0; background: #171717; color: #f2f1ef; min-height: 100vh;
     display: grid; place-items: center; padding: 32px; }
-  main { width: min(900px, 100%); }
+  main { width: min(1120px, 100%); }
   header { display: flex; justify-content: space-between; align-items: end; gap: 24px;
     border-bottom: 1px solid #343332; padding-bottom: 22px; }
   h1 { font-size: clamp(24px, 4vw, 40px); margin: 0; letter-spacing: -.04em; }
   header p { color: #999795; margin: 8px 0 0; font-size: 14px; }
-  .tag { font-size: 11px; color: #b8b5b2; border: 1px solid #444240;
-    border-radius: 20px; padding: 7px 10px; white-space: nowrap; }
   .stage { height: min(60vh, 500px); min-height: 340px; display: grid; place-items: center;
     background: radial-gradient(ellipse at center, #242326 0%, #1c1b1c 70%);
     border-radius: 20px; margin: 24px 0; overflow: hidden; }
@@ -48,13 +46,55 @@
   .pointer-settings { display: flex; align-items: center; gap: 14px; margin-top: 14px; color: #aaa8a5; font-size: 13px; }
   .pointer-settings input { max-width: 180px; }
   .note { color: #888684; line-height: 1.5; font-size: 13px; margin-top: 20px; }
-  @media (max-width: 500px) { header { align-items: start; } .tag { display: none; } }
+  @media (max-width: 500px) { header { align-items: start; } }
+
+  .finish-study { margin: 24px 0 44px; }
+  .finish-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 16px; }
+  .finish-controls label { color: #bbb8b4; font-size: 13px; }
+  .finish-controls select { font: inherit; font-size: 13px; color: #f2f1ef; background: #272625;
+    border: 1px solid #403e3c; border-radius: 12px; padding: 9px 12px; }
+  .finish-controls .surface-switch { display: flex; gap: 4px; margin-left: auto; }
+  .finish-controls .surface-switch button { padding: 8px 12px; }
+  .finish-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+  .finish { border: 1px solid #3a3836; border-radius: 18px; background: #242322; overflow: hidden; }
+  .finish-sample { position: relative; height: 160px; display: grid; place-items: center;
+    background: radial-gradient(ellipse at 45% 30%, #333438, #222328 80%); }
+  .finish-grid[data-surface="light"] .finish-sample { background: radial-gradient(ellipse at 45% 30%, #fff, #dddad5 85%); }
+  .finish canvas { width: 142px; height: 142px; min-width: 0; }
+  .finish .actual-size { position: absolute; bottom: 9px; right: 9px;
+    width: 32px; height: 32px; background: #14141666; border-radius: 8px; }
+  .finish-grid[data-surface="light"] .actual-size { background: #aaa39a35; }
+  .finish-info { padding: 13px 14px 14px; }
+  .finish-title { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .finish-title h3 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
+  .finish-swatches { display: flex; flex-shrink: 0; gap: 4px; }
+  .finish-swatches i { width: 10px; height: 10px; border: 1px solid #ffffff32; border-radius: 50%; }
+  .finish-info p { color: #aaa8a5; margin: 6px 0 0; font-size: 12px; line-height: 1.45; }
+  .rig-title { margin: 0; font-size: 19px; }
+  @media (max-width: 900px) { .finish-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 500px) { body { padding: 18px; } .finish-grid { gap: 8px; }
+    .finish-title { flex-wrap: wrap; } .finish-controls .surface-switch { margin-left: 0; }
+    .finish-sample { height: 130px; } .finish canvas { width: 106px; height: 106px; }
+    .finish .actual-size { width: 32px; height: 32px; } }
 </style>
 </head>
 <body>
 <main>
-  <header><div><h1>Munshi, in motion</h1><p>A little space companion with a soft side.</p></div>
-    <span class="tag">ANIMATION STUDY</span></header>
+  <header><div><h1>Munshi, in different looks</h1><p>Compare the same poses across eight finishes. Each card also shows the companion at its 24 px desktop size.</p></div></header>
+  <section class="finish-study" aria-label="Mascot finishes">
+    <div class="finish-controls">
+      <label for="finish-pose">Pose</label>
+      <select id="finish-pose"></select>
+      <button type="button" id="finish-replay">Replay pose</button>
+      <button type="button" id="finish-motion" aria-pressed="false">Animate</button>
+      <div class="surface-switch" role="group" aria-label="Preview background">
+        <button type="button" data-surface="dark" aria-pressed="true">Dark backdrop</button>
+        <button type="button" data-surface="light" aria-pressed="false">Light backdrop</button>
+      </div>
+    </div>
+    <div class="finish-grid" data-surface="dark"></div>
+  </section>
+  <h2 class="rig-title">Pose and motion controls</h2>
   <div class="stage"><canvas id="mascot" aria-label="Animated Munshi companion"></canvas></div>
   <div class="controls" role="group" aria-label="Companion expression">
     <span class="label">Expression</span>
@@ -87,7 +127,7 @@
       <input id="eye-color" type="color" value="#0100ff"></label>
     <label class="eye-control"><span>Companion scale <output id="companion-scale-value">24 px</output></span>
       <input id="companion-scale" type="range" min="2" max="150" step="0.1" value="13.2"></label>
-    <label class="eye-control"><span>Blue outline <input id="outline-enabled" type="checkbox" checked></span></label>
+    <label class="eye-control"><span>Outline <input id="outline-enabled" type="checkbox" checked></span></label>
     <label class="eye-control"><span>Outline at 24 px <output id="outline-width-value">1 px</output></span>
       <input id="outline-width" type="range" min="1" max="16" step="1" value="1"></label>
   </div>
@@ -176,6 +216,19 @@
     mouseY = Math.max(-1, Math.min(1, (event.clientY - rect.top - rect.height / 2) / (rect.height / 2)));
   });
   canvas.addEventListener('pointerleave', () => { mouseX = 0; mouseY = 0; });
+  function shadedInk(color, amount) {
+    const rgb = color.slice(1).match(/../g).map(channel => Math.round(parseInt(channel, 16) * (1 - amount)));
+    return `rgb(${rgb.join(',')})`;
+  }
+
+  function inkGradient(context, color, top, bottom, amount) {
+    const paint = context.createLinearGradient(0, top, 0, bottom);
+    paint.addColorStop(0, color);
+    paint.addColorStop(.35, color);
+    paint.addColorStop(1, shadedInk(color, amount));
+    return paint;
+  }
+
   function frame(now, schedule = true) {
     const realDelta = Math.max(0, now - lastRealFrame);
     lastRealFrame = now;
@@ -248,7 +301,7 @@
     ctx.fillStyle = '#ffffff';
     ctx.beginPath(); ctx.arc(0, 0, 91, 0, Math.PI * 2); ctx.fill();
     if (outlineEnabled.checked) {
-      ctx.strokeStyle = eyeColor.value;
+      ctx.strokeStyle = inkGradient(ctx, eyeColor.value, -91, 91, .28);
       ctx.lineWidth = Number(outlineWidth.value) * 182 / 24;
       ctx.stroke();
     }
@@ -256,12 +309,14 @@
       ctx.save(); ctx.beginPath(); ctx.arc(0, 0, 91, 0, Math.PI * 2); ctx.clip();
       ctx.rotate(headAxis);
       const direction = state === 'happy' && Math.sin(headAngle) < 0 ? -1 : 1;
-      ctx.fillStyle = eyeColor.value; ctx.beginPath(); ctx.moveTo(-direction * 91, -91);
+      ctx.beginPath(); ctx.moveTo(-direction * 91, -91);
       for (let y = -91; y <= 91; y += 1) {
         const edge = Math.sqrt(Math.max(0, 91 * 91 - y * y));
         ctx.lineTo(-Math.cos(headAngle) * direction * edge, y);
       }
-      ctx.lineTo(0, 91); ctx.lineTo(-direction * 91, 91); ctx.closePath(); ctx.fill();
+      ctx.lineTo(0, 91); ctx.lineTo(-direction * 91, 91); ctx.closePath();
+      ctx.rotate(-headAxis);
+      ctx.fillStyle = inkGradient(ctx, eyeColor.value, -91, 91, .32); ctx.fill();
       ctx.restore();
     }
     if (upset) {
@@ -276,7 +331,7 @@
     const eyeTravel = Math.min(24, (state === 'frustrated' ? 2.5 : 1.5) * 182 / 24);
     ctx.translate(state === 'happy' ? 0 : xLook + eyeShake * eyeTravel,
                   state === 'happy' ? 0 : yLook + eyeShake * eyeTravel * .2);
-    ctx.fillStyle = eyeColor.value; ctx.strokeStyle = eyeColor.value; ctx.lineCap = 'round';
+    ctx.lineCap = 'round';
     ctx.globalAlpha = state === 'sleepy' ? .35 : state === 'sad' ? .6 : 1;
     const eyeY = state === 'thinking' ? -14.1 : -9.1;
     const exportedEyes = [];
@@ -316,7 +371,9 @@
       const baseHeight = Number(eyeHeight.value) * factor * eyeScale;
       const height = Math.max(2, baseHeight * (1 - blink));
       exportedEyes.push({side, x: eyeX + shakeX, y: shakeY, width, height, eyeY, foreshortening});
-      ctx.beginPath(); ctx.roundRect(-width / 2, eyeY - height / 2, width, height, width / 2); ctx.fill();
+      const eyeTop = eyeY - height / 2;
+      ctx.fillStyle = inkGradient(ctx, eyeColor.value, eyeTop, eyeTop + height, .22);
+      ctx.beginPath(); ctx.roundRect(-width / 2, eyeTop, width, height, width / 2); ctx.fill();
       ctx.restore();
     }
     ctx.restore(); ctx.restore(); ctx.globalAlpha = 1;
@@ -329,6 +386,154 @@
     if (schedule) requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
+
+  const finishes = [
+    {name: 'Classic', note: 'White and electric blue with a soft shadow below.', face: ['#ffffff'], ink: '#0100ff', shaded: true},
+    {name: 'Warm Paper', note: 'Warm ivory with espresso details.', face: ['#fff2da'], ink: '#543022'},
+    {name: 'Sea Glass', note: 'A frosted mint gradient with deep teal eyes.', face: ['#e6fff6', '#a6e1d0', '#69acb3'], ink: '#135a60'},
+    {name: 'Iris', note: 'Lilac shifts into soft violet at the rim.', face: ['#fff3ff', '#e4ccfa', '#b79ae5'], ink: '#5833a7'},
+    {name: 'Apricot', note: 'Peach and coral with a warm plum accent.', face: ['#fff1ce', '#ffc495', '#ed887e'], ink: '#843452'},
+    {name: 'Porcelain', note: 'Cool ceramic with soft 3D shading and blue eyes.', face: ['#ffffff', '#e1eaff', '#879bc9'], ink: '#153cb4', depth: true},
+    {name: 'Jelly', note: 'Glossy mint with a bright rim and inset-looking eyes.', face: ['#e5fff4', '#82dfc8', '#328c8e'], ink: '#124e51', depth: true, gloss: true},
+    {name: 'Midnight', note: 'Graphite with luminous periwinkle eyes.', face: ['#444653', '#252833', '#14151e'], ink: '#bbc4ff', depth: true},
+  ];
+  const finishGrid = document.querySelector('.finish-grid');
+  const finishPose = document.querySelector('#finish-pose');
+  const finishMotion = document.querySelector('#finish-motion');
+  for (const button of states) {
+    const label = button.textContent;
+    finishPose.add(new Option(label, button.dataset.state));
+    button.addEventListener('click', () => { finishPose.value = button.dataset.state; });
+  }
+  const replayFinishPose = () => states.find(button => button.dataset.state === finishPose.value).click();
+  finishPose.addEventListener('change', replayFinishPose);
+  document.querySelector('#finish-replay').addEventListener('click', replayFinishPose);
+  const syncMotion = () => finishMotion.setAttribute('aria-pressed', String(motionEnabled.checked));
+  finishMotion.addEventListener('click', () => motionEnabled.click());
+  motionEnabled.addEventListener('change', syncMotion);
+  syncMotion();
+  const surfaces = [...document.querySelectorAll('.surface-switch button')];
+  for (const button of surfaces) {
+    button.addEventListener('click', () => {
+      finishGrid.dataset.surface = button.dataset.surface;
+      surfaces.forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+    });
+  }
+
+  const samples = finishes.map(finish => {
+    const card = document.createElement('article');
+    card.className = 'finish';
+    card.innerHTML = `<div class="finish-sample">
+        <canvas aria-hidden="true"></canvas><canvas class="actual-size" aria-label="24 pixel mascot"></canvas>
+      </div><div class="finish-info"><div class="finish-title"><h3>${finish.name}</h3>
+        <span class="finish-swatches" aria-hidden="true"></span></div><p>${finish.note}</p></div>`;
+    for (const color of [finish.face[0], finish.ink]) {
+      const swatch = document.createElement('i');
+      swatch.style.backgroundColor = color;
+      card.querySelector('.finish-swatches').append(swatch);
+    }
+    finishGrid.append(card);
+    return {finish, canvases: [...card.querySelectorAll('canvas')]};
+  });
+
+  function paintFinish(canvas, finish, pose) {
+    const size = canvas.clientWidth;
+    const small = canvas.classList.contains('actual-size');
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    const resolution = Math.round(size * dpr);
+    if (!resolution) return;
+    if (canvas.width !== resolution || canvas.height !== resolution) {
+      canvas.width = canvas.height = resolution;
+    }
+    const target = canvas.getContext('2d');
+    const radius = small ? 11.5 : size * .375;
+    const scale = radius / 91;
+    target.setTransform(dpr, 0, 0, dpr, 0, 0);
+    target.clearRect(0, 0, size, size);
+    target.save();
+    target.translate(size / 2, size / 2 + (small ? 0 : pose.breath * 2));
+    target.scale(scale * (1 + pose.breath * .018), scale * (1 - pose.breath * .018));
+    target.beginPath();
+    target.arc(0, 0, 91, 0, Math.PI * 2);
+    if (finish.face.length === 1) {
+      target.fillStyle = finish.face[0];
+    } else {
+      const fill = finish.depth ? target.createRadialGradient(-32, -42, 4, 10, 16, 112) :
+        target.createLinearGradient(-56, -87, 71, 86);
+      finish.face.forEach((color, i) => fill.addColorStop(i / (finish.face.length - 1), color));
+      target.fillStyle = fill;
+    }
+    if (finish.depth && !small) {
+      target.shadowColor = '#0008';
+      target.shadowBlur = 12 * dpr;
+      target.shadowOffsetY = 6 * dpr;
+    }
+    target.fill();
+    target.shadowColor = 'transparent';
+    target.strokeStyle = finish.shaded ? inkGradient(target, finish.ink, -91, 91, .28) : finish.ink;
+    target.lineWidth = small ? 91 / 11.5 : 3.5;
+    target.stroke();
+    target.clip();
+
+    if (Math.cos(pose.headAngle) < .9999) {
+      target.save();
+      target.rotate(pose.headAxis);
+      // The existing pose determines how much of the back of the head is visible.
+      const direction = pose.state === 'happy' && Math.sin(pose.headAngle) < 0 ? -1 : 1;
+      target.globalAlpha = finish.depth ? .52 : 1;
+      target.beginPath();
+      target.moveTo(-direction * 91, -91);
+      for (let y = -91; y <= 91; y += 3) {
+        const edge = Math.sqrt(Math.max(0, 91 ** 2 - y ** 2));
+        target.lineTo(-Math.cos(pose.headAngle) * direction * edge, y);
+      }
+      target.lineTo(0, 91);
+      target.lineTo(-direction * 91, 91);
+      target.closePath();
+      target.rotate(-pose.headAxis);
+      target.fillStyle = finish.shaded ? inkGradient(target, finish.ink, -91, 91, .32) : finish.ink;
+      target.fill();
+      target.restore();
+    }
+    if (finish.gloss && !small) {
+      const shine = target.createRadialGradient(-28, -53, 0, -28, -53, 61);
+      shine.addColorStop(0, '#ffffff90');
+      shine.addColorStop(1, '#ffffff00');
+      target.fillStyle = shine;
+      target.fillRect(-91, -91, 182, 182);
+    }
+    target.globalAlpha = pose.opacity;
+    if (pose.state !== 'happy') {
+      target.translate(pose.xLook + pose.eyeShake * pose.eyeTravel, pose.yLook + pose.eyeShake * pose.eyeTravel * .2);
+    }
+    for (const eye of pose.eyes) {
+      target.save();
+      target.translate(eye.x, eye.y);
+      target.scale(eye.foreshortening, 1);
+      const eyeTop = eye.eyeY - eye.height / 2;
+      target.fillStyle = finish.shaded ? inkGradient(target, finish.ink, eyeTop, eyeTop + eye.height, .22) : finish.ink;
+      target.beginPath();
+      target.roundRect(-eye.width / 2, eyeTop, eye.width, eye.height, Math.min(eye.width, eye.height) / 2);
+      target.fill();
+      target.restore();
+    }
+    target.restore();
+  }
+
+  let finishLastFrame = 0;
+  let finishVisible = true;
+  const finishObserver = new IntersectionObserver(([entry]) => { finishVisible = entry.isIntersecting; });
+  finishObserver.observe(finishGrid);
+  function renderFinishes(now) {
+    if (finishVisible && frameSnapshot && now - finishLastFrame >= 32) {
+      for (const {finish, canvases} of samples) {
+        canvases.forEach(canvas => paintFinish(canvas, finish, frameSnapshot));
+      }
+      finishLastFrame = now;
+    }
+    requestAnimationFrame(renderFinishes);
+  }
+  requestAnimationFrame(renderFinishes);
 
   // Interactive pointer-motion study, kept separate from the expression preview.
   const demo = document.querySelector('#pointer-demo');
@@ -399,7 +604,7 @@
       demoCtx.scale(1 + squish, 1 - squish); }
     demoCtx.fillStyle = '#fff'; demoCtx.beginPath(); demoCtx.arc(0, 0, radius, 0, Math.PI * 2); demoCtx.fill();
     if (outlineEnabled.checked) {
-      demoCtx.strokeStyle = eyeColor.value;
+      demoCtx.strokeStyle = inkGradient(demoCtx, eyeColor.value, -radius, radius, .28);
       demoCtx.lineWidth = Number(outlineWidth.value) * zoom;
       demoCtx.stroke();
     }
@@ -407,18 +612,22 @@
     const gazeX = 17 * ux * strength, gazeY = 17 * uy * strength;
     const headAngle = Math.min(.65, Math.hypot(gazeX, gazeY) * .036);
     if (headAngle > .01) {
-      demoCtx.save(); demoCtx.rotate(Math.atan2(gazeY, gazeX)); demoCtx.fillStyle = eyeColor.value;
+      const axis = Math.atan2(gazeY, gazeX);
+      demoCtx.save(); demoCtx.rotate(axis);
       demoCtx.beginPath(); demoCtx.moveTo(-radius, -radius);
       for (let y = -radius; y <= radius; y += Math.max(1, zoom / 2)) {
         demoCtx.lineTo(-Math.cos(headAngle) * Math.sqrt(Math.max(0, radius * radius - y * y)), y);
       }
-      demoCtx.lineTo(-radius, radius); demoCtx.closePath(); demoCtx.fill(); demoCtx.restore();
+      demoCtx.lineTo(-radius, radius); demoCtx.closePath(); demoCtx.rotate(-axis);
+      demoCtx.fillStyle = inkGradient(demoCtx, eyeColor.value, -radius, radius, .32);
+      demoCtx.fill(); demoCtx.restore();
     }
-    demoCtx.fillStyle = eyeColor.value;
     for (const side of [-1, 1]) {
       const unit = radius / 91, width = 24 * unit, height = 40 * unit;
+      const eyeTop = (-9.1 + gazeY) * unit - height / 2;
+      demoCtx.fillStyle = inkGradient(demoCtx, eyeColor.value, eyeTop, eyeTop + height, .22);
       demoCtx.beginPath(); demoCtx.roundRect((side * 32 + gazeX) * unit - width / 2,
-        (-9.1 + gazeY) * unit - height / 2, width, height, width / 2); demoCtx.fill();
+        eyeTop, width, height, width / 2); demoCtx.fill();
     }
     demoCtx.restore(); demoCtx.restore(); requestAnimationFrame(pointerFrame);
   }
@@ -429,7 +638,7 @@
     if (!f) return '';
     const n = value => Number(value).toFixed(4).replace(/\.?0+$/, '');
     const pad = Math.ceil((91 + f.outline / 2) * 1.02 + 3);
-    const stroke = f.outline ? ` stroke="${f.color}" stroke-width="${n(f.outline)}"` : '';
+    const stroke = f.outline ? ` stroke="url(#rim-ink)" stroke-width="${n(f.outline)}"` : '';
     let back = '<path id="Back-of-head" d="M0 -91A91 91 0 0 1 0 91Z" opacity="0"/>';
     if (Math.cos(f.headAngle) < .9999) {
       const direction = f.state === 'happy' && Math.sin(f.headAngle) < 0 ? -1 : 1;
@@ -438,7 +647,7 @@
       const innerSweep = Math.cos(f.headAngle) * direction > 0 ? 1 : 0;
       const innerEdge = Number(innerRadius) ? `A ${innerRadius} 91 0 0 ${innerSweep} 0 -91` : 'L 0 -91';
       const path = `M 0 -91 A 91 91 0 0 ${outerSweep} 0 91 ${innerEdge}`;
-      back = `<path id="Back-of-head" d="${path} Z" transform="rotate(${n(f.headAxis * 180 / Math.PI)})" fill="${f.color}"/>`;
+      back = `<path id="Back-of-head" d="${path} Z" transform="rotate(${n(f.headAxis * 180 / Math.PI)})" fill="url(#back-ink)"/>`;
     }
     const dx = f.state === 'happy' ? 0 : f.xLook + f.eyeShake * f.eyeTravel;
     const dy = f.state === 'happy' ? 0 : f.yLook + f.eyeShake * f.eyeTravel * .2;
@@ -446,10 +655,14 @@
       const eye = f.eyes.find(item => item.side === side);
       const id = side < 0 ? 'Left-eye' : 'Right-eye';
       if (!eye) return `<rect id="${id}" x="-1" y="-10" width="2" height="2" opacity="0"/>`;
-      return `<rect id="${id}" x="${n(-eye.width / 2)}" y="${n(eye.eyeY - eye.height / 2)}" width="${n(eye.width)}" height="${n(eye.height)}" rx="${n(Math.min(eye.width / 2, eye.height / 2))}" transform="translate(${n(dx + eye.x)} ${n(dy + eye.y)}) scale(${n(eye.foreshortening)} 1)" fill="${f.color}" fill-opacity="${n(f.opacity)}"/>`;
+      return `<rect id="${id}" x="${n(-eye.width / 2)}" y="${n(eye.eyeY - eye.height / 2)}" width="${n(eye.width)}" height="${n(eye.height)}" rx="${n(Math.min(eye.width / 2, eye.height / 2))}" transform="translate(${n(dx + eye.x)} ${n(dy + eye.y)}) scale(${n(eye.foreshortening)} 1)" fill="url(#eye-ink)" fill-opacity="${n(f.opacity)}"/>`;
     }).join('');
+    const stops = amount => `<stop stop-color="${f.color}"/><stop offset=".35" stop-color="${f.color}"/><stop offset="1" stop-color="${shadedInk(f.color, amount)}"/>`;
+    const rimInk = `<linearGradient id="rim-ink" x1="0" y1="0" x2="0" y2="1">${stops(.28)}</linearGradient>`;
+    const eyeInk = `<linearGradient id="eye-ink" x1="0" y1="0" x2="0" y2="1">${stops(.22)}</linearGradient>`;
+    const backInk = `<linearGradient id="back-ink" gradientUnits="userSpaceOnUse" x1="0" y1="-91" x2="0" y2="91" gradientTransform="rotate(${n(-f.headAxis * 180 / Math.PI)})">${stops(.32)}</linearGradient>`;
     const shade = f.upset ? '<circle r="91" fill="url(#shade)"/>' : '';
-    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${-pad} ${-pad} ${pad * 2} ${pad * 2}" width="${n(pad * 2 * pixelScale)}" height="${n(pad * 2 * pixelScale)}"><title>Munshi mascot</title><defs><clipPath id="face"><circle r="91"/></clipPath><linearGradient id="shade" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#2c3050" stop-opacity=".10"/><stop offset="1" stop-color="#2c3050" stop-opacity=".02"/></linearGradient></defs><g transform="scale(${n(1 + f.breath * .018)} ${n(1 - f.breath * .018)})"><circle id="Body" r="91" fill="white"${stroke}/>${back}${shade}<g id="Eyes" clip-path="url(#face)">${eyes}</g></g></svg>`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${-pad} ${-pad} ${pad * 2} ${pad * 2}" width="${n(pad * 2 * pixelScale)}" height="${n(pad * 2 * pixelScale)}"><title>Munshi mascot</title><defs>${rimInk}${eyeInk}${backInk}<clipPath id="face"><circle r="91"/></clipPath><linearGradient id="shade" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#2c3050" stop-opacity=".10"/><stop offset="1" stop-color="#2c3050" stop-opacity=".02"/></linearGradient></defs><g transform="scale(${n(1 + f.breath * .018)} ${n(1 - f.breath * .018)})"><circle id="Body" r="91" fill="white"${stroke}/>${back}${shade}<g id="Eyes" clip-path="url(#face)">${eyes}</g></g></svg>`;
   }
   // Sample the same pose renderer without depending on browser frame timing.
   window.exportMascotSequences = () => {

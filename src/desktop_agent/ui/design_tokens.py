@@ -44,6 +44,9 @@ class Spacing:
     quick_input_padding: int = 6
     quick_input_button: int = 28
     quick_input_top_gutter: int = 12
+    quick_input_side_gutter: int = 12
+    quick_input_max_fling: int = 360
+    quick_input_edge_rebound: int = 18
     quick_input_blur_radius: int = 14
     quick_input_max_lines: int = 5
 

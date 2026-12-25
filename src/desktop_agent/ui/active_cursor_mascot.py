@@ -6,6 +6,7 @@ from time import monotonic
 
 from PySide6.QtCore import QRectF, Qt, QTimer, Slot
 from PySide6.QtGui import (
+    QBrush,
     QColor,
     QCursor,
     QGuiApplication,
@@ -13,12 +14,25 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
+    QTransform,
 )
 from PySide6.QtWidgets import QWidget
 
 from desktop_agent.ui.display_timing import interval_for_refresh
 from desktop_agent.ui.motion import reduce_motion
 from desktop_agent.ui.theme import BRAND_BLUE, WHITE, feature_color
+
+
+def _shaded_accent(color: QColor, top: float, bottom: float, strength: float) -> QBrush:
+    """Blend toward black at the bottom while retaining the accent's opacity."""
+    gradient = QLinearGradient(0, top, 0, bottom)
+    gradient.setColorAt(0, color)
+    gradient.setColorAt(0.35, color)
+    shade = 1 - strength
+    gradient.setColorAt(1, QColor.fromRgbF(
+        color.redF() * shade, color.greenF() * shade, color.blueF() * shade, color.alphaF(),
+    ))
+    return QBrush(gradient)
 
 
 class CursorMascot(QWidget):
@@ -588,13 +602,9 @@ class CursorMascot(QWidget):
         circle = QPainterPath()
         circle.addEllipse(QRectF(-91, -91, 182, 182))
         painter.fillPath(circle, self._BODY_COLOR)
-        outline = QPen(self._BLUE)
-        outline.setWidthF(self._OUTLINE_WIDTH * 182 / self._FACE_SIZE)
-        painter.strokePath(circle, outline)
         if cos(head_angle) < 0.9999:
             painter.save()
             painter.setClipPath(circle)
-            painter.rotate(degrees(head_axis))
             direction = -1 if state == "happy" and sin(head_angle) < 0 else 1
             back = QPainterPath()
             back.moveTo(-direction * 91, -91)
@@ -604,8 +614,11 @@ class CursorMascot(QWidget):
             back.lineTo(0, 91)
             back.lineTo(-direction * 91, 91)
             back.closeSubpath()
-            painter.fillPath(back, self._BLUE)
+            turned_back = QTransform().rotate(degrees(head_axis)).map(back)
+            painter.fillPath(turned_back, _shaded_accent(self._BLUE, -91, 91, 0.32))
             painter.restore()
+        outline = QPen(_shaded_accent(self._BLUE, -91, 91, 0.28), self._OUTLINE_WIDTH * 182 / self._FACE_SIZE)
+        painter.strokePath(circle, outline)
         if state == "sad":
             painter.save()
             painter.setClipPath(circle)
@@ -624,7 +637,6 @@ class CursorMascot(QWidget):
         blue = QColor(self._BLUE)
         if state == "sleepy":
             blue.setAlphaF(0.35)
-        painter.setBrush(blue)
         target_factor = (
             1.18
             if state in {"listening", "sending"}
@@ -657,8 +669,10 @@ class CursorMascot(QWidget):
             height = max(
                 2.0, 40 * self._render_eye_factor * eye_scale * height_factor * (1 - blink)
             )
+            eye_top = self._render_eye_y - height / 2
+            painter.setBrush(_shaded_accent(blue, eye_top, eye_top + height, 0.22))
             painter.drawRoundedRect(
-                QRectF(-width / 2, self._render_eye_y - height / 2, width, height),
+                QRectF(-width / 2, eye_top, width, height),
                 width / 2,
                 width / 2,
             )

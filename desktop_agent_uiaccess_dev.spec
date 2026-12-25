@@ -1,6 +1,10 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+import os
 import sysconfig
+
+use_uiaccess = os.environ.get("MUNSHI_BUILD_STANDARD") != "1"
+app_name = "Munshi-uiaccess-dev" if use_uiaccess else "Munshi"
 
 hiddenimports = []
 hiddenimports += collect_submodules('langchain_openai')
@@ -57,7 +61,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name='Munshi-uiaccess-dev',
+    name=app_name,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -68,7 +72,8 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    uac_uiaccess=True,
+    icon='src/desktop_agent/assets/branding/munshi-listening-icon.ico',
+    uac_uiaccess=use_uiaccess,
 )
 coll = COLLECT(
     exe,
@@ -77,5 +82,5 @@ coll = COLLECT(
     strip=False,
     upx=True,
     upx_exclude=[],
-    name='Munshi-uiaccess-dev',
+    name=app_name,
 )
