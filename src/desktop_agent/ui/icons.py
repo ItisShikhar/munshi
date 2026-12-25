@@ -67,12 +67,15 @@ def paint_lucide(painter: QPainter, name: str, color: str | QColor, rect: QRectF
     lucide_renderer(name, color, weight).render(painter, rect)
 
 
-def lucide_icon(name: str, color: str | QColor, *, size: int = 36, weight: str = "regular", device_pixel_ratio: float = 1.0) -> QIcon:
+def lucide_icon(
+    name: str, color: str | QColor, *, size: int = 36, weight: str = "regular",
+    device_pixel_ratio: float = 1.0, y_offset: float = 0.0,
+) -> QIcon:
     pixels = max(1, round(size * device_pixel_ratio))
     pixmap = QPixmap(pixels, pixels)
     pixmap.setDevicePixelRatio(device_pixel_ratio)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
-    lucide_renderer(name, color, weight).render(painter, QRectF(0, 0, size, size))
+    lucide_renderer(name, color, weight).render(painter, QRectF(0, y_offset, size, size))
     painter.end()
     return QIcon(pixmap)

@@ -13,6 +13,7 @@ ACRYLIC_PANEL_RGBA = {"dark": (17, 16, 15, 234), "light": (238, 235, 231, 225)}
 ACRYLIC_SURFACE_ALPHA = 217
 ACRYLIC_TINT_ALPHA = 128
 QUICK_INPUT_SURFACE_ALPHA = 128
+QUICK_INPUT_PANEL_SHADOW_ALPHA = 46
 
 @dataclass(frozen=True)
 class Theme:
@@ -99,6 +100,8 @@ FEATURE_COLORS = MappingProxyType({
     "approval_menu_border": ("#494745", "#d7d5d2"),
     "approval_card": ("#262524", "#efeeec"),
     "queue_surface": ("#2e2d2c", "#e7e6e4"),
+    "quick_input_key_field": ("rgba(0, 0, 0, 48)", "rgba(255, 255, 255, 72)"),
+    "quick_input_lip_glow": ("#288c8cff", "#16615de0"),
     "metadata": ("#9d9b99", "#73716e"),
     "shortcut": ("#999693", "#777470"),
     "shortcut_separator": ("#706e6b", "#aaa7a4"),

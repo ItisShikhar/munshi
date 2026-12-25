@@ -50,12 +50,13 @@ class _Shade(QWidget):
 class ModalOverlay(QWidget):
     """Present reusable content over a blurred snapshot and block the host."""
 
-    def __init__(self, host, content):
+    def __init__(self, host, content, *, initial_focus=None):
         super().__init__(host)
         self._host = host
         self._content = content
         self._content.setParent(self)
         self._previous_focus = QApplication.focusWidget()
+        self._initial_focus = initial_focus
         self._result = False
         self._closing = False
         self._loop = QEventLoop(self)
@@ -103,7 +104,7 @@ class ModalOverlay(QWidget):
             self._content.show()
             self._content.raise_()
             buttons = self._content.findChildren(QPushButton)
-            (buttons[0] if buttons else self._content).setFocus(Qt.FocusReason.OtherFocusReason)
+            (self._initial_focus or (buttons[0] if buttons else self._content)).setFocus(Qt.FocusReason.OtherFocusReason)
             self._shade.update()
 
     def _capture_card(self) -> QPixmap:
@@ -172,7 +173,7 @@ class ModalOverlay(QWidget):
                 and isinstance(watched, QWidget) and watched.window() is self._host
                 and watched is not self and not self.isAncestorOf(watched)):
             buttons = self._content.findChildren(QPushButton)
-            (buttons[0] if buttons else self).setFocus(Qt.FocusReason.OtherFocusReason)
+            (self._initial_focus or (buttons[0] if buttons else self)).setFocus(Qt.FocusReason.OtherFocusReason)
             return True
         if event.type() == QEvent.Type.Shortcut and self._host.isActiveWindow():
             return True

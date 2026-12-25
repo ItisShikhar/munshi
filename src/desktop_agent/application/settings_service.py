@@ -28,11 +28,14 @@ class SettingsService:
         secret_store: SecretStore,
         connection_tester: ModelConnectionTester,
         runtime_secret_store: SecretStore | None = None,
+        *,
+        preview_required_providers: tuple[Provider, ...] = (),
     ) -> None:
         self._repository = repository
         self._secret_store = secret_store
         self._runtime_secret_store = runtime_secret_store or secret_store
         self._connection_tester = connection_tester
+        self._preview_required_providers = preview_required_providers
 
     def load(self) -> AppSettings:
         """Load non-secret preferences."""
@@ -70,6 +73,18 @@ class SettingsService:
                         "restored. Check the saved key before continuing."
                     ) from None
             raise
+
+    def missing_request_keys(self, *, voice: bool) -> tuple[Provider, ...]:
+        if self._preview_required_providers:
+            return tuple(
+                provider for provider in self._preview_required_providers
+                if not self._runtime_secret_store.get(provider)
+            )
+        settings = self.load()
+        providers = [settings.selected_provider]
+        if voice and settings.transcription_provider and settings.transcription_provider != settings.selected_provider:
+            providers.append(settings.transcription_provider)
+        return tuple(provider for provider in providers if not self._runtime_secret_store.get(provider))
 
     def has_api_key(self, provider: Provider) -> bool:
         """Report whether a provider key exists without returning its value."""

@@ -9,13 +9,14 @@ from uuid import uuid4
 from PySide6.QtCore import QObject, QSignalBlocker, QThread, QTimer, Signal, Slot
 
 from desktop_agent.application.usage_context import model_overrides_context
-from desktop_agent.application.errors import VoiceRequestError, request_error_key
+from desktop_agent.application.errors import SettingsError, VoiceRequestError, request_error_key
 from desktop_agent.application.ports import DesktopPointerInput, VoiceRequestDiagnostics
 from desktop_agent.application.voice_request_service import VoiceRequestService
 from desktop_agent.domain.interaction import InteractionState
 from desktop_agent.domain.text_limits import MAX_REQUEST_CHARACTERS
-from desktop_agent.domain.voice_request import VoiceAnswer, VoiceRequestProfile
+from desktop_agent.domain.voice_request import RequestTarget, VoiceAnswer, VoiceRequestProfile
 from desktop_agent.i18n import translate
+from desktop_agent.ui.request_key_prompt import prompt_for_request_keys
 from desktop_agent.ui.response_window import ResponseWindow
 from desktop_agent.ui.settings_window import SettingsWindow
 
@@ -26,15 +27,19 @@ class _PrepareWorker(QThread):
     ready = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, service: VoiceRequestService, model_overrides=None) -> None:
+    def __init__(self, service: VoiceRequestService, model_overrides=None, target: RequestTarget | None = None) -> None:
         super().__init__()
         self._service = service
         self._model_overrides = dict(model_overrides or {})
+        self._target = target
 
     def run(self) -> None:
         token = model_overrides_context.set(self._model_overrides)
         try:
-            self.ready.emit(self._service.prepare())
+            profile = self._service.prepare()
+            if self._target is not None:
+                profile = replace(profile, foreground_identity=self._target.foreground_identity, pointer_window=self._target.pointer_window)
+            self.ready.emit(profile)
         except VoiceRequestError as exc:
             self.failed.emit(str(exc))
         except Exception as exc:
@@ -116,7 +121,7 @@ class _TextProcessWorker(QThread):
         service: VoiceRequestService,
         text: str,
         request_id: str,
-        target_hint: VoiceRequestProfile | None = None,
+        target_hint: VoiceRequestProfile | RequestTarget | None = None,
         selection=None,
         model_overrides=None,
     ) -> None:
@@ -181,9 +186,16 @@ class VoiceRequestController(QObject):
         audio_capture_worker_factory: Callable[[object], object],
         cancel_event=None,
         steering_inbox=None,
+        settings_service=None,
+        quick_input=None,
     ) -> None:
         super().__init__()
         self._service = service
+        self._settings_service = settings_service
+        self._quick_input = quick_input
+        self._key_prompt_open = False
+        self._floating_text_ids: set[str] = set()
+        self._floating_text_running = False
         self._cancel_event = cancel_event
         self._steering_inbox = steering_inbox
         self._cursor_session = cursor_session
@@ -366,8 +378,10 @@ class VoiceRequestController(QObject):
         self._capture_worker.finish()
 
     @Slot()
-    def handle_activation(self, *, voice_only: bool = False) -> None:
+    def handle_activation(self, *, voice_only: bool = False, floating: bool = False) -> None:
         """Start, finish, or cancel a request according to its current state."""
+        if self._key_prompt_open:
+            return
         if self._state is InteractionState.PREPARING:
             self.handle_cancel_activation()
             return
@@ -408,18 +422,8 @@ class VoiceRequestController(QObject):
             self._cancel_event.clear()
 
         if self._queued_text_requests and not voice_only:
-            item = self._queued_text_requests.pop(0)
-            _, request_text = item
-            self._auto_run_queue = True
             self._last_activation_at = now
-            self._sync_request_ui()
-            if not self._start_text_request(request_text, selection=self._queued_selections.get(item[0]), model_overrides=self._queued_models.get(item[0])):
-                self._queued_text_requests.insert(0, item)
-                self._auto_run_queue = False
-                self._sync_request_ui()
-            else:
-                self._queued_selections.pop(item[0], None)
-                self._queued_models.pop(item[0], None)
+            self._run_next_text(floating=self._response_window._hidden_to_tray)
             return
 
         if self._settings_window.microphone_test_is_running():
@@ -427,6 +431,12 @@ class VoiceRequestController(QObject):
                 "Microphone test active",
                 "Stop the microphone test in Munshi Settings before asking a question.",
             )
+            return
+
+        allowed, target = self._ensure_request_keys(
+            voice=True, floating=floating or self._response_window._hidden_to_tray,
+        )
+        if not allowed:
             return
 
         try:
@@ -448,7 +458,7 @@ class VoiceRequestController(QObject):
                 pointer_x=pointer_x,
                 pointer_y=pointer_y,
             )
-        self._last_activation_at = now
+        self._last_activation_at = monotonic()
         self._selected_region = None
         self._state = InteractionState.PREPARING
         self._sync_request_ui()
@@ -456,7 +466,7 @@ class VoiceRequestController(QObject):
         self._cursor_session.activate()
 
         self._voice_model_overrides = self._current_model_overrides()
-        worker = _PrepareWorker(self._service, self._voice_model_overrides)
+        worker = _PrepareWorker(self._service, self._voice_model_overrides, target)
         self._prepare_worker = worker
         worker.ready.connect(self._on_request_prepared)
         worker.failed.connect(self._on_request_failed)
@@ -465,7 +475,7 @@ class VoiceRequestController(QObject):
         worker.start()
 
     @Slot(str)
-    def handle_text_request(self, text: str) -> None:
+    def handle_text_request(self, text: str, *, floating: bool = False) -> None:
         """Start typed requests immediately, or queue them while another task runs."""
         self._review_ready = False
         request_text = text
@@ -478,6 +488,8 @@ class VoiceRequestController(QObject):
             return
         item_id = uuid4().hex
         self._queued_text_requests.append((item_id, request_text))
+        if floating:
+            self._floating_text_ids.add(item_id)
         self._queued_models[item_id] = self._current_model_overrides()
         if self._draft_selection is not None:
             self._queued_selections[item_id] = self._draft_selection
@@ -486,17 +498,62 @@ class VoiceRequestController(QObject):
         self._auto_run_queue = True
         self._sync_request_ui()
         if self._state is InteractionState.IDLE:
-            if self._cancel_event is not None:
-                self._cancel_event.clear()
-            item = self._queued_text_requests.pop(0)
+            self._run_next_text(floating=floating)
+
+    def _ensure_request_keys(self, *, voice: bool, floating: bool) -> tuple[bool, RequestTarget | None]:
+        if self._key_prompt_open:
+            return False, None
+        if self._settings_service is None:
+            return True, None
+        try:
+            missing = self._settings_service.missing_request_keys(voice=voice)
+        except SettingsError:
+            self._response_window.show_notice("API keys", translate("Secure credential storage is unavailable."))
+            return False, None
+        if not missing:
+            return True, None
+        target = self._service.capture_request_target()
+        self._key_prompt_open = True
+        try:
+            accepted = prompt_for_request_keys(
+                self._response_window, self._settings_service, missing, voice=voice, floating=floating,
+                quick_input=self._quick_input,
+            )
+        finally:
+            self._key_prompt_open = False
+        return accepted, target
+
+    def _run_next_text(self, target_hint=None, *, floating: bool = False) -> None:
+        if not self._queued_text_requests or self._key_prompt_open:
+            return
+        first_id = self._queued_text_requests[0][0]
+        allowed, setup_target = self._ensure_request_keys(
+            voice=False, floating=floating or first_id in self._floating_text_ids,
+        )
+        if not allowed:
+            self._auto_run_queue = False
             self._sync_request_ui()
-            if not self._start_text_request(item[1], selection=self._queued_selections.get(item[0]), model_overrides=self._queued_models.get(item[0])):
-                self._queued_text_requests.insert(0, item)
-                self._auto_run_queue = False
-                self._sync_request_ui()
-            else:
-                self._queued_selections.pop(item[0], None)
-                self._queued_models.pop(item[0], None)
+            return
+        if not self._queued_text_requests or self._state is not InteractionState.IDLE:
+            return
+        if self._cancel_event is not None:
+            self._cancel_event.clear()
+        item = self._queued_text_requests.pop(0)
+        request_id, text = item
+        self._floating_text_running = request_id in self._floating_text_ids
+        self._auto_run_queue = True
+        self._sync_request_ui()
+        if self._start_text_request(
+            text, target_hint or setup_target, self._queued_selections.get(request_id), self._queued_models.get(request_id),
+        ):
+            self._queued_selections.pop(request_id, None)
+            self._queued_models.pop(request_id, None)
+            self._floating_text_ids.discard(request_id)
+        else:
+            self._floating_text_running = False
+            self._queued_text_requests.insert(0, item)
+            self._auto_run_queue = False
+            self._sync_request_ui()
 
     @Slot(str)
     def handle_immediate_text_request(self, text: str) -> None:
@@ -508,11 +565,16 @@ class VoiceRequestController(QObject):
         if not self._queued_text_requests:
             return
         request_id, _ = self._queued_text_requests.pop(0)
+        self._floating_text_ids.discard(request_id)
         self._queued_selections.pop(request_id, None)
         self._queued_models.pop(request_id, None)
         self._sync_request_ui()
 
     def _sync_request_ui(self) -> None:
+        if self._quick_input is not None:
+            self._quick_input.set_text_pending(
+                self._floating_text_running or (self._auto_run_queue and bool(self._floating_text_ids))
+            )
         self.interaction_state_changed.emit(self._state.value)
         first = self._queued_text_requests[0][1] if self._queued_text_requests else None
         self._settings_window.set_text_request_queued(first is not None, first)
@@ -531,6 +593,7 @@ class VoiceRequestController(QObject):
         )
 
     def _delete_queued_request(self, request_id: str) -> None:
+        self._floating_text_ids.discard(request_id)
         self._queued_selections.pop(request_id, None)
         self._queued_models.pop(request_id, None)
         self._queued_text_requests = [
@@ -1059,6 +1122,7 @@ class VoiceRequestController(QObject):
                 self._queued_text_requests.append((uuid4().hex, text))
             if remaining_steering and not (self._cancel_event and self._cancel_event.is_set()):
                 self._auto_run_queue = True
+        self._floating_text_running = False
         self._state = InteractionState.COOLDOWN
         self._sync_request_ui()
         self._cursor_session.end_session()
@@ -1072,20 +1136,8 @@ class VoiceRequestController(QObject):
             self._state = InteractionState.IDLE
             self._settings_window.set_text_request_enabled(True)
             self._sync_request_ui()
-            if self._auto_run_queue and self._queued_text_requests:
-                if self._cancel_event is not None:
-                    self._cancel_event.clear()
-                item = self._queued_text_requests.pop(0)
-                _, text = item
-                self._sync_request_ui()
-                selection = self._queued_selections.get(item[0])
-                if not self._start_text_request(text, self._active_profile, selection, self._queued_models.get(item[0])):
-                    self._queued_text_requests.insert(0, item)
-                    self._auto_run_queue = False
-                    self._sync_request_ui()
-                else:
-                    self._queued_selections.pop(item[0], None)
-                    self._queued_models.pop(item[0], None)
+            if self._auto_run_queue:
+                self._run_next_text(self._active_profile)
 
     def _release_prepare_worker(self, worker: _PrepareWorker) -> None:
         if self._prepare_worker is worker:

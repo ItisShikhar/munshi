@@ -42,6 +42,9 @@ class Spacing:
     quick_input_width: int = 310
     quick_input_left_padding: int = 8
     quick_input_padding: int = 6
+    quick_input_panel_inset: int = 10
+    quick_input_panel_shadow: int = 8
+    quick_input_panel_glow_height: int = 64
     quick_input_button: int = 28
     quick_input_top_gutter: int = 12
     quick_input_side_gutter: int = 12

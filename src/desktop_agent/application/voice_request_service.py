@@ -16,7 +16,7 @@ from desktop_agent.domain.audio_device import AudioInputDevice
 from desktop_agent.domain.providers import PROVIDERS, Provider
 from desktop_agent.domain.settings import AppSettings
 from desktop_agent.domain.text_limits import MAX_REQUEST_CHARACTERS
-from desktop_agent.domain.voice_request import VoiceAnswer, VoiceRequestProfile
+from desktop_agent.domain.voice_request import RequestTarget, VoiceAnswer, VoiceRequestProfile
 from desktop_agent.i18n import translate
 
 
@@ -78,6 +78,13 @@ class VoiceRequestService:
         context, images = capture(window, rectangle)
         return (window, (context, images)) if context is not None and images else (None, None)
 
+    def capture_request_target(self) -> RequestTarget:
+        capture_pointer_window = getattr(type(self._desktop_action_handler), "capture_pointer_window", None)
+        return RequestTarget(
+            self._desktop_action_handler.capture_foreground_identity(),
+            capture_pointer_window(self._desktop_action_handler) if callable(capture_pointer_window) else None,
+        )
+
     def prepare(self) -> VoiceRequestProfile:
         """Validate provider, key, and model capabilities before a request starts."""
         settings = self._settings_repository.load()
@@ -105,9 +112,7 @@ class VoiceRequestService:
         if provider not in self._transcribers:
             raise VoiceRequestError(f"{provider.display_name} audio transcription is unavailable.")
 
-        capture_pointer_window = getattr(
-            type(self._desktop_action_handler), "capture_pointer_window", None
-        )
+        target = self.capture_request_target()
         return VoiceRequestProfile(
             model_id=model_id,
             transcription_model=settings.transcription_model_for(settings.transcription_provider or provider),
@@ -118,12 +123,8 @@ class VoiceRequestService:
             screenshot_foreground_retry_count=(
                 settings.automation_limits.foreground_activation_retries
             ),
-            foreground_identity=self._desktop_action_handler.capture_foreground_identity(),
-            pointer_window=(
-                capture_pointer_window(self._desktop_action_handler)
-                if callable(capture_pointer_window)
-                else None
-            ),
+            foreground_identity=target.foreground_identity,
+            pointer_window=target.pointer_window,
             audio_input_device=(
                 AudioInputDevice(
                     index=settings.microphone_device_index,

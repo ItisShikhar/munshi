@@ -16,6 +16,12 @@ class PointerWindowContext:
 
 
 @dataclass(frozen=True, slots=True)
+class RequestTarget:
+    foreground_identity: tuple[int, int] | None
+    pointer_window: PointerWindowContext | None
+
+
+@dataclass(frozen=True, slots=True)
 class VoiceRequestProfile:
     """Non-secret settings captured at request preflight time."""
 

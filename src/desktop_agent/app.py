@@ -133,15 +133,24 @@ def main() -> int:
         return 1
 
     settings_repository = JsonSettingsRepository(settings_file_path())
-    from desktop_agent.infrastructure.development_secrets import DevelopmentSecretStore
+    from desktop_agent.infrastructure.development_secrets import (
+        DevelopmentSecretStore,
+        PreviewSecretStore,
+        key_preview_mode,
+    )
 
-    secure_secret_store = adapter.create_secret_store()
-    secret_store = DevelopmentSecretStore(secure_secret_store)
+    key_preview = key_preview_mode()
+    if key_preview in {"1", "both"}:
+        secure_secret_store = secret_store = PreviewSecretStore()
+    else:
+        secure_secret_store = adapter.create_secret_store()
+        secret_store = DevelopmentSecretStore(secure_secret_store)
     settings_service = SettingsService(
         repository=settings_repository,
         secret_store=secure_secret_store,
         connection_tester=LangChainConnectionTester(),
         runtime_secret_store=secret_store,
+        preview_required_providers=(Provider.OPENAI, Provider.OPENROUTER) if key_preview == "both" else (),
     )
     settings = settings_service.load()
     from desktop_agent.i18n import install_translation, set_language
@@ -430,6 +439,7 @@ def main() -> int:
         conversation_history=conversation_history,
         steering_inbox=steering_inbox,
     )
+    quick_input = QuickInput(response_window)
     request_controller = VoiceRequestController(
         service=voice_request_service,
         cursor_session=cursor_session,
@@ -440,6 +450,8 @@ def main() -> int:
         audio_capture_worker_factory=adapter.create_audio_capture_worker,
         cancel_event=cancel_event,
         steering_inbox=steering_inbox,
+        settings_service=settings_service,
+        quick_input=quick_input,
     )
     response_window.text_request_submitted.connect(request_controller.handle_text_request)
     response_window.immediate_text_submitted.connect(
@@ -449,9 +461,8 @@ def main() -> int:
     response_window.set_microphone_available(microphone_available)
     response_window.set_close_guard(window.close)
     hotkey_started = False
-    quick_input = QuickInput(response_window)
-    quick_input.text_submitted.connect(request_controller.handle_text_request)
-    quick_input.microphone_requested.connect(response_window.microphone_requested.emit)
+    quick_input.text_submitted.connect(lambda text: request_controller.handle_text_request(text, floating=True))
+    quick_input.microphone_requested.connect(lambda: request_controller.handle_activation(voice_only=True, floating=True))
     application.aboutToQuit.connect(quick_input.close)
     response_window._system_tray = MunshiSystemTray(
         application,
