@@ -112,6 +112,8 @@ class VisualTargetProposal:
     action_kind: str = "click"
     scroll_amount: str | None = None
     drag_destination_box_1000: tuple[int, int, int, int] | None = None
+    drag_chain: tuple[tuple[int, int, int, int], ...] = ()
+    drag_pacing: str = "hover_first"
     ui_state: str = ""
     expected_change: str = ""
     observed_outcome: str = "unverified"

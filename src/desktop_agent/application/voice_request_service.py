@@ -377,6 +377,7 @@ class VoiceRequestService:
             input_mode="voice" if audio_wav is not None else "text",
             history_error=history_error,
             failure_stage=result.get("failure_stage"),
+            screen_answer_style=result.get("screen_answer_style"),
             needs_clarification=getattr(result.get("request_plan"), "intent", None) == "clarify",
             clarification_options=getattr(result.get("request_plan"), "clarification_options", ()),
         )

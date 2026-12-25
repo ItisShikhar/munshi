@@ -636,12 +636,14 @@ class LangChainActionPlanner:
         *,
         tool_filter_decisions=None,
         running_window_context=None,
+        show_companion_tooltip=None,
     ) -> None:
         self._settings_repository = settings_repository
         self._diagnostics = diagnostics
         self._tool_registry = None
         self._tool_filter_decisions = tool_filter_decisions
         self._running_window_context = running_window_context
+        self._show_companion_tooltip = show_companion_tooltip
 
     def set_tool_registry(self, registry) -> None:
         """Provide typed local tools to request and visual planning loops."""
@@ -2258,6 +2260,28 @@ class LangChainActionPlanner:
                     ),
                 ]
                 | None = None,
+                drag_pacing: Annotated[
+                    Literal["fast", "hover_first"],
+                    Field(description=(
+                        "Choose fast for drawing on a stable canvas or repeated drags that need "
+                        "no hover. Choose hover_first if the control must react to hover or the "
+                        "user wants a deliberate demonstration. Applies to the whole drag chain. "
+                        "Defaults to fast for chains and hover_first for a standalone drag."
+                    )),
+                ] | None = None,
+                drag_chain: Annotated[
+                    list[list[int]],
+                    Field(
+                        description=(
+                            "For a drag on a stable visible surface, give all remaining drags "
+                            "that use the same tool and layout. Each item is [start_x, start_y, "
+                            "end_x, end_y] on the same 0–1000 image grid. For drawing, plan "
+                            "all strokes together after selecting the tool. Include only points "
+                            "inside the canvas, with no intervening toolbar or layout changes. "
+                            "Up to 64 total drags including the first."
+                        ),
+                    ),
+                ] | None = None,
                 interface_change: Annotated[
                     Literal["changed", "unchanged", "unknown"],
                     Field(
@@ -2298,9 +2322,8 @@ class LangChainActionPlanner:
                     Field(
                         max_length=200,
                         description=(
-                            "Short user-facing explanation for this pointer action. "
-                            "Optionally wrap important words in **bold**, for example "
-                            "'Click the **Performance** tab'. Keep description plain for targeting."
+                            "Answer text for a final explanatory hover. Leave empty on "
+                            "ordinary pointer actions."
                         ),
                     ),
                 ] = None,
@@ -2572,7 +2595,23 @@ class LangChainActionPlanner:
             def capability_available(name: str) -> bool:
                 return registry is None or registry.capability_available(name)
 
+            @tool
+            def show_companion_tooltip(
+                text: Annotated[str, Field(min_length=1, max_length=200)],
+            ) -> str:
+                """Show a short note beside the cursor. Use only when teaching or when a user
+                needs a cue that the on-screen action alone will not communicate. Omit routine
+                click, mouse-down, drag, and progress narration. Call this before the action.
+                """
+                if not text.strip():
+                    return "No tooltip shown because the text was blank."
+                check_request_cancelled()
+                self._show_companion_tooltip(text)
+                return "Tooltip shown."
+
             tools = [ask_for_clarification, wait_for_interface]
+            if self._show_companion_tooltip is not None:
+                tools.append(show_companion_tooltip)
             if not attach_current_images:
                 tools.append(request_screenshot)
             can_describe_snapshot = bool(
@@ -3285,6 +3324,26 @@ class LangChainActionPlanner:
                     # Multi-call responses contain only observations. The existing
                     # decision and tool-group handling below still gets one call.
                     tool_name = None
+                if len(proposed_calls) == 1 and tool_name == "show_companion_tooltip":
+                    if tool_name not in exposed_tools:
+                        raise VisualTargetPlanningError("visual_tool_not_exposed")
+                    call_id = proposed.get("id")
+                    tooltip_args = proposed.get("args")
+                    text = tooltip_args.get("text") if isinstance(tooltip_args, dict) else None
+                    if not isinstance(call_id, str) or not call_id:
+                        raise VisualTargetPlanningError("tooltip_call_id_invalid")
+                    if not isinstance(text, str) or not 1 <= len(text) <= 200:
+                        result = "No tooltip shown. Supply text from 1 to 200 characters."
+                    else:
+                        result = show_companion_tooltip.invoke({"text": text})
+                        self._record_timing_event(
+                            request_id_context.get(), "visual_tool_completed",
+                            tool="show_companion_tooltip", status="ok",
+                        )
+                    messages.extend([response, ToolMessage(content=result, tool_call_id=call_id)])
+                    tools.remove(show_companion_tooltip)
+                    response = invoke_planner()
+                    continue
                 if tool_name == "local_action_sequence":
                     try:
                         sequence_args = proposed.get("args")
@@ -4100,6 +4159,24 @@ class LangChainActionPlanner:
                 raise VisualTargetPlanningError("drag_destination_invalid")
         elif destination is not None:
             raise VisualTargetPlanningError("drag_destination_unexpected")
+        drag_chain = arguments.get("drag_chain")
+        drag_pacing = arguments.get("drag_pacing")
+        if drag_pacing is not None and (
+            action_kind != "drag" or drag_pacing not in ("fast", "hover_first")
+        ):
+            raise VisualTargetPlanningError("drag_pacing_invalid")
+        if drag_chain is not None and (
+            action_kind != "drag"
+            or not isinstance(drag_chain, list)
+            or len(drag_chain) > 63
+            or any(
+                not isinstance(stroke, list) or len(stroke) != 4
+                or any(type(value) is not int or not 1 <= value <= 999 for value in stroke)
+                or stroke[:2] == stroke[2:]
+                for stroke in drag_chain
+            )
+        ):
+            raise VisualTargetPlanningError("drag_chain_invalid")
         for field_name, value in (("ui_state", ui_state), ("expected_change", expected_change)):
             if not is_internal_text(value, self._MAX_VISUAL_STATE_LENGTH):
                 actual = len(value) if isinstance(value, str) else 0
@@ -4129,6 +4206,8 @@ class LangChainActionPlanner:
             action_kind=action_kind,
             scroll_amount=scroll_amount,
             drag_destination_box_1000=tuple(destination) if destination is not None else None,
+            drag_chain=tuple(tuple(stroke) for stroke in (drag_chain or ())),
+            drag_pacing=drag_pacing or ("fast" if drag_chain else "hover_first"),
             ui_state=ui_state.strip(),
             expected_change=expected_change.strip(),
             interface_change=interface_change,

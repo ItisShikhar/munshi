@@ -39,6 +39,13 @@ class Spacing:
     keycap_vertical: int = 1
     input_horizontal: int = 9
     input_vertical: int = 6
+    quick_input_width: int = 310
+    quick_input_left_padding: int = 8
+    quick_input_padding: int = 6
+    quick_input_button: int = 28
+    quick_input_top_gutter: int = 12
+    quick_input_blur_radius: int = 14
+    quick_input_max_lines: int = 5
 
 
 @dataclass(frozen=True)

@@ -315,7 +315,7 @@
       if (state === 'listening' && side < 0) factor *= (1 - .1 * listeningTurn) * (1 - .05 * listeningTurn);
       const baseHeight = Number(eyeHeight.value) * factor * eyeScale;
       const height = Math.max(2, baseHeight * (1 - blink));
-      exportedEyes.push({x: eyeX + shakeX, y: shakeY, width, height, eyeY, foreshortening});
+      exportedEyes.push({side, x: eyeX + shakeX, y: shakeY, width, height, eyeY, foreshortening});
       ctx.beginPath(); ctx.roundRect(-width / 2, eyeY - height / 2, width, height, width / 2); ctx.fill();
       ctx.restore();
     }
@@ -425,35 +425,82 @@
   requestAnimationFrame(pointerFrame);
 
   // Export the same vector geometry as the currently displayed expression.
-  function mascotFrameSVG() {
-    const f = frameSnapshot;
+  function mascotFrameSVG(f = frameSnapshot, pixelScale = canvas.getBoundingClientRect().width / 440 * Number(companionScale.value) / 100) {
     if (!f) return '';
     const n = value => Number(value).toFixed(4).replace(/\.?0+$/, '');
     const pad = Math.ceil((91 + f.outline / 2) * 1.02 + 3);
     const stroke = f.outline ? ` stroke="${f.color}" stroke-width="${n(f.outline)}"` : '';
-    let back = '';
+    let back = '<path id="Back-of-head" d="M0 -91A91 91 0 0 1 0 91Z" opacity="0"/>';
     if (Math.cos(f.headAngle) < .9999) {
       const direction = f.state === 'happy' && Math.sin(f.headAngle) < 0 ? -1 : 1;
-      const points = [];
-      for (let y = -91; y <= 91; y += 1) {
-        const edge = Math.sqrt(Math.max(0, 91 * 91 - y * y));
-        points.push([-(direction * edge), y]);
-      }
-      for (let y = 91; y >= -91; y -= 1) {
-        const edge = Math.sqrt(Math.max(0, 91 * 91 - y * y));
-        points.push([-(Math.cos(f.headAngle) * direction * edge), y]);
-      }
-      const path = points.map(([x, y], index) => `${index ? 'L' : 'M'} ${n(x)} ${n(y)}`).join(' ');
-      back = `<path d="${path} Z" transform="rotate(${n(f.headAxis * 180 / Math.PI)})" fill="${f.color}"/>`;
+      const outerSweep = direction < 0 ? 1 : 0;
+      const innerRadius = n(Math.abs(91 * Math.cos(f.headAngle)));
+      const innerSweep = Math.cos(f.headAngle) * direction > 0 ? 1 : 0;
+      const innerEdge = Number(innerRadius) ? `A ${innerRadius} 91 0 0 ${innerSweep} 0 -91` : 'L 0 -91';
+      const path = `M 0 -91 A 91 91 0 0 ${outerSweep} 0 91 ${innerEdge}`;
+      back = `<path id="Back-of-head" d="${path} Z" transform="rotate(${n(f.headAxis * 180 / Math.PI)})" fill="${f.color}"/>`;
     }
     const dx = f.state === 'happy' ? 0 : f.xLook + f.eyeShake * f.eyeTravel;
     const dy = f.state === 'happy' ? 0 : f.yLook + f.eyeShake * f.eyeTravel * .2;
-    const eyes = f.eyes.map(eye =>
-      `<rect x="${n(-eye.width / 2)}" y="${n(eye.eyeY - eye.height / 2)}" width="${n(eye.width)}" height="${n(eye.height)}" rx="${n(Math.min(eye.width / 2, eye.height / 2))}" transform="translate(${n(dx + eye.x)} ${n(dy + eye.y)}) scale(${n(eye.foreshortening)} 1)" fill="${f.color}" fill-opacity="${n(f.opacity)}"/>`
-    ).join('');
+    const eyes = [-1, 1].map(side => {
+      const eye = f.eyes.find(item => item.side === side);
+      const id = side < 0 ? 'Left-eye' : 'Right-eye';
+      if (!eye) return `<rect id="${id}" x="-1" y="-10" width="2" height="2" opacity="0"/>`;
+      return `<rect id="${id}" x="${n(-eye.width / 2)}" y="${n(eye.eyeY - eye.height / 2)}" width="${n(eye.width)}" height="${n(eye.height)}" rx="${n(Math.min(eye.width / 2, eye.height / 2))}" transform="translate(${n(dx + eye.x)} ${n(dy + eye.y)}) scale(${n(eye.foreshortening)} 1)" fill="${f.color}" fill-opacity="${n(f.opacity)}"/>`;
+    }).join('');
     const shade = f.upset ? '<circle r="91" fill="url(#shade)"/>' : '';
-    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${-pad} ${-pad} ${pad * 2} ${pad * 2}" width="512" height="512"><title>Munshi mascot</title><defs><clipPath id="face"><circle r="91"/></clipPath><linearGradient id="shade" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#2c3050" stop-opacity=".10"/><stop offset="1" stop-color="#2c3050" stop-opacity=".02"/></linearGradient></defs><g transform="scale(${n(1 + f.breath * .018)} ${n(1 - f.breath * .018)})"><circle r="91" fill="white"${stroke}/>${back}${shade}<g clip-path="url(#face)">${eyes}</g></g></svg>`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${-pad} ${-pad} ${pad * 2} ${pad * 2}" width="${n(pad * 2 * pixelScale)}" height="${n(pad * 2 * pixelScale)}"><title>Munshi mascot</title><defs><clipPath id="face"><circle r="91"/></clipPath><linearGradient id="shade" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#2c3050" stop-opacity=".10"/><stop offset="1" stop-color="#2c3050" stop-opacity=".02"/></linearGradient></defs><g transform="scale(${n(1 + f.breath * .018)} ${n(1 - f.breath * .018)})"><circle id="Body" r="91" fill="white"${stroke}/>${back}${shade}<g id="Eyes" clip-path="url(#face)">${eyes}</g></g></svg>`;
   }
+  // Sample the same pose renderer without depending on browser frame timing.
+  window.exportMascotSequences = () => {
+    const saved = {state, xLook, yLook, mouseX, mouseY, start, previousFrame,
+      animationTime, stateStartedAt, scanStartX, scanStartY, nextBlink, blinkAt,
+      lastRealFrame, paused, frameSnapshot, motion: motionEnabled.checked};
+    function pose(expression, time) {
+      state = expression;
+      xLook = yLook = mouseX = mouseY = scanStartX = scanStartY = 0;
+      start = stateStartedAt = 0;
+      previousFrame = animationTime = time;
+      nextBlink = Infinity;
+      blinkAt = -100;
+      lastRealFrame = 0;
+      paused = true;
+      motionEnabled.checked = true;
+      frame(0, false);
+      return mascotFrameSVG(frameSnapshot, 24 / 182);
+    }
+    const spin = 1.3 / 3 * 1000;
+    const sequence = (duration, at, keyframes) => ({
+      duration,
+      frames: Array.from({length: Math.ceil(duration * 60 / 1000)},
+        (_, i) => at(i * 1000 / 60)),
+      poses: keyframes.map(([time, name]) => ({time, name, svg: at(time)})),
+    });
+    try {
+      return {
+        happy: sequence(650, t => pose('happy', Math.min(t, spin)),
+          [[0, 'start'], [135, 'turn-right'], [217, 'back'], [305, 'turn-left'], [434, 'settle']]),
+        'happy-twice-to-listening': sequence(1500, t => {
+          if (t < 500) return pose('happy', Math.min(t, spin));
+          if (t < 1000) return pose('happy', Math.min(t - 500, spin));
+          return pose('listening', Math.min(t - 1000, 300));
+        }, [[0, 'first-spin'], [135, 'first-right'], [217, 'first-back'], [305, 'first-left'],
+          [434, 'first-settle'], [500, 'second-spin'], [635, 'second-right'], [717, 'second-back'],
+          [805, 'second-left'], [934, 'second-settle'], [1100, 'turn-to-listen'], [1300, 'listening']]),
+        'listening-to-searching': sequence(3630, t => {
+          if (t < 270) return pose('listening', 300);
+          if (t < 510) return pose('listening', 300 * (1 - (t - 270) / 240));
+          return pose('scanning', t - 510);
+        }, [[0, 'listening'], [450, 'return-to-center'], [510, 'center'],
+          [640, 'upper-left'], [1420, 'upper-right'], [2200, 'lower-right'], [2980, 'lower-left']]),
+      };
+    } finally {
+      ({state, xLook, yLook, mouseX, mouseY, start, previousFrame, animationTime,
+        stateStartedAt, scanStartX, scanStartY, nextBlink, blinkAt, lastRealFrame,
+        paused, frameSnapshot} = saved);
+      motionEnabled.checked = saved.motion;
+    }
+  };
   window.getMascotFrameSVG = mascotFrameSVG;
   window.renderMascotFrame = () => frame(performance.now(), false);
   document.querySelector('#export-frame').addEventListener('click', () => {

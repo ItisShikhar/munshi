@@ -165,6 +165,7 @@ class VoiceRequestController(QObject):
     activity_received = Signal(str, object)
     companion_activity = Signal(str, object)
     clarification_requested = Signal(str)
+    screen_answer_requested = Signal(str, object)
     microphone_error = Signal(str)
     interaction_state_changed = Signal(str)
 
@@ -959,6 +960,8 @@ class VoiceRequestController(QObject):
         )
         self._record_diagnostic("request_completed")
         self._response_window.show_answer(answer)
+        if answer.screen_answer_style is not None and not answer.failure_stage:
+            self.screen_answer_requested.emit(answer.answer, answer.screen_answer_style)
         if answer.needs_clarification:
             self.clarification_requested.emit(answer.answer)
         self._finish_cycle()

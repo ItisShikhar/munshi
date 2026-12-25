@@ -1095,6 +1095,7 @@ class PointerExecutionContext:
     dispatch_snapshot_callback: Callable[[str, tuple[int, int], int | None], None] | None = None
     validate_hovered_target: Callable[[], None] | None = None
     highlight_rectangle: tuple[int, int, int, int] | None = None
+    fast_drag: bool = False
 
 
 def register_pointer_actions(registry: ToolRegistry, pointer: object) -> None:
@@ -1166,6 +1167,7 @@ def register_pointer_actions(registry: ToolRegistry, pointer: object) -> None:
                 validate_before_release=context.validate_destination,
                 restore_after_action=args.restore_after_action,
                 timing_callback=context.timing_callback,
+                **({"fast": True} if context.fast_drag else {}),
             )
         else:
             origin = pointer.move_to_and_click(

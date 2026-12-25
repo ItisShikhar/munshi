@@ -78,6 +78,9 @@ class WindowsPointerInput:
     _POINTER_IDLE_MOVEMENT_PIXELS = 2
     _HOVER_DWELL_SECONDS = 0.4
     _CLICK_SETTLE_SECONDS = 0.1
+    _FAST_DRAG_MIN_SECONDS = 0.06
+    _FAST_DRAG_MAX_SECONDS = 0.22
+    _FAST_DRAG_PIXELS_PER_SECOND = 1500.0
     _HOVER_EVENT_STEPS = 4
     _HOVER_EVENT_INTERVAL_SECONDS = 0.015
 
@@ -406,6 +409,7 @@ class WindowsPointerInput:
         validate_before_release: Callable[[], None],
         restore_after_action: bool = False,
         timing_callback: Callable[[str, int, bool], None] | None = None,
+        fast: bool = False,
     ) -> tuple[int, int]:
         """Drag from a validated source to a validated destination and always release."""
         self._approve_action(
@@ -413,15 +417,27 @@ class WindowsPointerInput:
             f"{source.name or source.control_type} to {destination.name or destination.control_type}",
         )
         with _measure_stage(timing_callback, "movement_to_drag_source"):
-            origin, source_point, previous_position = self._animate_to_target(
-                source, animate, timing_callback
-            )
+            if fast:
+                left, top, right, bottom = source.rectangle
+                source_point = ((left + right) // 2, (top + bottom) // 2)
+                current = self._read_position_or_fail(source_point, None)
+                if current == source_point and not self._mouse_button_down():
+                    origin = previous_position = current
+                else:
+                    origin, source_point, previous_position = self._animate_to_target(
+                        source, False, timing_callback
+                    )
+            else:
+                origin, source_point, previous_position = self._animate_to_target(
+                    source, animate, timing_callback
+                )
         self._raise_if_escape_pressed()
         validate_before_action()
         self._show_target_feedback(source)
         self._ensure_cursor_at(source_point, previous_position, timing_callback)
-        self._emit_hover_move(source, source_point, origin)
-        time.sleep(self._HOVER_DWELL_SECONDS)
+        if not fast:
+            self._emit_hover_move(source, source_point, origin)
+            time.sleep(self._HOVER_DWELL_SECONDS)
         validate_before_action()
         down = (_Input * 1)(
             _Input(type=self._INPUT_MOUSE, mi=_MouseInput(0, 0, 0, self._LEFTDOWN, 0, 0))
@@ -431,9 +447,12 @@ class WindowsPointerInput:
         released = False
         self._drag_button_down = True
         try:
+            # Give the destination app one input cycle to establish mouse capture.
+            with _measure_stage(timing_callback, "drag_press_settle"):
+                time.sleep(self._CLICK_SETTLE_SECONDS)
             with _measure_stage(timing_callback, "drag_movement"):
                 _, destination_point, destination_previous = self._animate_to_target(
-                    destination, animate, timing_callback, curved=False
+                    destination, animate or fast, timing_callback, curved=False, fast_drag=fast
                 )
             self._ensure_cursor_at(
                 destination_point, destination_previous, timing_callback, curved=False
@@ -449,6 +468,8 @@ class WindowsPointerInput:
                 if self._send_input(1, up, ctypes.sizeof(_Input)) != 1:
                     raise NativePointerUnavailable(destination_point, cursor_movement_failed=False)
             released = True
+            with _measure_stage(timing_callback, "drag_release_settle"):
+                time.sleep(self._CLICK_SETTLE_SECONDS)
             if restore_after_action and not self._set_cursor_pos(*origin):
                 raise NativePointerUnavailable(
                     origin,
@@ -560,6 +581,7 @@ class WindowsPointerInput:
         timing_callback: Callable[[str, int, bool], None] | None = None,
         *,
         curved: bool = True,
+        fast_drag: bool = False,
     ) -> tuple[tuple[int, int], tuple[int, int], tuple[int, int]]:
         """Animate to the center of a target while watching for user interruption."""
         left, top, right, bottom = target.rectangle
@@ -569,7 +591,9 @@ class WindowsPointerInput:
             if getattr(self, "_drag_button_down", False)
             else self._wait_for_pointer_idle_impl(destination)
         )
-        self._move_along_route(origin, destination, animate, timing_callback, curved=curved)
+        self._move_along_route(
+            origin, destination, animate, timing_callback, curved=curved, fast_drag=fast_drag
+        )
         previous_position = self._read_position_or_fail(destination, origin)
         self._ensure_cursor_at(destination, previous_position, timing_callback, curved=curved)
         return origin, destination, destination
@@ -603,7 +627,9 @@ class WindowsPointerInput:
             return []
         return bounds
 
-    def _move_along_route(self, origin, destination, animate, timing_callback=None, *, curved=True):
+    def _move_along_route(
+        self, origin, destination, animate, timing_callback=None, *, curved=True, fast_drag=False
+    ):
         """Move through visible monitor rectangles and resume after user input."""
         duration = self._MOVE_DURATION_SECONDS
         if self._movement_duration_provider is not None:
@@ -617,6 +643,13 @@ class WindowsPointerInput:
                 easing = self._easing_provider()
             except (OSError, TypeError, ValueError):
                 pass
+        if fast_drag:
+            duration = max(
+                self._FAST_DRAG_MIN_SECONDS,
+                min(self._FAST_DRAG_MAX_SECONDS,
+                    self._distance(origin, destination) / self._FAST_DRAG_PIXELS_PER_SECOND),
+            )
+            easing = "linear"
         while True:
             monitors = self._monitor_bounds() if animate else []
             route = screen_route(origin, destination, monitors) if animate else [destination]

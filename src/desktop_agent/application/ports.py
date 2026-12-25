@@ -421,6 +421,7 @@ class DesktopPointerInput(Protocol):
         validate_before_release: Callable[[], None],
         restore_after_action: bool = False,
         timing_callback: Callable[[str, int, bool], None] | None = None,
+        fast: bool = False,
     ) -> tuple[int, int]: ...
 
     def move_to(

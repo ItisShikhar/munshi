@@ -62,12 +62,13 @@ class CursorMascot(QWidget):
         self._entrance_from_scale = 0.0
         self._exit_from_scale = 1.0
         self.setWindowFlags(
-            Qt.WindowType.ToolTip
+            Qt.WindowType.Tool
             | Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.WindowDoesNotAcceptFocus
             | Qt.WindowType.WindowTransparentForInput
         )
+        self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -389,12 +390,15 @@ class CursorMascot(QWidget):
         cursor = QCursor.pos()
         now = monotonic()
         if self._last_motion_at is not None and self._last_cursor is not None:
-            dt = max(0.001, min(0.1, now - self._last_motion_at))
+            dt = now - self._last_motion_at
+            if dt > 0.1:
+                # A resumed timer must not interpret a stale cursor delta as a fast drag.
+                self._motion_x = self._motion_y = 0.0
             self._motion_x, self._motion_y = self._filtered_motion(
                 self._motion_x,
                 self._motion_y,
-                cursor.x() - self._last_cursor.x(),
-                cursor.y() - self._last_cursor.y(),
+                cursor.x() - self._last_cursor.x() if dt <= 0.1 else 0,
+                cursor.y() - self._last_cursor.y() if dt <= 0.1 else 0,
                 dt,
             )
         self._last_cursor = cursor
@@ -516,7 +520,7 @@ class CursorMascot(QWidget):
         listening_mix = self._listening_mix
         gaze_x, gaze_y = self._gaze(state, state_elapsed)
         speed = (
-            hypot(self._motion_x, self._motion_y) if self._session_active and not reduced else 0.0
+            hypot(self._motion_x, self._motion_y) if self._session_active and not reduced and state != "acting" else 0.0
         )
         motion_strength = min(1.0, speed / 650.0)
         moving = speed > 20 and state not in {"happy", "sad"}

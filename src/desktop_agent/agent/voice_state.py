@@ -3,6 +3,7 @@
 from typing import NotRequired, TypedDict
 
 from desktop_agent.domain.desktop_action import RequestPlan
+from desktop_agent.domain.screen_answer import ScreenAnswerStyle
 
 
 class VoiceRequestState(TypedDict):
@@ -13,6 +14,7 @@ class VoiceRequestState(TypedDict):
     request_plan: NotRequired[RequestPlan | None]
     answer: NotRequired[str]
     failure_stage: NotRequired[str]
+    screen_answer_style: NotRequired[ScreenAnswerStyle | None]
     failure_code: NotRequired[str]
     failure_model_id: NotRequired[str]
     failure_exception_type: NotRequired[str]

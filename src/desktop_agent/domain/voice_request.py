@@ -5,6 +5,7 @@ from typing import Literal
 
 from desktop_agent.domain.audio_device import AudioInputDevice
 from desktop_agent.domain.providers import Provider
+from desktop_agent.domain.screen_answer import ScreenAnswerStyle
 from desktop_agent.domain.screen_capture import CapturedScreen
 
 
@@ -45,3 +46,4 @@ class VoiceAnswer:
     failure_stage: str | None = None
     clarification_options: tuple[str, ...] = ()
     needs_clarification: bool = False
+    screen_answer_style: ScreenAnswerStyle | None = None

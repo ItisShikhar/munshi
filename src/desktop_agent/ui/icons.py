@@ -16,7 +16,6 @@ _ALIASES = {
     "code-fill": "code",
     "cursor-fill": "cursor",
     "dots-three-light": "dots-three",
-    "dots-six-vertical": "grip",
     "heartbeat-fill": "heartbeat",
     "lightning-fill": "lightning",
     "list-plus-light": "list-plus",

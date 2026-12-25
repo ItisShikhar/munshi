@@ -1,21 +1,45 @@
-# Munshi
+<div align="center">
 
-Munshi is a Windows desktop assistant that turns voice or text requests into guided, visible actions in desktop apps. It can inspect the current screen, identify controls, move the pointer, and perform supported actions according to the selected approval mode.
+<img src="src/desktop_agent/assets/branding/munshi-app-icon.png" width="112" alt="Munshi mascot">
 
-> **Development status:** Munshi is not yet a production release. The project owner confirms that the public installer and clean-machine validation are complete. Signing and automatic update delivery are not documented as available. Windows 11 is the current development target. The project owner confirms the compatibility matrix is verified; its detailed results are not yet documented and macOS has not been tested.
+<h1>Munshi</h1>
 
-## What works today
+<p><strong>Your screen-aware desktop companion.</strong></p>
 
-- Voice and typed requests, organized into local conversation history.
-- Screen understanding using Windows UI Automation, OCR and local icon detection, with model-based screenshot grounding when needed.
-- Ask for approval and Full access permission modes.
-- Visible cursor feedback, target labels and highlights, and queued or steered follow-up requests.
-- Dark/light appearance, language selection, and JSON translation catalogs. See [translation workflow](docs/translations.md).
-- Local request diagnostics and API usage summaries.
+<p>Ask a question, get help finding a control, or guide a task with your voice or keyboard.</p>
 
-Munshi is an action assistant, not a general screen question-answering chat app. Supported controls vary by application. Some actions may be refused when the target, risk, or result cannot be confirmed. Keep a person available to review actions, especially when using Full access.
+<p>
+  <a href="#getting-started">Get Started</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#privacy-and-local-data">Privacy</a> ·
+  <a href="#project-documentation">Documentation</a>
+</p>
 
-## Start Munshi from this source folder
+<p>Built by <a href="https://shikhar.dev">Shikhar Srivastava</a> · <a href="https://www.linkedin.com/in/ItisShikhar">LinkedIn</a> · <a href="https://github.com/ItisShikhar">GitHub</a> · <a href="https://huggingface.co/shikhar-cs-eng">Hugging Face</a></p>
+
+</div>
+
+## Meet Munshi
+
+Munshi is a Windows desktop assistant that can answer questions and help you navigate apps. Ask it where to find a setting, describe a task, or select an area of the screen to give it context. Its cursor companion shows where it is looking and what it is doing.
+
+Double-tap **Left Ctrl** to start a voice request from anywhere, or type in the app. Choose whether desktop actions require your approval.
+
+## Features
+
+- **Voice and text** - speak with live transcription or type your request. Review and edit a voice transcript before sending.
+- **Screen-aware assistance** - select an area of the screen and use OCR, Windows UI Automation, local icon detection, and model-based vision as needed.
+- **Visible guidance** - follow the cursor companion as it points out controls and carries out supported desktop actions.
+- **Conversation and activity** - revisit local chat history, follow proposed plans and activity, and queue or steer follow-up requests.
+- **Flexible model selection** - choose conversation, planner, and decision models from the composer, or use Auto.
+- **Personal settings** - choose an approval mode, appearance, language, and motion preferences. Interface translations are maintained in [JSON catalogs](docs/translations.md).
+- **Optional diagnostics** - enable local diagnostics when you want to inspect request details and usage.
+
+## Getting started
+
+Munshi is Windows-first and currently targets **Windows 11**. The project owner confirms that the compatibility matrix has been verified. Detailed results are not yet documented, and macOS has not been tested.
+
+### Run from source
 
 On Windows, double-click **`start_munshi.bat`**. On the first run, it checks for
 Python, offers to install it if missing using Windows Package
@@ -25,7 +49,7 @@ internet access and can take several minutes. If setup fails, read the error and
 run the launcher again to retry.
 
 Later runs reuse the environment. Changing `pyproject.toml` triggers a dependency
-refresh. The source launcher starts Munshi without requesting administrator elevation. Windows may still request approval when installing missing prerequisites. This source launcher is separate from a packaged public installer.
+refresh. Munshi requests administrator privileges through Windows User Account Control when it starts. Windows may also request approval when installing missing prerequisites. This source launcher is separate from a packaged public installer.
 
 Configure your model provider and API key in Settings. Voice transcription and
 model planning require a supported provider and internet access. Local models
@@ -45,6 +69,8 @@ Source runs also recognize the older `OPEN_ROUTER_API_SECRET` and
 `OPEN_AI_API_SECRET` names; the names in `.env.example` take precedence. `.env` contains plain-text
 secrets: keep it private and never commit it. Changes take effect on the next
 key lookup.
+
+### Manual setup
 
 For development, use Python 3.11, 3.12, or 3.13. To install manually:
 

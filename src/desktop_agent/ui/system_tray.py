@@ -1,15 +1,14 @@
 """Keep Munshi available in the notification area when its window is hidden."""
 
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QObject
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
-from shiboken6 import isValid
 
 from desktop_agent.i18n import translate
 from desktop_agent.ui.wordmark import application_icon
 
 
 class MunshiSystemTray(QObject):
-    def __init__(self, application, window, gesture_provider=None) -> None:
+    def __init__(self, application, window, gesture_provider=None, *, quick_input=None) -> None:
         super().__init__(window)
         self._application = application
         self._window = window
@@ -23,7 +22,9 @@ class MunshiSystemTray(QObject):
         self.voice_action = self.menu.addAction(translate("Ask with voice"))
         self.voice_action.triggered.connect(self._ask_with_voice)
         self.text_action = self.menu.addAction(translate("Ask with text"))
-        self.text_action.triggered.connect(self._ask_with_text)
+        self.text_action.triggered.connect(
+            quick_input.show_input if quick_input is not None else self._ask_with_text
+        )
         self.menu.aboutToShow.connect(self._refresh_actions)
         self._refresh_actions()
         self.menu.addSeparator()
@@ -59,11 +60,6 @@ class MunshiSystemTray(QObject):
         self._window.show_workspace()
         self._window.restore_from_tray()
         self._window.request_input.setFocus()
-        QTimer.singleShot(200, self._focus_text_editor)
-
-    def _focus_text_editor(self) -> None:
-        if isValid(self._window) and self._window.isVisible():
-            self._window.request_input.setFocus()
 
     def _activated(self, reason) -> None:
         if reason in (

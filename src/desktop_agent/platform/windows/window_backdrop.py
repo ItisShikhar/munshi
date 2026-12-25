@@ -33,16 +33,16 @@ class _AccentData(ctypes.Structure):
                 ("size", ctypes.c_size_t)]
 
 
-def prefer_rounded_corners(window_id: int) -> None:
-    """Request compositor-rounded corners, with a no-op on older Windows."""
+def prefer_rounded_corners(window_id: int) -> bool:
+    """Request compositor-rounded corners and report whether Windows accepted it."""
     try:
         value = ctypes.c_int(_DWMWCP_ROUND)
-        ctypes.windll.dwmapi.DwmSetWindowAttribute(
+        return ctypes.windll.dwmapi.DwmSetWindowAttribute(
             wintypes.HWND(window_id), _DWMWA_WINDOW_CORNER_PREFERENCE,
             ctypes.byref(value), ctypes.sizeof(value),
-        )
+        ) == 0
     except (AttributeError, OSError, TypeError, ValueError):
-        pass
+        return False
 
 
 def enable_acrylic_backdrop(window_id: int, *, tint_color: str | None = None, tint_alpha: int = 128) -> bool:
@@ -110,3 +110,57 @@ def set_title_bar_appearance(window_id: int, *, dark: bool, caption_color: str) 
             set_attribute(window, attribute, ctypes.byref(color), ctypes.sizeof(color))
     except (AttributeError, OSError):
         pass
+
+
+
+def exclude_from_desktop_capture(window_id: int) -> bool:
+    """Keep our overlay out of the desktop pixels used to paint its backdrop."""
+    if not hasattr(ctypes.windll.user32, "SetWindowDisplayAffinity"):
+        return False
+    return bool(ctypes.windll.user32.SetWindowDisplayAffinity(wintypes.HWND(window_id), 0x11))
+
+
+def sample_layered_window_backdrop(window_id: int, radius: int):
+    """Return only the pixels behind a per-pixel-alpha window, blurred locally."""
+    import win32api
+    import win32con
+    import win32gui
+    import win32ui
+    from PIL import Image, ImageFilter
+
+    left, top, right, bottom = win32gui.GetWindowRect(window_id)
+    monitor = win32api.MonitorFromWindow(window_id, win32con.MONITOR_DEFAULTTONEAREST)
+    ml, mt, mr, mb = win32api.GetMonitorInfo(monitor)["Monitor"]
+    padding = radius * 3
+    x, y = max(ml, left - padding), max(mt, top - padding)
+    width = min(mr, right + padding) - x
+    height = min(mb, bottom + padding) - y
+    if width <= 0 or height <= 0:
+        return None
+
+    desktop_handle = win32gui.GetDC(0)
+    memory_dc = bitmap = previous_bitmap = None
+    try:
+        desktop_dc = win32ui.CreateDCFromHandle(desktop_handle)
+        memory_dc = desktop_dc.CreateCompatibleDC()
+        bitmap = win32ui.CreateBitmap()
+        bitmap.CreateCompatibleBitmap(desktop_dc, width, height)
+        previous_bitmap = memory_dc.SelectObject(bitmap)
+        # SRCCOPY avoids explicitly including other layered windows.
+        memory_dc.BitBlt((0, 0), (width, height), desktop_dc, (x, y), win32con.SRCCOPY)
+        info = bitmap.GetInfo()
+        if info["bmBitsPixel"] != 32:
+            return None
+        image = Image.frombytes(
+            "RGB", (width, height), bitmap.GetBitmapBits(True), "raw", "BGRX", info["bmWidthBytes"], 1,
+        )
+    finally:
+        if memory_dc is not None:
+            if previous_bitmap is not None:
+                memory_dc.SelectObject(previous_bitmap)
+            memory_dc.DeleteDC()
+        if bitmap is not None and bitmap.GetHandle():
+            win32gui.DeleteObject(bitmap.GetHandle())
+        win32gui.ReleaseDC(0, desktop_handle)
+
+    return image.filter(ImageFilter.GaussianBlur(radius)).crop((left - x, top - y, right - x, bottom - y))

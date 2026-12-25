@@ -3,7 +3,7 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from desktop_agent.application.conversation_router import ConversationRouter
+from desktop_agent.application.conversation_router import ConversationRoute, ConversationRouter
 from desktop_agent.domain.settings import AppSettings
 
 
@@ -34,6 +34,22 @@ class ConversationRouterTests(unittest.TestCase):
         messages = planner._invoke.call_args.args[1]
         self.assertEqual(messages[-1], ("human", "Hello, testing"))
         self.assertNotIn("tools", planner._invoke.call_args.kwargs)
+
+    def test_conversation_can_hand_off_original_request_to_desktop(self):
+        router, _, planner = self.make_router("conversation", 0.61)
+        planner._invoke.return_value.tool_calls = [
+            {"name": "desktop_handoff", "args": {}},
+        ]
+
+        result = router.answer_if_conversational("draw a dog", "key", "model")
+
+        self.assertIs(result, ConversationRoute.DESKTOP_HANDOFF)
+        tools = planner._model.return_value.bind_tools.call_args.args[0]
+        self.assertEqual(
+            {tool["function"]["name"] for tool in tools},
+            {"desktop_handoff", "draw_screen_answer"},
+        )
+        self.assertEqual(planner._invoke.call_args.args[1][-1], ("human", "draw a dog"))
 
     def test_desktop_and_uncertain_requests_use_planner(self):
         for choice, probability in (("desktop", 0.99), ("conversation", 0.51)):

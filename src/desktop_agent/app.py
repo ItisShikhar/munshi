@@ -39,6 +39,7 @@ from desktop_agent.ui.input_action_toast import (
 from desktop_agent.ui.mouse_trail import MouseTrail
 from desktop_agent.ui.response_window import ResponseWindow
 from desktop_agent.ui.settings_window import SettingsWindow
+from desktop_agent.ui.quick_input import QuickInput
 from desktop_agent.ui.system_tray import MunshiSystemTray
 from desktop_agent.ui.target_highlight import TargetHighlight
 from desktop_agent.ui.typography import medium_ui_font
@@ -190,7 +191,7 @@ def main() -> int:
     cursor_session.set_sound_enabled_provider(lambda: sound_policy.enabled("activation"))
     highlight = TargetHighlight(getattr(cursor_session, "_native_to_qt_position", None))
     companion_message = CompanionMessage()
-    highlight.message_requested.connect(companion_message.show_message)
+    companion_message.requested.connect(companion_message.show_message)
     set_target_feedback = getattr(pointer_input, "set_target_feedback", None)
     if callable(set_target_feedback):
 
@@ -243,6 +244,7 @@ def main() -> int:
         diagnostics,
         tool_filter_decisions=decisions,
         running_window_context=window_manager.running_window_context,
+        show_companion_tooltip=companion_message.requested.emit,
     )
     desktop_action_handler = DesktopActionService(
         observer=ui_observer,
@@ -412,7 +414,10 @@ def main() -> int:
     }
     from desktop_agent.application.conversation_router import ConversationRouter
 
-    conversation_router = ConversationRouter(decisions, settings_repository, planner)
+    conversation_router = ConversationRouter(
+        decisions, settings_repository, planner,
+        running_windows=window_manager.running_window_context,
+    )
     voice_request_service = VoiceRequestService(
         settings_repository=settings_repository,
         secret_store=secret_store,
@@ -444,12 +449,17 @@ def main() -> int:
     response_window.set_microphone_available(microphone_available)
     response_window.set_close_guard(window.close)
     hotkey_started = False
+    quick_input = QuickInput(response_window)
+    quick_input.text_submitted.connect(request_controller.handle_text_request)
+    quick_input.microphone_requested.connect(response_window.microphone_requested.emit)
+    application.aboutToQuit.connect(quick_input.close)
     response_window._system_tray = MunshiSystemTray(
         application,
         response_window,
         gesture_provider=lambda: (
             settings_repository.load().activation_hotkey if hotkey_started else "disabled"
         ),
+        quick_input=quick_input,
     )
 
     def replace_existing_instance():
@@ -559,6 +569,7 @@ def main() -> int:
     request_controller.activity_received.connect(update_companion_activity)
     request_controller.companion_activity.connect(update_companion_activity)
     request_controller.clarification_requested.connect(companion_message.show_message)
+    request_controller.screen_answer_requested.connect(companion_message.show_screen_answer)
     request_controller.microphone_error.connect(companion_message.show_message)
 
     def record_companion_message(message):
@@ -592,6 +603,7 @@ def main() -> int:
     application.aboutToQuit.connect(screen_capture.close)
     application_catalog_monitor.start()
     response_window.show_conversations()
+    QTimer.singleShot(0, lambda: quick_input.show_input(activate=False))
     companion.start()
     input_toast.show_hint(format_activation_hint(activation_hint))
     exit_code = application.exec()

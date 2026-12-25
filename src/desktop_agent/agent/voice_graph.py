@@ -4,6 +4,7 @@ import time
 from typing import Any
 
 from desktop_agent.agent.voice_state import VoiceRequestState
+from desktop_agent.application.conversation_router import ConversationRoute
 from desktop_agent.application.ports import (
     DesktopActionHandler,
     SpeechTranscriber,
@@ -16,6 +17,7 @@ from desktop_agent.application.request_steering import (
 )
 from desktop_agent.application.usage_context import conversation_history_context, request_id_context
 from desktop_agent.domain.desktop_action import RequestIntent, RequestPlan
+from desktop_agent.domain.screen_answer import DrawScreenAnswer
 from desktop_agent.domain.transcript_quality import unusable_transcript_reason
 from desktop_agent.domain.voice_request import PointerWindowContext
 from desktop_agent.i18n import translate
@@ -175,10 +177,17 @@ def build_voice_request_graph(
         if conversation_router is not None and selected_region is None and selected_evidence is None:
             answer = conversation_router.answer_if_conversational(transcript, api_key, model_id)
             check_cancelled()
-            if answer is not None:
+            if answer is ConversationRoute.DESKTOP_HANDOFF:
+                diagnostics.record_event(request_id, "conversation_desktop_handoff")
+            elif answer is not None:
                 diagnostics.record_event(request_id, "conversation_route_selected")
-                diagnostics.save_answer(request_id, answer)
-                return {"answer": answer, "transcript": transcript}
+                drawing = answer if isinstance(answer, DrawScreenAnswer) else None
+                reply = drawing.text if drawing else answer
+                diagnostics.save_answer(request_id, reply)
+                return {
+                    "answer": reply, "transcript": transcript,
+                    "screen_answer_style": drawing.style if drawing else None,
+                }
         try:
             while True:
                 updates = steering_inbox.take_all() if steering_inbox else ()

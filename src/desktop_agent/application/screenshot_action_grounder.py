@@ -1233,7 +1233,8 @@ class ScreenshotActionGrounder:
             previous_blocked_target = None
             rejected_text_targets: list[_RejectedTextTarget] = []
             while True:
-                from desktop_agent.application.request_steering import check_for_steering
+                from desktop_agent.application.request_steering import SteeringPending, check_for_steering
+                from desktop_agent.application.usage_context import check_request_cancelled
 
                 if execution_state is not None and execution_state.guided_task:
                     execution_state.guide_steps_used = step_number - 1
@@ -2481,7 +2482,10 @@ class ScreenshotActionGrounder:
                 )
                 try:
                     before_pointer = ()
-                    if not hover_answer:
+                    # The grounding image is the before image for a stable drag chain.
+                    if proposal.drag_chain:
+                        before_pointer = (screen,)
+                    elif not hover_answer:
                         before_pointer = self._capture_pre_action_snapshot(
                             observed_identity,
                             decision.target_bounds,
@@ -2489,6 +2493,10 @@ class ScreenshotActionGrounder:
                             step_number,
                             reference_screen=screens[0] if len(screens) == 1 else None,
                         )
+                    chain_surface = None
+                    if proposal.drag_chain:
+                        hits = self._observer.hit_test_at_point(point)
+                        chain_surface = hits[0] if hits else None
                     dispatch = self._dispatch_click(
                         request_id=request_id,
                         step_number=step_number,
@@ -2508,6 +2516,85 @@ class ScreenshotActionGrounder:
                         cursor_origin=cursor_origin,
                     )
                     origin, point = dispatch
+                    if proposal.drag_chain:
+                        self._record_click(
+                            request_id=request_id,
+                            step_number=step_number,
+                            proposal=proposal,
+                            screen=screen,
+                            target_window_bounds=decision.target_bounds,
+                            origin=origin,
+                            point=self._target_point(screen, proposal) or point,
+                            use_native_cursor=use_native_cursor,
+                            event="screenshot_guided_pointer_action_dispatched",
+                        )
+                        completed_steps.append(
+                            f"Completed the first drag on {proposal.description!r}."
+                        )
+                        remaining = (
+                            max(0, step_limit - step_number)
+                            if step_limit > 0 else len(proposal.drag_chain)
+                        )
+                        for sx, sy, ex, ey in proposal.drag_chain[:remaining]:
+                            check_request_cancelled()
+                            check_for_steering(completed_steps)
+                            if callable(check_interruption):
+                                check_interruption()
+                            step_number += 1
+                            stroke = replace(
+                                proposal,
+                                box_1000=(sx - 1, sy - 1, sx + 1, sy + 1),
+                                drag_destination_box_1000=(ex - 1, ey - 1, ex + 1, ey + 1),
+                                drag_chain=(),
+                                screen_text_grounded=False,
+                                screen_icon_label=None,
+                            )
+                            target = self._target_point(screen, stroke)
+                            destination = self._target_point(
+                                screen, replace(stroke, box_1000=stroke.drag_destination_box_1000)
+                            )
+                            if target is None or destination is None:
+                                raise _ScreenshotGeometryChanged("drag_chain_target_unavailable")
+                            for endpoint in (target, destination):
+                                hits = self._observer.hit_test_at_point(endpoint)
+                                if not hits or not self._same_uia_element(chain_surface, hits[0]):
+                                    raise _ScreenshotGeometryChanged("drag_chain_surface_changed")
+                            followup = self._dispatch_click(
+                                request_id=request_id,
+                                step_number=step_number,
+                                point=target,
+                                description=stroke.description,
+                                proposal=stroke,
+                                transcript=transcript,
+                                plan=plan,
+                                api_key=api_key,
+                                screen=screen,
+                                expected_foreground_identity=observed_identity,
+                                expected_window_bounds=decision.target_bounds,
+                                capture_foreground_identity=decision.capture_foreground_identity,
+                                validation_screen_bounds=validation_screen_bounds,
+                                pointer_animation_enabled=pointer_animation_enabled,
+                                use_native_cursor=use_native_cursor,
+                                cursor_origin=None,
+                            )
+                            self._record_click(
+                                request_id=request_id,
+                                step_number=step_number,
+                                proposal=stroke,
+                                screen=screen,
+                                target_window_bounds=decision.target_bounds,
+                                origin=followup[0],
+                                point=target,
+                                use_native_cursor=use_native_cursor,
+                                event="screenshot_guided_drag_chain_step_dispatched",
+                            )
+                            point = followup[1]
+                            completed_steps.append(
+                                f"Completed a planned drag from {(sx, sy)} to {(ex, ey)}."
+                            )
+                        completed_steps.append(
+                            "Inspect the resulting surface once. Do not repeat completed drags."
+                        )
                     if proposal.hover_before_action_seconds is not None:
                         completed_steps.append(
                             f"Completed the proposed hover and {proposal.action_kind} chain."
@@ -2555,6 +2642,8 @@ class ScreenshotActionGrounder:
                     )
                     outcome_comparison_attempted = False
                     break
+                except SteeringPending:
+                    raise
                 except _ScreenshotGeometryChanged as exc:
                     self._remember_text_rejection(
                         rejected_text_targets,
@@ -2811,17 +2900,18 @@ class ScreenshotActionGrounder:
             require_text_entry = proposal.target_kind == "text_input"
             previous_targets.append(point)
             cursor_origin = point
-            self._record_click(
-                request_id=request_id,
-                step_number=step_number,
-                proposal=proposal,
-                screen=screen,
-                target_window_bounds=decision.target_bounds,
-                origin=origin,
-                point=point,
-                use_native_cursor=use_native_cursor,
-                event="screenshot_guided_pointer_action_dispatched",
-            )
+            if not proposal.drag_chain:
+                self._record_click(
+                    request_id=request_id,
+                    step_number=step_number,
+                    proposal=proposal,
+                    screen=screen,
+                    target_window_bounds=decision.target_bounds,
+                    origin=origin,
+                    point=point,
+                    use_native_cursor=use_native_cursor,
+                    event="screenshot_guided_pointer_action_dispatched",
+                )
             try:
                 current_identity = (
                     observed_identity
@@ -5735,6 +5825,7 @@ class ScreenshotActionGrounder:
                     description=description,
                     validate=self._mark_route_started(validate_dispatch),
                     validate_destination=self._mark_route_started(validate_drag_destination),
+                    fast_drag=proposal.drag_pacing == "fast",
                     timing_callback=timing_callback,
                     dispatch_snapshot_callback=dispatch_snapshot_callback,
                     highlight_rectangle=(highlight_bounds or target.rectangle)

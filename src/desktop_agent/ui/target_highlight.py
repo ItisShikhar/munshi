@@ -31,7 +31,6 @@ class TargetHighlight(QWidget):
     """Render a brief outline without taking focus or receiving mouse events."""
 
     requested = Signal(object, str)
-    message_requested = Signal(str)
     _DURATION = 3.5
     _PADDING = 12
 
@@ -71,7 +70,6 @@ class TargetHighlight(QWidget):
         pad = self._PADDING
         self.setGeometry(x1 - pad, y1 - pad, x2 - x1 + 2 * pad, y2 - y1 + 2 * pad)
         self._outline_rect = QRectF(pad, pad, x2 - x1, y2 - y1)
-        self.message_requested.emit(" ".join(str(label).split()) if label else "")
         self._started = time.monotonic()
         self.show()
         self.raise_()
