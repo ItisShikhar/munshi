@@ -23,17 +23,17 @@ def confirm_full_access(parent) -> bool:
     dialog.setWindowTitle(translate("Turn on Full access?"))
     dialog.setMinimumWidth(DIALOG.minimum_width)
     dialog.setStyleSheet(f"""
-        QLabel {{ color: {text}; background: transparent; }}
-        QLabel#fullAccessHeading {{ font-size: {TYPE.dialog_heading}px; font-weight: {TYPE.dialog_heading_weight}; }}
+        QLabel {{ color: {text}; background: transparent; font-weight: {TYPE.medium}; }}
+        QLabel#fullAccessHeading {{ font-size: {TYPE.dialog_heading}px; font-weight: {TYPE.semibold}; }}
         QLabel#fullAccessMuted {{ color: {muted}; font-size: {TYPE.body}px; }}
         QLabel#fullAccessItemTitle {{ font-size: {TYPE.body}px; font-weight: {TYPE.semibold}; }}
         QWidget#fullAccessPanel {{ background: {panel}; border-radius: {CORNERS.panel}px; }}
         QPushButton {{ border: 1px solid transparent; border-radius: {CORNERS.squircle}px;
-            padding: {DIALOG.button_vertical}px {DIALOG.button_horizontal}px; color: {text}; background: {panel}; }}
+            padding: {DIALOG.button_vertical}px {DIALOG.button_horizontal}px; font-weight: {TYPE.semibold}; color: {text}; background: {panel}; }}
         QPushButton#confirmFullAccess {{ color: {feature_color("modal_confirm_text", dark)};
             background: {feature_color("modal_confirm_background", dark)}; font-weight: {TYPE.semibold}; }}
         QPushButton:hover:enabled {{ background: {feature_color("modal_button_hover", dark)}; }}
-        QPushButton#confirmFullAccess:hover:enabled {{ background: {feature_color("modal_confirm_hover", dark)}; }}
+        QPushButton#confirmFullAccess:hover:enabled {{ color: {feature_color("modal_confirm_text", dark)}; background: {feature_color("modal_confirm_hover", dark)}; }}
     """)
     layout = QVBoxLayout(dialog)
     layout.setContentsMargins(*([DIALOG.outer_padding] * 4))

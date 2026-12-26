@@ -173,6 +173,7 @@ class VoiceRequestController(QObject):
     screen_answer_requested = Signal(str, object)
     microphone_error = Signal(str)
     interaction_state_changed = Signal(str)
+    pending_changed = Signal()
 
     def __init__(
         self,
@@ -237,7 +238,7 @@ class VoiceRequestController(QObject):
         self.activity_received.connect(response_window.append_activity)
         if callable(getattr(type(diagnostics), "set_activity_listener", None)):
             diagnostics.set_activity_listener(self.activity_received.emit)
-        settings_window.set_close_guard(self.is_busy)
+        settings_window.set_close_guard(lambda: self.is_busy(include_queued=False))
         settings_window.text_request_submitted.connect(self.handle_text_request)
         settings_window.text_request_cancelled.connect(self.handle_cancel_text_request)
         response_window.queued_request_deleted.connect(self._delete_queued_request)
@@ -249,7 +250,7 @@ class VoiceRequestController(QObject):
         response_window.finish_recording_requested.connect(self.handle_finish_recording)
         response_window.screen_area_requested.connect(self._select_draft_region)
 
-    def is_busy(self) -> bool:
+    def is_busy(self, *, include_queued: bool = True) -> bool:
         """Tell the Settings window whether closing would destroy active work."""
         state_is_busy = self._state in {
             InteractionState.PREPARING,
@@ -265,7 +266,7 @@ class VoiceRequestController(QObject):
                 self._process_worker,
             )
         )
-        return state_is_busy or worker_is_running or bool(self._queued_text_requests)
+        return state_is_busy or worker_is_running or (include_queued and bool(self._queued_text_requests))
 
     @Slot()
     def handle_cancel_activation(self) -> None:
@@ -571,6 +572,7 @@ class VoiceRequestController(QObject):
         self._sync_request_ui()
 
     def _sync_request_ui(self) -> None:
+        self.pending_changed.emit()
         if self._quick_input is not None:
             self._quick_input.set_text_pending(
                 self._floating_text_running or (self._auto_run_queue and bool(self._floating_text_ids))

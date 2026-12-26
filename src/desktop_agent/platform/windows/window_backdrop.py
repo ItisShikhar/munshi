@@ -120,13 +120,13 @@ def exclude_from_desktop_capture(window_id: int) -> bool:
     return bool(ctypes.windll.user32.SetWindowDisplayAffinity(wintypes.HWND(window_id), 0x11))
 
 
-def sample_layered_window_backdrop(window_id: int, radius: int):
+def sample_layered_window_backdrop(window_id: int, radius: int, *, saturation: float = 1.0):
     """Return only the pixels behind a per-pixel-alpha window, blurred locally."""
     import win32api
     import win32con
     import win32gui
     import win32ui
-    from PIL import Image, ImageFilter
+    from PIL import Image, ImageEnhance, ImageFilter
 
     left, top, right, bottom = win32gui.GetWindowRect(window_id)
     monitor = win32api.MonitorFromWindow(window_id, win32con.MONITOR_DEFAULTTONEAREST)
@@ -163,4 +163,7 @@ def sample_layered_window_backdrop(window_id: int, radius: int):
             win32gui.DeleteObject(bitmap.GetHandle())
         win32gui.ReleaseDC(0, desktop_handle)
 
-    return image.filter(ImageFilter.GaussianBlur(radius)).crop((left - x, top - y, right - x, bottom - y))
+    image = image.filter(ImageFilter.GaussianBlur(radius))
+    if saturation != 1.0:
+        image = ImageEnhance.Color(image).enhance(saturation)
+    return image.crop((left - x, top - y, right - x, bottom - y))

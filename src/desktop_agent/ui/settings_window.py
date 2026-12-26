@@ -52,7 +52,6 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
-    QMessageBox,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -77,6 +76,7 @@ from desktop_agent.application.settings_service import ConnectionCheck, Settings
 from desktop_agent.domain.audio_device import AudioInputDevice
 from desktop_agent.domain.providers import DECISION_MODELS, PROVIDERS, TRANSCRIPTION_MODELS, Provider, thinking_levels
 from desktop_agent.domain.settings import AppSettings
+from desktop_agent.ui.compact_dialog import AppMessageBox as QMessageBox
 from desktop_agent.i18n import available_languages, source_key, translate
 from desktop_agent.infrastructure.paths import diagnostics_root_path
 from desktop_agent.infrastructure.providers.model_catalog import (

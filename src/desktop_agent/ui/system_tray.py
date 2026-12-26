@@ -1,6 +1,6 @@
 """Keep Munshi available in the notification area when its window is hidden."""
 
-from PySide6.QtCore import QObject
+from PySide6.QtCore import QObject, QTimer
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 from desktop_agent.i18n import translate
@@ -8,9 +8,11 @@ from desktop_agent.ui.wordmark import application_icon
 
 
 class MunshiSystemTray(QObject):
-    def __init__(self, application, window, gesture_provider=None, *, quick_input=None) -> None:
+    def __init__(self, application, window, gesture_provider=None, *, quick_input=None, request_controller=None) -> None:
         super().__init__(window)
         self._application = application
+        self._request_controller = request_controller
+        self._exit_pending = False
         self._window = window
         self._gesture_provider = gesture_provider or (lambda: "double-left-ctrl")
         self.icon = QSystemTrayIcon(application_icon(), self)
@@ -69,6 +71,20 @@ class MunshiSystemTray(QObject):
             self._window.restore_from_tray()
 
     def exit(self) -> None:
+        if self._exit_pending:
+            return
+        self._exit_pending = True
+        controller = self._request_controller
+        if controller is not None and controller.is_busy(include_queued=False):
+            controller.handle_cancel_activation()
+        self._finish_exit()
+
+    def _finish_exit(self) -> None:
+        controller = self._request_controller
+        if controller is not None and controller.is_busy(include_queued=False):
+            QTimer.singleShot(100, self._finish_exit)
+            return
+        self._exit_pending = False
         if self._window.close_for_exit():
             self.icon.hide()
             self._application.quit()

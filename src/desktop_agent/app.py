@@ -7,7 +7,7 @@ import time
 from threading import Event, Thread
 
 from PySide6.QtCore import QObject, Qt, Signal, Slot
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication
 
 from desktop_agent.application.action_approval_gate import ActionApprovalGate
 from desktop_agent.application.audio_input_device_service import AudioInputDeviceService
@@ -16,6 +16,7 @@ from desktop_agent.application.settings_service import SettingsService
 from desktop_agent.application.sound_policy import SoundPolicy
 from desktop_agent.application.voice_request_service import VoiceRequestService
 from desktop_agent.domain.providers import Provider
+from desktop_agent.ui.compact_dialog import AppMessageBox as QMessageBox, configure_dialogs
 from desktop_agent.i18n import PRODUCT_NAME, translate
 from desktop_agent.infrastructure.json_settings_repository import JsonSettingsRepository
 from desktop_agent.infrastructure.langchain_connection_tester import LangChainConnectionTester
@@ -440,6 +441,7 @@ def main() -> int:
         steering_inbox=steering_inbox,
     )
     quick_input = QuickInput(response_window)
+    configure_dialogs(response_window, quick_input, companion_message)
     request_controller = VoiceRequestController(
         service=voice_request_service,
         cursor_session=cursor_session,
@@ -457,9 +459,52 @@ def main() -> int:
     response_window.immediate_text_submitted.connect(
         request_controller.handle_immediate_text_request
     )
-    response_window.set_busy_guard(request_controller.is_busy)
+    response_window.set_busy_guard(lambda: request_controller.is_busy(include_queued=False))
+    from desktop_agent.infrastructure.pending_requests import load_pending, save_pending
+
+    from PySide6.QtCore import QTimer
+
+    pending_path = settings_file_path().parent / "pending_requests.sqlite3"
+    pending_restored = True
+    try:
+        load_pending(pending_path, request_controller, response_window, quick_input)
+    except Exception:
+        pending_restored = False
+        logging.getLogger(__name__).exception("Could not restore pending requests")
+
+    pending_timer = QTimer(application)
+    pending_timer.setSingleShot(True)
+
+    def persist_pending():
+        if not pending_restored:
+            return
+        try:
+            save_pending(pending_path, request_controller, response_window, quick_input)
+        except Exception:
+            logging.getLogger(__name__).exception("Could not save pending requests")
+
+    pending_timer.timeout.connect(persist_pending)
+    request_controller.pending_changed.connect(lambda: pending_timer.start(0))
+    response_window.request_input.textChanged.connect(lambda: pending_timer.start(0))
+    quick_input.editor.textChanged.connect(lambda: pending_timer.start(0))
+
+    def save_pending_on_exit():
+        try:
+            if not pending_restored:
+                raise RuntimeError("Pending state could not be restored")
+            pending_timer.stop()
+            save_pending(pending_path, request_controller, response_window, quick_input)
+            return window.close()
+        except Exception:
+            logging.getLogger(__name__).exception("Could not save pending requests")
+            response_window.show_notice(
+                "Could not save pending requests",
+                "Munshi could not save your queued messages and drafts. Check access to its data folder.",
+            )
+            return False
+
     response_window.set_microphone_available(microphone_available)
-    response_window.set_close_guard(window.close)
+    response_window.set_close_guard(save_pending_on_exit)
     hotkey_started = False
     quick_input.text_submitted.connect(lambda text: request_controller.handle_text_request(text, floating=True))
     quick_input.microphone_requested.connect(lambda: request_controller.handle_activation(voice_only=True, floating=True))
@@ -471,6 +516,7 @@ def main() -> int:
             settings_repository.load().activation_hotkey if hotkey_started else "disabled"
         ),
         quick_input=quick_input,
+        request_controller=request_controller,
     )
 
     def replace_existing_instance():
@@ -479,8 +525,6 @@ def main() -> int:
             QTimer.singleShot(250, replace_existing_instance)
             return
         response_window._system_tray.exit()
-
-    from PySide6.QtCore import QTimer
 
     instance.set_shutdown_handler(replace_existing_instance)
 
@@ -539,6 +583,7 @@ def main() -> int:
         settings.cursor_companion_visibility,
     )
     companion_message._mascot = companion
+    configure_dialogs(response_window, quick_input, companion_message, companion)
     companion_message.visibility_changed.connect(companion.set_message_visible)
     mouse_trail = MouseTrail(
         settings.mouse_trail_enabled,

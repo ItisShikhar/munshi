@@ -83,6 +83,15 @@ SETTINGS_COLORS = MappingProxyType({
 
 # Feature surfaces and states that intentionally differ from the main canvas.
 FEATURE_COLORS = MappingProxyType({
+    "dialog_surface": ("#d1262525", "#d9f7f6f4"),
+    "dialog_border": ("#2effffff", "#29000000"),
+    "dialog_text": ("#ededed", "#222222"),
+    "dialog_muted": ("#aaa8a5", "#666666"),
+    "dialog_button": ("#3a3939", "#e4e3e1"),
+    "dialog_button_hover": ("#505050", "#d2d1ce"),
+    "dialog_action_background": (BRAND_BLUE, BRAND_BLUE),
+    "dialog_action_hover": (BRAND_BLUE_HOVER, BRAND_BLUE_HOVER),
+    "dialog_action_text": (WHITE, WHITE),
     "thinking_fill": ("#0285ff", "#0285ff"),
     "thinking_track": ("#444343", "#dedbd8"),
     "thinking_mark_filled": ("#4eaaff", "#a3d3ff"),

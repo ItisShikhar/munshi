@@ -28,10 +28,11 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
 )
-from PySide6.QtWidgets import QDialog, QFileIconProvider, QLabel, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFileIconProvider, QFrame, QLabel, QScrollArea, QWidget
 
 from desktop_agent.i18n import translate
-from desktop_agent.ui.design_tokens import SCREENSHOT, SPACING, TYPE
+from desktop_agent.ui.design_tokens import DIALOG, SCREENSHOT, SPACING, TYPE
+from desktop_agent.ui.compact_dialog import CompactDialogContent, present_dialog
 from desktop_agent.ui.motion import SCREENSHOT_TRANSITION_MS, reduce_motion
 from desktop_agent.ui.settings_controls import _continuous_rect
 from desktop_agent.ui.tertiary_button import TertiaryButton
@@ -292,22 +293,33 @@ class ActivityScreenshotStack(QWidget):
         image = QImage.fromData(source)
         if image.isNull():
             return
-        dialog = QDialog(self)
-        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        dialog.setWindowTitle(label)
+        dialog = CompactDialogContent(
+            label, "", dark=self._dark, confirm_text=translate("Close"), icon="images",
+        )
+        dialog.findChild(QLabel, "compactDetail").hide()
         screen = self.screen()
         available = screen.availableGeometry().size() if screen else QSize(1000, 700)
-        dialog.resize(min(image.width() + 32, available.width()), min(image.height() + 32, available.height()))
+        padding = 2 * (DIALOG.compact_padding + DIALOG.compact_border)
+        dialog.setFixedWidth(min(
+            max(DIALOG.compact_width, image.width() + padding),
+            available.width() - 2 * SPACING.medium,
+        ))
+        chrome_height = dialog.sizeHint().height()
         content = QLabel()
         content.setPixmap(QPixmap.fromImage(image))
         content.setAlignment(Qt.AlignmentFlag.AlignCenter)
         scroll = QScrollArea()
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
         scroll.setWidget(content)
         scroll.setWidgetResizable(True)
-        layout = QVBoxLayout(dialog)
-        layout.addWidget(scroll)
+        scroll.setMinimumHeight(min(image.height(), max(1, available.height() - chrome_height - 2 * SPACING.medium)))
+        dialog.layout().insertWidget(2, scroll)
         self._preview_dialog = dialog
-        dialog.show()
+        try:
+            present_dialog(self, dialog, initial_focus=dialog.confirm)
+        finally:
+            self._preview_dialog = None
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right):

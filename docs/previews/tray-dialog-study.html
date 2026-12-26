@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Munshi tray dialog study</title>
+<style>
+:root { color-scheme: dark; font-family: "Segoe UI", sans-serif; }
+* { box-sizing: border-box; }
+body { font-weight: 500; margin: 0; min-height: 100vh; color: #ededed; background: #151515; padding: 48px 24px; }
+main { max-width: 1040px; margin: auto; }
+h1 { margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -.025em; }
+.intro { margin: 8px 0 28px; color: #a5a5a5; line-height: 1.5; }
+.stages { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 20px; }
+.stage { position: relative; min-height: 390px; border: 1px solid #343434; border-radius: 20px;
+  background: radial-gradient(ellipse at 20% 5%, #3f4560 0%, #262739 35%, #16171f 85%); overflow: hidden; }
+.stage.light { background: radial-gradient(ellipse at 20% 5%, #e2d1b5, #c0d1d6 55%, #a8b3c7); }
+.stage-label { position: absolute; top: 15px; left: 17px; font-size: 12px; color: #d7d6d4; }
+.light .stage-label { color: #4e5258; }
+.dialog { --surface: rgba(38,37,37,.82); --border: rgba(255,255,255,.18);
+  --text: #ededed; --muted: #aaa8a5; --button: #3a3939; --hover: #505050;
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); width: min(340px, calc(100% - 40px));
+  border: 1px solid var(--border); border-radius: 20px; padding: 13px;
+  color: var(--text); background: var(--surface); box-shadow: 0 12px 32px #0004;
+  backdrop-filter: blur(24px) saturate(120%); -webkit-backdrop-filter: blur(24px) saturate(120%); }
+.light .dialog { --surface: rgba(247,246,244,.85); --border: rgba(0,0,0,.16); --text: #222;
+  --muted: #666; --button: #e4e3e1; --hover: #d2d1ce; box-shadow: 0 12px 32px #20202025; }
+.header { display: flex; gap: 10px; align-items: center; padding-right: 32px; }
+.header h2 { font-size: 15px; font-weight: 600; margin: 0; flex: 1; }
+.icon { width: 19px; height: 19px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.dialog .close { position: absolute; top: -1px; right: -1px; width: 40px; height: 38px;
+  display: grid; place-items: center; padding: 0; border-radius: 0 20px 0 10px;
+  color: var(--muted); background: transparent; }
+.dialog .close .icon { width: 16px; height: 16px; }
+.show-dialog { position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%);
+  border-radius: 11px; padding: 7px 11px; font-size: 13px; color: #ededed; background: #343434; }
+.show-dialog:hover { background: #505050; }
+.dialog p { font-size: 13px; line-height: 1.5; color: var(--muted); margin: 6px 0 12px 29px; }
+.actions { display: flex; justify-content: flex-end; gap: 8px; }
+button { font: inherit; cursor: pointer; border: 0; }
+.actions button { color: var(--text); background: var(--button); border-radius: 11px; padding: 7px 11px; font-size: 13px; font-weight: 600; }
+.actions button:hover, .dialog .close:hover { background: var(--hover); color: var(--text); }
+.dialog .close:hover { background: #c42b1c; color: white; }
+.actions .accent { background: #0100ff; color: white; }
+.actions .accent:hover { background: #3332ff; color: white; }
+button:focus-visible { outline: 2px solid #7e91ff; outline-offset: 2px; }
+.note { color: #999; font-size: 13px; line-height: 1.5; margin-top: 20px; }
+@media(max-width: 700px) { .stages { grid-template-columns: 1fr; } .stage { min-height: 320px; } }
+</style>
+</head>
+<body><main>
+<h1>Compact tray dialog</h1>
+<p class="intro">A choice presented near the floating bar or cursor companion.</p>
+<div class="stages">
+<section class="stage"><span class="stage-label">Dark</span><div class="dialog" role="dialog" aria-labelledby="dark-title">
+<div class="header"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4m0 4h.01"/></svg>
+<h2 id="dark-title">Continue this request?</h2><button class="close" aria-label="Close"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+<p>Munshi needs your choice before continuing.</p><div class="actions"><button>Cancel</button><button class="accent">Continue</button></div></div><button class="show-dialog" hidden>Show dialog</button></section>
+<section class="stage light"><span class="stage-label">Light</span><div class="dialog" role="dialog" aria-labelledby="light-title">
+<div class="header"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4m0 4h.01"/></svg>
+<h2 id="light-title">Continue this request?</h2><button class="close" aria-label="Close"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+<p>Munshi needs your choice before continuing.</p><div class="actions"><button>Cancel</button><button class="accent">Continue</button></div></div><button class="show-dialog" hidden>Show dialog</button></section>
+</div><p class="note">Visual study · Hover the buttons to inspect their states.</p>
+</main>
+<script>
+for (const stage of document.querySelectorAll('.stage')) {
+  const dialog = stage.querySelector('.dialog');
+  const close = dialog.querySelector('.close');
+  const reopen = stage.querySelector('.show-dialog');
+
+  function dismiss() {
+    dialog.hidden = true;
+    reopen.hidden = false;
+    reopen.focus();
+  }
+
+  close.addEventListener('click', dismiss);
+  dialog.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') dismiss();
+  });
+  reopen.addEventListener('click', () => {
+    dialog.hidden = false;
+    reopen.hidden = true;
+    close.focus();
+  });
+}
+</script>
+</body></html>

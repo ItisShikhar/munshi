@@ -1,6 +1,6 @@
 """Reusable in-window animated modal overlay."""
 
-from PySide6.QtCore import QEvent, QEventLoop, QEasingCurve, QPoint, QRect, QRectF, Qt, QVariantAnimation
+from PySide6.QtCore import QEvent, QEventLoop, Signal, QEasingCurve, QPoint, QRect, QRectF, Qt, QVariantAnimation
 from PySide6.QtGui import QColor, QPainter, QPixmap, QRegion
 from PySide6.QtWidgets import QApplication, QGraphicsBlurEffect, QLabel, QPushButton, QWidget
 
@@ -11,6 +11,8 @@ from desktop_agent.ui.settings_controls import _continuous_rect
 
 class ModalSurface(QWidget):
     """Paint a continuous-corner card over the modal backdrop."""
+
+    finished = Signal(bool)
 
     def __init__(self, background: str, radius: float = 18.0) -> None:
         super().__init__()
@@ -189,8 +191,14 @@ class ModalOverlay(QWidget):
 
 
 def show_modal(parent, content, cancel_button, confirm_button):
-    """Present content inside its top-level window and return whether confirmed."""
-    overlay = ModalOverlay(parent.window(), content)
-    cancel_button.clicked.connect(lambda: overlay.done(False))
-    confirm_button.clicked.connect(lambda: overlay.done(True))
-    return overlay.exec()
+    """Use the shared host policy for full-content confirmations too."""
+    from desktop_agent.ui.compact_dialog import DialogCloseButton, dialog_host, present_dialog
+
+    # ModalSurface keeps its existing layout and approval-specific content.
+    host = dialog_host(parent)
+    content.dark = getattr(host, "_dark", True)
+    close = DialogCloseButton(content, content.dark)
+    close.clicked.connect(lambda: content.finished.emit(False))
+    cancel_button.clicked.connect(lambda: content.finished.emit(False))
+    confirm_button.clicked.connect(lambda: content.finished.emit(True))
+    return present_dialog(parent, content, initial_focus=cancel_button)

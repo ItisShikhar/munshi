@@ -57,14 +57,12 @@ from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
     QGridLayout,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMenu,
     QMenuBar,
-    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -90,12 +88,15 @@ from desktop_agent.infrastructure.paths import diagnostics_root_path
 from desktop_agent.product_metadata import (
     DEKHO_MODEL_URL, READINESS_MODEL_URL, SOCIAL_LINKS, UI_TAG_MODEL_URL, repository_links,
 )
+from desktop_agent.ui.compact_dialog import (
+    AppMessageBox as QMessageBox, CompactDialogContent, edit_dialog_text, present_dialog,
+)
 from desktop_agent.i18n import PRODUCT_NAME, available_languages, translate
 from desktop_agent.ui.activity_screenshot import ActivityScreenshotStack
 from desktop_agent.ui.activity_plan import PlanGraphScroll, proposed_plan_graph
 from desktop_agent.ui.recorded_waveform import RecordedWaveform, waveform_peaks
 from desktop_agent.ui.approval_menu import ApprovalMenu
-from desktop_agent.ui.design_tokens import CONTROL_SIZE, CORNERS, SPACING, TOOLTIP, TYPE, WINDOW
+from desktop_agent.ui.design_tokens import CONTROL_SIZE, CORNERS, DIALOG, SPACING, TOOLTIP, TYPE, WINDOW
 from desktop_agent.ui.design_tokens import POPOVER
 from desktop_agent.ui.flow_layout import WrappingButtonLayout
 from desktop_agent.ui.icons import lucide_icon, model_icon_name
@@ -2572,31 +2573,30 @@ class ResponseWindow(QDialog):
             self._settings_page.set_ui_zoom(self._ui_zoom)
 
     def _show_about(self) -> None:
-        self._create_about_dialog().exec()
+        dialog = self._create_about_dialog()
+        present_dialog(self, dialog)
 
-    def _create_about_dialog(self) -> QDialog:
+    def _create_about_dialog(self) -> QWidget:
         try:
             app_version = version("desktop-agent")
         except PackageNotFoundError:
             app_version = "0.1.0"
-        dialog = QDialog(self)
-        dialog.setWindowTitle(translate("About Munshi"))
+        dialog = CompactDialogContent(
+            translate("About Munshi"), "", dark=self._dark,
+            confirm_text=translate("Close"), icon="info",
+        )
+        dialog.findChild(QLabel, "compactDetail").hide()
         dialog.setObjectName("aboutDialog")
-        dialog.setMinimumWidth(520)
-        background, _, border = workspace_surfaces(self._dark)
+        dialog.setFixedWidth(520)
         theme = theme_for(self._dark)
-        text, muted, field = theme.text, theme.muted, theme.field
-        dialog.setStyleSheet(f"""
-            QDialog#aboutDialog {{ background: {background}; color: {text}; }}
-            QLabel {{ color: {text}; font-size: {TYPE.body}px; }}
+        muted = feature_color("dialog_muted", self._dark)
+        dialog.setStyleSheet(dialog.styleSheet() + f"""
             QLabel#aboutMuted {{ color: {muted}; }}
-            QLabel#aboutSection {{ color: {theme.diagnostics}; font-size: {round(TYPE.body * self._ui_zoom)}px;
+            QLabel#aboutSection {{ color: {muted}; font-size: {round(TYPE.body * self._ui_zoom)}px;
                 font-weight: {TYPE.semibold}; }}
-            QPushButton {{ background: {field}; color: {text}; border: 1px solid {border};
-                border-radius: {CORNERS.menu}px; padding: {WINDOW.menu_item_vertical}px {WINDOW.menu_item_left}px; }}
         """)
-        layout = QVBoxLayout(dialog)
-        layout.setContentsMargins(WINDOW.about_outer, WINDOW.about_outer, WINDOW.about_outer, WINDOW.about_bottom)
+        layout = QVBoxLayout()
+        dialog.layout().insertLayout(2, layout)
         layout.setSpacing(0)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         logo = QLabel()
@@ -2675,7 +2675,7 @@ class ResponseWindow(QDialog):
             social_row.addWidget(item)
         social_row.addStretch(1)
         layout.addLayout(social_row)
-        dialog.setMinimumWidth(max(520, social_row.sizeHint().width() + 56))
+        dialog.setFixedWidth(max(520, social_row.sizeHint().width() + 2 * (DIALOG.compact_padding + DIALOG.compact_border)))
         heading = QLabel(translate("Local models and licenses"))
         heading.setObjectName("aboutSection")
         heading.setFont(self.conversations_toggle.font())
@@ -2737,9 +2737,6 @@ class ResponseWindow(QDialog):
         )
         footer.addWidget(notices)
         footer.addStretch(1)
-        close = QPushButton(translate("Close"))
-        close.clicked.connect(dialog.accept)
-        footer.addWidget(close)
         layout.addLayout(footer)
         for label in dialog.findChildren(QLabel):
             label.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
@@ -3382,7 +3379,7 @@ class ResponseWindow(QDialog):
         return lucide_icon(name, color)
 
     def _edit_queued(self, request_id: str, text: str) -> None:
-        updated, accepted = QInputDialog.getMultiLineText(
+        updated, accepted = edit_dialog_text(
             self, translate("Edit queued message"), translate("Message"), text
         )
         if accepted and updated.strip() and len(updated) <= MAX_REQUEST_CHARACTERS:
@@ -3669,11 +3666,9 @@ class ResponseWindow(QDialog):
             event.ignore()
             return
         if self._busy_guard():
-            QMessageBox.information(
-                self,
-                translate("Munshi is busy"),
-                translate("Finish or cancel the current request before closing."),
-            )
+            from desktop_agent.ui.busy_dialog import show_busy_dialog
+
+            show_busy_dialog(self)
             event.ignore()
             return
         if not self._close_guard():

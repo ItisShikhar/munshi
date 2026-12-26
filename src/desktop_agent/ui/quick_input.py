@@ -101,7 +101,7 @@ class _SendSpinner(QWidget):
             pen = QPen(self.color, 1.6)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             painter.setPen(pen)
-            inset = SPACING.quick_input_padding
+            inset = (self.width() - SPACING.quick_input_spinner) / 2
             painter.drawArc(QRectF(self.rect()).adjusted(inset, inset, -inset, -inset), -self._angle * 16, 250 * 16)
 
 

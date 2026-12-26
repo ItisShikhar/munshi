@@ -46,6 +46,7 @@ class Spacing:
     quick_input_panel_shadow: int = 8
     quick_input_panel_glow_height: int = 64
     quick_input_button: int = 28
+    quick_input_spinner: int = 12
     quick_input_top_gutter: int = 12
     quick_input_side_gutter: int = 12
     quick_input_max_fling: int = 360
@@ -68,7 +69,6 @@ class Typography:
     semibold: int = 600
     bold: int = 700
     dialog_heading: int = 20
-    dialog_heading_weight: int = 650
     conversation_heading: int = 15
     tiny: int = 10
 
@@ -145,6 +145,24 @@ class PopoverMetrics:
 
 @dataclass(frozen=True)
 class DialogMetrics:
+    backdrop_blur_radius: int = 24
+    backdrop_saturation: float = 1.2
+    compact_border: int = 1
+    compact_icon_gap: int = 10
+    compact_header_right: int = 32
+    compact_detail_indent: int = 29
+    compact_editor_height: int = 120
+    compact_width: int = 340
+    compact_padding: int = 13
+    compact_gap: int = 6
+    compact_action_gap: int = 12
+    compact_icon: int = 19
+    compact_close_icon: int = 16
+    compact_close_width: int = 40
+    compact_close_height: int = 38
+    compact_radius: int = 20
+    compact_button_horizontal: int = 11
+    compact_button_vertical: int = 7
     minimum_width: int = 480
     outer_padding: int = 24
     gap: int = 14
