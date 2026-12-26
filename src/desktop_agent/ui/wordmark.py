@@ -17,12 +17,14 @@ def application_icon() -> QIcon:
 def render_sidebar_wordmark(size: QSize, pixel_ratio: float, color: QColor) -> QPixmap:
     """Render the sidebar artwork using its exported canvas."""
     logo_size = QSize(round(size.width() * 0.765), round(size.height() * 0.765))
-    return render_wordmark(logo_size, pixel_ratio, color)
+    return _render_wordmark(
+        logo_size, pixel_ratio, color, "Munshi_Reddit_Sans_Condensed_star.svg", tint=True
+    )
 
 
 def render_wordmark(size: QSize, pixel_ratio: float, color: QColor) -> QPixmap:
     """Render the current theme-aware wordmark at the requested size."""
-    return _render_wordmark(size, pixel_ratio, color, "Munshi_Reddit_Sans_Condensed.svg", tint=True)
+    return _render_wordmark(size, pixel_ratio, color, "Munshi_Reddit_Sans_Condensed_star.svg", tint=True)
 
 
 def _render_wordmark(
