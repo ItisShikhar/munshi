@@ -3391,7 +3391,7 @@ class ResponseWindow(QDialog):
         self.brand_container.mascot.set_body_color(QColor(theme.sidebar_text if self._dark else WHITE))
         self.brand_label.setPixmap(
             render_sidebar_wordmark(
-                QSize(150, 28),
+                QSize(150, 32),
                 self.devicePixelRatioF(),
                 color,
             )

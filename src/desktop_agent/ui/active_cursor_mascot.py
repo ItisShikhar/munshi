@@ -2,6 +2,7 @@
 
 from collections import deque
 from math import asin, atan2, cos, degrees, exp, hypot, pi, sin, sqrt
+from pathlib import Path
 from time import monotonic
 
 from PySide6.QtCore import QRectF, Qt, QTimer, Slot
@@ -16,11 +17,17 @@ from PySide6.QtGui import (
     QPen,
     QTransform,
 )
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QWidget
 
 from desktop_agent.ui.display_timing import interval_for_refresh
 from desktop_agent.ui.motion import reduce_motion
 from desktop_agent.ui.theme import BRAND_BLUE, WHITE, feature_color
+
+
+_LISTENING_DETAIL = Path(__file__).resolve().parent.parent / "assets/branding/munshi-listening-detail.svg"
+# Map the 512px Figma frame to the animated face diameter.
+_LISTENING_ART_SIZE = 512 * 182 / (2 * 242.6624)
 
 
 def _shaded_accent(color: QColor, top: float, bottom: float, strength: float) -> QBrush:
@@ -67,6 +74,7 @@ class CursorMascot(QWidget):
         self._render_eye_y = -9.1
         self._last_paint_at = None
         self._listening_mix = 0.0
+        self._listening_detail = QSvgRenderer(str(_LISTENING_DETAIL), self)
         self._started_at = self._state_started_at = monotonic()
         self._last_motion_at = None
         self._last_cursor = None
@@ -619,6 +627,13 @@ class CursorMascot(QWidget):
             painter.restore()
         outline = QPen(_shaded_accent(self._BLUE, -91, 91, 0.28), self._OUTLINE_WIDTH * 182 / self._FACE_SIZE)
         painter.strokePath(circle, outline)
+        if listening_mix > 0.65:
+            painter.save()
+            painter.setClipPath(circle)
+            painter.setOpacity(min(1.0, (listening_mix - 0.65) / 0.35))
+            half = _LISTENING_ART_SIZE / 2
+            self._listening_detail.render(painter, QRectF(-half, -half, half * 2, half * 2))
+            painter.restore()
         if state == "sad":
             painter.save()
             painter.setClipPath(circle)

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, QSize, Qt
+from PySide6.QtCore import QByteArray, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
@@ -18,7 +18,7 @@ def render_sidebar_wordmark(size: QSize, pixel_ratio: float, color: QColor) -> Q
     """Render the sidebar artwork using its exported canvas."""
     logo_size = QSize(round(size.width() * 0.765), round(size.height() * 0.765))
     return _render_wordmark(
-        logo_size, pixel_ratio, color, "Munshi_Reddit_Sans_Condensed_star.svg", tint=True
+        logo_size, pixel_ratio, color, "Munshi_Soria_star.svg", tint=True
     )
 
 
@@ -35,7 +35,10 @@ def _render_wordmark(
     target = QSize(round(size.width() * pixel_ratio), round(size.height() * pixel_ratio))
     image = QImage(target, QImage.Format.Format_ARGB32_Premultiplied)
     image.fill(Qt.GlobalColor.transparent)
-    renderer = QSvgRenderer(str(_BRANDING / filename))
+    svg = (_BRANDING / filename).read_bytes()
+    # Figma exports a gray mask, which Qt renders as partial opacity.
+    svg = svg.replace(b'fill="#D9D9D9"', b'fill="#FFFFFF"')
+    renderer = QSvgRenderer(QByteArray(svg))
     if view_box is not None:
         renderer.setViewBox(view_box)
     painter = QPainter(image)

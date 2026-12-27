@@ -128,6 +128,7 @@
     <label class="eye-control"><span>Companion scale <output id="companion-scale-value">24 px</output></span>
       <input id="companion-scale" type="range" min="2" max="150" step="0.1" value="13.2"></label>
     <label class="eye-control"><span>Outline <input id="outline-enabled" type="checkbox" checked></span></label>
+    <label class="eye-control"><span>White rim on blue side <input id="white-blue-rim" type="checkbox"></span></label>
     <label class="eye-control"><span>Outline at 24 px <output id="outline-width-value">1 px</output></span>
       <input id="outline-width" type="range" min="1" max="16" step="1" value="1"></label>
   </div>
@@ -154,7 +155,10 @@
   const companionScale = document.querySelector('#companion-scale');
   const outlineEnabled = document.querySelector('#outline-enabled');
   const outlineWidth = document.querySelector('#outline-width');
-  outlineEnabled.addEventListener('change', () => { outlineWidth.disabled = !outlineEnabled.checked; });
+  const whiteBlueRim = document.querySelector('#white-blue-rim');
+  outlineEnabled.addEventListener('change', () => {
+    outlineWidth.disabled = whiteBlueRim.disabled = !outlineEnabled.checked;
+  });
   outlineWidth.addEventListener('input', () => {
     document.querySelector('#outline-width-value').textContent = `${outlineWidth.value} px`;
   });
@@ -174,6 +178,27 @@
   const pauseButton = document.querySelector('#pause-animation');
   let paused = false, pausedAt = 0, lastRealFrame = performance.now();
   let frameSnapshot = null;
+  const listeningSparkles = ["M315 167C315.857 167 316.286 167.643 316.5 168.929C319.5 184.143 322.714 193.571 329.571 200.429C336.429 207.286 345.857 210.5 361.071 213.5C362.357 213.714 363 214.143 363 215C363 215.857 362.357 216.286 361.071 216.5C345.857 219.5 336.429 222.714 329.571 229.571C322.714 236.429 319.5 245.857 316.5 261.071C316.286 262.357 315.857 263 315 263C314.143 263 313.714 262.357 313.5 261.071C310.5 245.857 307.286 236.429 300.429 229.571C293.571 222.714 284.143 219.5 268.929 216.5C267.643 216.286 267 215.857 267 215C267 214.143 267.643 213.714 268.929 213.5C284.143 210.5 293.571 207.286 300.429 200.429C307.286 193.571 310.5 184.143 313.5 168.929C313.714 167.643 314.143 167 315 167Z", "M369 138C369.429 138 369.643 138.321 369.75 138.964C371.25 146.571 372.857 151.286 376.286 154.714C379.714 158.143 384.429 159.75 392.036 161.25C392.679 161.357 393 161.571 393 162C393 162.429 392.679 162.643 392.036 162.75C384.429 164.25 379.714 165.857 376.286 169.286C372.857 172.714 371.25 177.429 369.75 185.036C369.643 185.679 369.429 186 369 186C368.571 186 368.357 185.679 368.25 185.036C366.75 177.429 365.143 172.714 361.714 169.286C358.286 165.857 353.571 164.25 345.964 162.75C345.321 162.643 345 162.429 345 162C345 161.571 345.321 161.357 345.964 161.25C353.571 159.75 358.286 158.143 361.714 154.714C365.143 151.286 366.75 146.571 368.25 138.964C368.357 138.321 368.571 138 369 138Z"];
+  const listeningArtScale = 182 / (2 * 242.6624);
+  const listeningAngle = Math.PI / 4 * 1.3 * 1.25;
+  const listeningMarks = [
+    {x: 315, y: 215, path: listeningSparkles[0]},
+    {x: 369, y: 162, path: listeningSparkles[1]},
+    {x: 369, y: 265, radius: 16},
+  ];
+
+  function listeningMarkTransform(mark, angle) {
+    // Each mark follows the face seam at its own latitude. It foreshortens
+    // as the side of the face rotates away, retaining the Figma placement
+    // when the head reaches its full listening turn.
+    const y = (mark.y - 256) * listeningArtScale;
+    const seamRadius = Math.sqrt(91 ** 2 - y ** 2);
+    const seamTravel = seamRadius * (Math.cos(angle) - Math.cos(listeningAngle));
+    const width = listeningArtScale * Math.sin(angle) / Math.sin(listeningAngle);
+    const x = (mark.x - 256) * listeningArtScale + seamTravel;
+    return [width, 0, 0, listeningArtScale, x - mark.x * width, y - mark.y * listeningArtScale];
+  }
+
   pauseButton.addEventListener('click', () => {
     paused = !paused;
     const now = performance.now();
@@ -243,7 +268,8 @@
     if (animate && t > nextBlink) {
       blinkAt = t; nextBlink = t + 2.6 + (Math.sin(t * 1.4) + 1) * .8;
     }
-    const bt = t - blinkAt;
+    const blinkAge = t - blinkAt;
+    const bt = blinkAge < .25 ? blinkAge : blinkAge - .25;
     let blink = 0;
     if (bt >= 0 && bt < .075) {
       const p = bt / .075;
@@ -294,7 +320,7 @@
     const gazeDistance = Math.hypot(headX, headY);
     // Listening turns the head left while the eyes look straight ahead.
     const listeningTurn = animate ? 1 - (1 - Math.min(1, scanTime / .3)) ** 3 : 1;
-    const headAngle = state === 'listening' ? Math.PI / 4 * 1.3 * 1.25 * listeningTurn :
+    const headAngle = state === 'listening' ? listeningAngle * listeningTurn :
       state === 'happy' ? turnAngle : Math.min(.65, gazeDistance * .036);
     const headAxis = state === 'listening' ? Math.PI :
       state === 'happy' || gazeDistance < .001 ? 0 : Math.atan2(headY, headX);
@@ -317,6 +343,39 @@
       ctx.lineTo(0, 91); ctx.lineTo(-direction * 91, 91); ctx.closePath();
       ctx.rotate(-headAxis);
       ctx.fillStyle = inkGradient(ctx, eyeColor.value, -91, 91, .32); ctx.fill();
+      ctx.restore();
+    }
+    const rimOpacity = outlineEnabled.checked && whiteBlueRim.checked
+      ? Math.min(1, (1 - Math.cos(headAngle)) / .12) : 0;
+    if (rimOpacity > 0) {
+      const backIsLeft = state !== 'happy' || Math.sin(headAngle) >= 0;
+      ctx.save();
+      ctx.rotate(headAxis);
+      ctx.globalAlpha = rimOpacity;
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = Number(outlineWidth.value) * 182 / 24;
+      ctx.beginPath();
+      ctx.arc(0, 0, 91, -Math.PI / 2, Math.PI / 2, backIsLeft);
+      ctx.stroke();
+      ctx.restore();
+    }
+    if (state === 'listening' && headAngle > 0) {
+      ctx.save();
+      ctx.beginPath(); ctx.arc(0, 0, 91, 0, Math.PI * 2); ctx.clip();
+      ctx.fillStyle = ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 2;
+      for (const mark of listeningMarks) {
+        ctx.save();
+        ctx.transform(...listeningMarkTransform(mark, headAngle));
+        if (mark.path) {
+          const path = new Path2D(mark.path);
+          ctx.fill(path);
+          ctx.stroke(path);
+        } else {
+          ctx.beginPath(); ctx.arc(mark.x, mark.y, mark.radius, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.restore();
+      }
       ctx.restore();
     }
     if (upset) {
@@ -379,7 +438,7 @@
     ctx.restore(); ctx.restore(); ctx.globalAlpha = 1;
     frameSnapshot = {
       state, xLook, yLook, eyeShake, eyeTravel, headAngle, headAxis,
-      breath, upset, eyes: exportedEyes, color: eyeColor.value,
+      breath, upset, rimOpacity, eyes: exportedEyes, color: eyeColor.value,
       opacity: state === 'sleepy' ? .35 : state === 'sad' ? .6 : 1,
       outline: outlineEnabled.checked ? Number(outlineWidth.value) * 182 / 24 : 0,
     };
@@ -639,10 +698,14 @@
     const n = value => Number(value).toFixed(4).replace(/\.?0+$/, '');
     const pad = Math.ceil((91 + f.outline / 2) * 1.02 + 3);
     const stroke = f.outline ? ` stroke="url(#rim-ink)" stroke-width="${n(f.outline)}"` : '';
+    let whiteRim = '';
     let back = '<path id="Back-of-head" d="M0 -91A91 91 0 0 1 0 91Z" opacity="0"/>';
     if (Math.cos(f.headAngle) < .9999) {
       const direction = f.state === 'happy' && Math.sin(f.headAngle) < 0 ? -1 : 1;
       const outerSweep = direction < 0 ? 1 : 0;
+      if (f.rimOpacity > 0) {
+        whiteRim = `<path id="Blue-side-rim" d="M 0 -91 A 91 91 0 0 ${outerSweep} 0 91" transform="rotate(${n(f.headAxis * 180 / Math.PI)})" fill="none" stroke="white" stroke-width="${n(f.outline)}" opacity="${n(f.rimOpacity)}"/>`;
+      }
       const innerRadius = n(Math.abs(91 * Math.cos(f.headAngle)));
       const innerSweep = Math.cos(f.headAngle) * direction > 0 ? 1 : 0;
       const innerEdge = Number(innerRadius) ? `A ${innerRadius} 91 0 0 ${innerSweep} 0 -91` : 'L 0 -91';
@@ -662,20 +725,28 @@
     const eyeInk = `<linearGradient id="eye-ink" x1="0" y1="0" x2="0" y2="1">${stops(.22)}</linearGradient>`;
     const backInk = `<linearGradient id="back-ink" gradientUnits="userSpaceOnUse" x1="0" y1="-91" x2="0" y2="91" gradientTransform="rotate(${n(-f.headAxis * 180 / Math.PI)})">${stops(.32)}</linearGradient>`;
     const shade = f.upset ? '<circle r="91" fill="url(#shade)"/>' : '';
-    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${-pad} ${-pad} ${pad * 2} ${pad * 2}" width="${n(pad * 2 * pixelScale)}" height="${n(pad * 2 * pixelScale)}"><title>Munshi mascot</title><defs>${rimInk}${eyeInk}${backInk}<clipPath id="face"><circle r="91"/></clipPath><linearGradient id="shade" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#2c3050" stop-opacity=".10"/><stop offset="1" stop-color="#2c3050" stop-opacity=".02"/></linearGradient></defs><g transform="scale(${n(1 + f.breath * .018)} ${n(1 - f.breath * .018)})"><circle id="Body" r="91" fill="white"${stroke}/>${back}${shade}<g id="Eyes" clip-path="url(#face)">${eyes}</g></g></svg>`;
+    const detail = f.state === 'listening' && f.headAngle > 0
+      ? '<g id="Listening-detail" fill="white" clip-path="url(#face)">' + listeningMarks.map(mark => {
+          const transform = 'matrix(' + listeningMarkTransform(mark, f.headAngle).map(n).join(' ') + ')';
+          return mark.path
+            ? '<path transform="' + transform + '" d="' + mark.path + '" stroke="white" stroke-width="2"/>'
+            : '<circle transform="' + transform + '" cx="' + mark.x + '" cy="' + mark.y + '" r="' + mark.radius + '"/>';
+        }).join('') + '</g>'
+      : '<g id="Listening-detail"/>';
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${-pad} ${-pad} ${pad * 2} ${pad * 2}" width="${n(pad * 2 * pixelScale)}" height="${n(pad * 2 * pixelScale)}"><title>Munshi mascot</title><defs>${rimInk}${eyeInk}${backInk}<clipPath id="face"><circle r="91"/></clipPath><linearGradient id="shade" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#2c3050" stop-opacity=".10"/><stop offset="1" stop-color="#2c3050" stop-opacity=".02"/></linearGradient></defs><g transform="scale(${n(1 + f.breath * .018)} ${n(1 - f.breath * .018)})"><circle id="Body" r="91" fill="white"${stroke}/>${back}${shade}${whiteRim}${detail}<g id="Eyes" clip-path="url(#face)">${eyes}</g></g></svg>`;
   }
   // Sample the same pose renderer without depending on browser frame timing.
   window.exportMascotSequences = () => {
     const saved = {state, xLook, yLook, mouseX, mouseY, start, previousFrame,
       animationTime, stateStartedAt, scanStartX, scanStartY, nextBlink, blinkAt,
       lastRealFrame, paused, frameSnapshot, motion: motionEnabled.checked};
-    function pose(expression, time) {
+    function pose(expression, time, blinkStart = -100) {
       state = expression;
       xLook = yLook = mouseX = mouseY = scanStartX = scanStartY = 0;
       start = stateStartedAt = 0;
       previousFrame = animationTime = time;
       nextBlink = Infinity;
-      blinkAt = -100;
+      blinkAt = blinkStart;
       lastRealFrame = 0;
       paused = true;
       motionEnabled.checked = true;
@@ -689,8 +760,14 @@
         (_, i) => at(i * 1000 / 60)),
       poses: keyframes.map(([time, name]) => ({time, name, svg: at(time)})),
     });
+    const blinkPairInterval = 3200;
     try {
       return {
+        'listening-double-blink': sequence(blinkPairInterval * 2, t => {
+          const pairStart = t < blinkPairInterval ? 0 : blinkPairInterval;
+          return pose('listening', t + 300, (pairStart + 300) / 1000);
+        }, [[0, 'listening'], [75, 'first-blink'], [325, 'second-blink'],
+          [480, 'pause'], [3275, 'third-blink'], [3525, 'fourth-blink'], [3680, 'pause']]),
         happy: sequence(650, t => pose('happy', Math.min(t, spin)),
           [[0, 'start'], [135, 'turn-right'], [217, 'back'], [305, 'turn-left'], [434, 'settle']]),
         'happy-twice-to-listening': sequence(1500, t => {

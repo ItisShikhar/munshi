@@ -13,6 +13,7 @@ from desktop_agent.ui.motion import reduce_motion
 
 class SidebarMascot(CursorMascot):
     _WINDOW_SIZE = 32
+    _BLINK_SPACING_MS = 250
     _PAINT_OFFSET_X = 0
     _PAINT_OFFSET_Y = 0
 
@@ -20,11 +21,13 @@ class SidebarMascot(CursorMascot):
         super().__init__()
         self.setParent(parent, Qt.WindowType.Widget)
         self._session_active = True
+        self._work_state = self._resume_state = "listening"
+        self._listening_mix = 1.0
+        self._render_eye_factor = 1.18
         self._timer.timeout.disconnect(self._tick)
         self._timer.timeout.connect(self.update)
         self._idle_kind = None
         self._idle_started = 0.0
-        self._idle_direction = 1
         self._idle_timer = QTimer(self)
         self._idle_timer.setSingleShot(True)
         self._idle_timer.timeout.connect(self._start_idle)
@@ -53,10 +56,12 @@ class SidebarMascot(CursorMascot):
         if reduce_motion() or self._happy_timer.isActive() or self._reaction_queue:
             self._schedule_idle()
             return
-        self._idle_kind = choice(("blink", "blink", "glance", "glance", "tilt"))
-        self._idle_direction = choice((-1, 1))
+        if choice(("blink", "blink", "happy")) == "happy":
+            self.greet()
+            return
+        self._idle_kind = "blink"
         self._idle_started = monotonic()
-        self._idle_finish_timer.start(500 if self._idle_kind == "blink" else 1600)
+        self._idle_finish_timer.start(self._BLINK_SPACING_MS + 250)
         self._timer.start()
 
     def _finish_idle(self) -> None:
@@ -68,18 +73,9 @@ class SidebarMascot(CursorMascot):
 
     def _blink(self, elapsed: float) -> float:
         if self._idle_kind == "blink" and not reduce_motion():
-            return super()._blink(2.3 + monotonic() - self._idle_started)
+            phase = 2.3 + monotonic() - self._idle_started
+            return max(super()._blink(phase), super()._blink(phase - self._BLINK_SPACING_MS / 1000))
         return 0.0
-
-    def _gaze(self, state: str, elapsed: float) -> tuple[float, float]:
-        if self._idle_kind not in {"glance", "tilt"} or state != "idle" or reduce_motion():
-            return super()._gaze(state, elapsed)
-        t = monotonic() - self._idle_started
-        amount = min(1.0, max(0.0, t / 0.22), max(0.0, (1.5 - t) / 0.35))
-        amount = amount * amount * (3 - 2 * amount)
-        x = self._idle_direction * (15.0 if self._idle_kind == "tilt" else 12.0)
-        y = -10.0 if self._idle_kind == "tilt" else 0.0
-        return x * amount, y * amount
 
     def set_body_color(self, color: QColor) -> None:
         self._BODY_COLOR = QColor(color)
@@ -100,10 +96,9 @@ class SidebarMascot(CursorMascot):
 
     def _finish_happy(self) -> None:
         super()._finish_happy()
-        if not self._happy_timer.isActive() and not self._reaction_queue:
-            self._timer.stop()
-            self.update()
-            self._schedule_idle()
+        if self.isVisible() and not self._happy_timer.isActive() and not self._reaction_queue:
+            # Give the shared renderer time to ease back into listening.
+            self._idle_finish_timer.start(350)
 
 
 class SidebarBrand(QWidget):
