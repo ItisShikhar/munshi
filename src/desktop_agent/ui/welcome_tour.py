@@ -3,8 +3,8 @@
 from html import escape
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRect, QRectF, QSize, QSizeF, Qt, QUrl
-from PySide6.QtGui import QColor, QCursor, QDesktopServices, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtCore import QMargins, QPointF, QRectF, QSizeF, Qt, QUrl
+from PySide6.QtGui import QColor, QCursor, QDesktopServices, QPainter, QPen
 from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
 from PySide6.QtWidgets import (
@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 from desktop_agent.i18n import translate
 from desktop_agent.ui.compact_dialog import CompactDialogContent, CompactTrayDialog
 from desktop_agent.ui.design_tokens import CORNERS, DIALOG, SPACING, TYPE
-from desktop_agent.ui.icons import lucide_icon, lucide_renderer, paint_lucide
+from desktop_agent.ui.icons import lucide_icon, lucide_renderer
 from desktop_agent.ui.keycap import keycap_style
 from desktop_agent.ui.settings_controls import _continuous_rect
 from desktop_agent.ui.theme import ACRYLIC_SURFACE_ALPHA, feature_color, theme_for
@@ -87,10 +87,34 @@ class _PermissionIcon(QWidget):
 class _TourButton(QPushButton):
     """Use the shared dialog colors with a continuous corner outline."""
 
+    # The Lucide caret occupies 8 of the 24 units in its viewbox.
+    _chevron_width = DIALOG.compact_icon * 8 / 24
+
     def __init__(self, text, dark):
         super().__init__(text)
         self.setProperty("tourAction", True)
         self._dark = dark
+        self._chevron = None
+        self._chevron_trailing = True
+        self._chevron_visible = False
+
+    def set_chevron(self, color, *, trailing):
+        self._chevron = lucide_renderer("caret-right", color, parent=self)
+        self._chevron_trailing = trailing
+        self.set_chevron_visible(True)
+
+    def set_chevron_visible(self, visible):
+        if visible != self._chevron_visible:
+            self._chevron_visible = visible
+            self.updateGeometry()
+            self.update()
+
+    def sizeHint(self):
+        size = super().sizeHint()
+        return size.grownBy(QMargins(0, 0, round(self._chevron_span()), 0))
+
+    def _chevron_span(self):
+        return self._chevron_width + SPACING.icon_gap if self._chevron_visible else 0
 
     def paintEvent(self, event):
         highlighted = self.isEnabled() and (self.underMouse() or self.hasFocus())
@@ -110,36 +134,21 @@ class _TourButton(QPushButton):
             painter.setPen(QColor(feature_color(color, self._dark)))
             metrics = self.fontMetrics()
             ink = metrics.tightBoundingRect(self.text())
-            icon = self.icon()
-            icon_size = QSize() if icon.isNull() else self.iconSize()
-            icon_span = 0 if icon.isNull() else icon_size.width() + SPACING.icon_gap
+            icon_span = self._chevron_span()
             left = (self.width() - ink.width() - icon_span) / 2
-            trailing = self.isRightToLeft()
-            text_left = left if trailing else left + icon_span
+            text_left = left if self._chevron_trailing else left + icon_span
             baseline = (self.height() + metrics.ascent() - metrics.descent()) / 2
             painter.drawText(QPointF(text_left - ink.left(), baseline), self.text())
-            if not icon.isNull():
-                icon_left = left + ink.width() + SPACING.icon_gap if trailing else left
-                icon_top = (self.height() - icon_size.height()) / 2
-                icon.paint(painter, QRect(round(icon_left), round(icon_top), icon_size.width(), icon_size.height()))
-
-
-def _tour_chevron(widget, color, *, back=False):
-    # The Lucide caret has 8 x 14 units of ink inside its 24 x 24 viewbox.
-    extent = DIALOG.compact_icon
-    size = QSize(round(extent * 8 / 24), round(extent * 14 / 24))
-    ratio = widget.devicePixelRatioF()
-    pixmap = QPixmap(round(size.width() * ratio), round(size.height() * ratio))
-    pixmap.setDevicePixelRatio(ratio)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    with QPainter(pixmap) as painter:
-        if back:
-            painter.translate(size.width(), 0)
-            painter.scale(-1, 1)
-        paint_lucide(painter, "caret-right", color, QRectF(
-            (size.width() - extent) / 2, (size.height() - extent) / 2, extent, extent,
-        ))
-    return QIcon(pixmap), size
+            if self._chevron_visible:
+                icon_left = left + ink.width() + SPACING.icon_gap if self._chevron_trailing else left
+                center = icon_left + self._chevron_width / 2
+                extent = DIALOG.compact_icon
+                if not self._chevron_trailing:
+                    painter.translate(2 * center, 0)
+                    painter.scale(-1, 1)
+                self._chevron.render(painter, QRectF(
+                    center - extent / 2, (self.height() - extent) / 2, extent, extent,
+                ))
 
 
 class WelcomeTour(CompactDialogContent):
@@ -195,12 +204,8 @@ class WelcomeTour(CompactDialogContent):
         self._terms_notice.linkActivated.connect(self._open_terms)
         footer.addWidget(self._terms_notice, 0, 0, 1, 3)
         card_layout.addLayout(footer)
-        back_icon, icon_size = _tour_chevron(self, theme.text, back=True)
-        self.cancel.setIcon(back_icon)
-        self.cancel.setIconSize(icon_size)
-        self.confirm.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-        self._continue_icon, icon_size = _tour_chevron(self, feature_color("dialog_action_text", dark))
-        self.confirm.setIconSize(icon_size)
+        self.cancel.set_chevron(theme.text, trailing=False)
+        self.confirm.set_chevron(feature_color("dialog_action_text", dark), trailing=True)
         self._body_height = min(round(self.width() * 2 / 3) + 104, max(100, available_size.height() - 96))
         art_height = max(1, self._body_height - 104)
         self._welcome_art = _OnboardingVideo("Munshi_Launch_Synced_GIF.mp4", art_height)
@@ -420,7 +425,7 @@ class WelcomeTour(CompactDialogContent):
         last_page = index == self._pages.count() - 1
         self._terms_notice.setVisible(last_page)
         self.confirm.setText(translate("Get started" if last_page else "Next"))
-        self.confirm.setIcon(QIcon() if last_page else self._continue_icon)
+        self.confirm.set_chevron_visible(not last_page)
         self._paginator.setAccessibleName(f"{index + 1} / {len(self._page_dots)}")
         for page, dot in enumerate(self._page_dots):
             color = theme_for(self.dark).text if page == index else feature_color("dialog_muted", self.dark)
