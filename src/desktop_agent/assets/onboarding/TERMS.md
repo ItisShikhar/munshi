@@ -30,4 +30,4 @@ These terms do not transfer ownership of your content or alter the licenses gove
 
 ## 6. Contact
 
-For questions about these terms, contact the developer through [shikhar.dev](https://shikhar.dev).
+For questions about these terms, contact Shikhar Srivastava through [LinkedIn](https://www.linkedin.com/in/ItisShikhar) or [shikhar.dev](https://shikhar.dev). For Munshi issues and feedback, open an issue on [GitHub](https://github.com/ItisShikhar/munshi/issues).

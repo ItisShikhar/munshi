@@ -157,13 +157,13 @@ class CompactDialogContent(QWidget):
         actions.addStretch()
         self.cancel = None
         if cancel_text:
-            cancel = QPushButton(cancel_text)
+            cancel = self._make_action_button(cancel_text)
             cancel.setAutoDefault(False)
             cancel.setCursor(Qt.CursorShape.PointingHandCursor)
             cancel.clicked.connect(lambda: self.finished.emit(False))
             actions.addWidget(cancel)
             self.cancel = cancel
-        self.confirm = QPushButton(confirm_text or translate("OK"))
+        self.confirm = self._make_action_button(confirm_text or translate("OK"))
         self.confirm.setObjectName("compactConfirm")
         self.confirm.setAutoDefault(False)
         self.confirm.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -173,6 +173,9 @@ class CompactDialogContent(QWidget):
         layout.addLayout(actions)
         self.close_button = DialogCloseButton(self, dark)
         self.close_button.clicked.connect(lambda: self.finished.emit(False))
+
+    def _make_action_button(self, text):
+        return QPushButton(text)
 
     def _surface_color(self):
         return QColor(feature_color("dialog_surface", self.dark))
@@ -226,10 +229,18 @@ class CompactTrayDialog(QDialog):
     def showEvent(self, event):
         super().showEvent(event)
         if sys.platform == "win32" and sys.getwindowsversion().build >= 19041:
-            from desktop_agent.platform.windows.window_backdrop import exclude_from_desktop_capture
+            from desktop_agent.platform.windows.window_backdrop import (
+                allow_desktop_capture,
+                exclude_from_desktop_capture,
+            )
 
-            if exclude_from_desktop_capture(int(self.winId())):
-                self._refresh_backdrop()
+            window_id = int(self.winId())
+            if exclude_from_desktop_capture(window_id):
+                try:
+                    self._refresh_backdrop()
+                finally:
+                    if not self._live_backdrop:
+                        allow_desktop_capture(window_id)
                 if self._live_backdrop:
                     self._backdrop_timer.start()
 

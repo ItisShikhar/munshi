@@ -3,20 +3,20 @@
 from html import escape
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, QSize, QSizeF, Qt, QUrl
-from PySide6.QtGui import QColor, QCursor, QDesktopServices, QIcon, QPainter, QPen, QTransform
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, QSizeF, Qt, QUrl
+from PySide6.QtGui import QColor, QCursor, QDesktopServices, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFrame, QGraphicsItem, QGraphicsPathItem, QGraphicsScene, QGraphicsView,
-    QGridLayout, QHBoxLayout, QLabel, QPushButton,
+    QGridLayout, QHBoxLayout, QLabel, QLayout, QPushButton,
     QScrollArea, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from desktop_agent.i18n import translate
 from desktop_agent.ui.compact_dialog import CompactDialogContent, CompactTrayDialog
 from desktop_agent.ui.design_tokens import CORNERS, DIALOG, SPACING, TYPE
-from desktop_agent.ui.icons import lucide_icon
+from desktop_agent.ui.icons import lucide_icon, lucide_renderer, paint_lucide
 from desktop_agent.ui.keycap import keycap_style
 from desktop_agent.ui.settings_controls import _continuous_rect
 from desktop_agent.ui.theme import ACRYLIC_SURFACE_ALPHA, feature_color, theme_for
@@ -71,6 +71,77 @@ class _OnboardingVideo(QGraphicsView):
             self.player.pause()
 
 
+class _PermissionIcon(QWidget):
+    """Paint the SVG directly at the window's current display scale."""
+
+    def __init__(self, name, color):
+        super().__init__()
+        self.setFixedSize(DIALOG.compact_icon, DIALOG.compact_icon)
+        self._renderer = lucide_renderer(name, color, parent=self)
+
+    def paintEvent(self, event):
+        with QPainter(self) as painter:
+            self._renderer.render(painter, QRectF(self.rect()))
+
+
+class _TourButton(QPushButton):
+    """Use the shared dialog colors with a continuous corner outline."""
+
+    def __init__(self, text, dark):
+        super().__init__(text)
+        self.setProperty("tourAction", True)
+        self._dark = dark
+
+    def paintEvent(self, event):
+        highlighted = self.isEnabled() and (self.underMouse() or self.hasFocus())
+        primary = self.objectName() == "compactConfirm"
+        if primary:
+            fill = "dialog_action_hover" if highlighted and not self.isDown() else "dialog_action_background"
+        elif self.objectName() == "tourMicrophoneSettings":
+            fill = "onboarding_settings_button_hover" if highlighted or self.isDown() else "onboarding_settings_button"
+        else:
+            fill = "dialog_button_hover" if highlighted or self.isDown() else "dialog_button"
+
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            bounds = QRectF(self.rect()).adjusted(.5, .5, -.5, -.5)
+            painter.fillPath(_continuous_rect(bounds, CORNERS.settings_button), QColor(feature_color(fill, self._dark)))
+            color = "dialog_action_text" if primary else "dialog_text"
+            painter.setPen(QColor(feature_color(color, self._dark)))
+            metrics = self.fontMetrics()
+            ink = metrics.tightBoundingRect(self.text())
+            icon = self.icon()
+            icon_size = QSize() if icon.isNull() else self.iconSize()
+            icon_span = 0 if icon.isNull() else icon_size.width() + SPACING.icon_gap
+            left = (self.width() - ink.width() - icon_span) / 2
+            trailing = self.isRightToLeft()
+            text_left = left if trailing else left + icon_span
+            baseline = (self.height() + metrics.ascent() - metrics.descent()) / 2
+            painter.drawText(QPointF(text_left - ink.left(), baseline), self.text())
+            if not icon.isNull():
+                icon_left = left + ink.width() + SPACING.icon_gap if trailing else left
+                icon_top = (self.height() - icon_size.height()) / 2
+                icon.paint(painter, QRect(round(icon_left), round(icon_top), icon_size.width(), icon_size.height()))
+
+
+def _tour_chevron(widget, color, *, back=False):
+    # The Lucide caret has 8 x 14 units of ink inside its 24 x 24 viewbox.
+    extent = DIALOG.compact_icon
+    size = QSize(round(extent * 8 / 24), round(extent * 14 / 24))
+    ratio = widget.devicePixelRatioF()
+    pixmap = QPixmap(round(size.width() * ratio), round(size.height() * ratio))
+    pixmap.setDevicePixelRatio(ratio)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    with QPainter(pixmap) as painter:
+        if back:
+            painter.translate(size.width(), 0)
+            painter.scale(-1, 1)
+        paint_lucide(painter, "caret-right", color, QRectF(
+            (size.width() - extent) / 2, (size.height() - extent) / 2, extent, extent,
+        ))
+    return QIcon(pixmap), size
+
+
 class WelcomeTour(CompactDialogContent):
     """Introduce the controls without requesting capture or changing permissions."""
 
@@ -103,32 +174,33 @@ class WelcomeTour(CompactDialogContent):
         dots.setSpacing(SPACING.compact)
         footer.addWidget(self._paginator, 1, 1, Qt.AlignmentFlag.AlignCenter)
         self._terms_notice = QLabel()
+        self._terms_notice.setObjectName("tourTermsNotice")
         self._terms_notice.setWordWrap(True)
+        notice_policy = self._terms_notice.sizePolicy()
+        notice_policy.setRetainSizeWhenHidden(True)
+        self._terms_notice.setSizePolicy(notice_policy)
         self._terms_notice.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._terms_notice.setTextFormat(Qt.TextFormat.RichText)
         self._terms_notice.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
         self._terms_notice.setOpenExternalLinks(False)
         terms_link = (
-            f'<a href="terms" style="color: {theme.text};">'
+            f'<a href="terms" style="color: {feature_color("dialog_footnote", dark)};">'
             f'{escape(translate("Terms of Service"))}</a>'
         )
         self._terms_notice.setText(translate(
-            "By selecting {action}, you agree to the {terms}.",
+            "By clicking {action}, you agree to the {terms}.",
             action=escape(translate("Get started")),
             terms=terms_link,
         ))
         self._terms_notice.linkActivated.connect(self._open_terms)
         footer.addWidget(self._terms_notice, 0, 0, 1, 3)
         card_layout.addLayout(footer)
-        icon_size = QSize(DIALOG.compact_icon, DIALOG.compact_icon)
+        back_icon, icon_size = _tour_chevron(self, theme.text, back=True)
+        self.cancel.setIcon(back_icon)
         self.cancel.setIconSize(icon_size)
-        self.confirm.setIconSize(icon_size)
         self.confirm.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-        back_icon = lucide_icon("caret-right", theme.text, size=icon_size.width()).pixmap(icon_size)
-        self.cancel.setIcon(QIcon(back_icon.transformed(QTransform().scale(-1, 1))))
-        self._continue_icon = lucide_icon(
-            "caret-right", feature_color("dialog_action_text", dark), size=icon_size.width(),
-        )
+        self._continue_icon, icon_size = _tour_chevron(self, feature_color("dialog_action_text", dark))
+        self.confirm.setIconSize(icon_size)
         self._body_height = min(round(self.width() * 2 / 3) + 104, max(100, available_size.height() - 96))
         art_height = max(1, self._body_height - 104)
         self._welcome_art = _OnboardingVideo("Munshi_Launch_Synced_GIF.mp4", art_height)
@@ -137,15 +209,18 @@ class WelcomeTour(CompactDialogContent):
         if self._shortcut_art is not None:
             card_layout.insertWidget(0, self._shortcut_art)
         self.setStyleSheet(self.styleSheet() + f"""
-            QFrame#tourIllustration, QFrame#tourPermission {{
+            QFrame#tourIllustration {{
                 background: {theme.field}; border: 1px solid {theme.panel_border};
                 border-radius: {CORNERS.settings_button}px;
             }}
+            QFrame#tourPermission {{ background: transparent; border: 0; }}
             QScrollArea#tourScroll, QWidget#tourViewport, QWidget#tourPage {{ background: transparent; border: 0; }}
             QLabel {{ font-weight: {TYPE.semibold}; }}
             QPushButton {{ font-weight: {TYPE.bold}; }}
+            QPushButton[tourAction=true] {{ padding-left: {SPACING.standard}px; padding-right: {SPACING.standard}px; }}
             QLabel#tourTitle {{ font-size: {TYPE.dialog_heading}px; font-weight: {TYPE.semibold}; }}
             QLabel#tourSupporting {{ color: {feature_color("dialog_muted", dark)}; }}
+            QLabel#tourTermsNotice {{ color: {feature_color("dialog_footnote", dark)}; }}
             {keycap_style("QLabel[tourKey=true]", dark=dark)}
             QLabel[tourActivationKey=true] {{ border-color: {feature_color("dialog_action_background", dark)}; }}
         """)
@@ -178,6 +253,9 @@ class WelcomeTour(CompactDialogContent):
         self.cancel.clicked.connect(lambda: self._show_page(self._pages.currentIndex() - 1))
         self.confirm.clicked.connect(self._advance)
         self._show_page(0)
+
+    def _make_action_button(self, text):
+        return _TourButton(text, self.dark)
 
     def _surface_color(self):
         surface = QColor(theme_for(self.dark).panel)
@@ -229,9 +307,9 @@ class WelcomeTour(CompactDialogContent):
     def _welcome_page(self, foreground):
         page, layout = self._page()
         layout.addStretch()
-        layout.addWidget(self._label("Ask for help anywhere", heading=True, centered=True))
+        layout.addWidget(self._label("Munshi, your desktop assistant", heading=True, centered=True))
         layout.addWidget(self._label(
-            "Type or speak to ask a question, find something on screen, or get help with a desktop task.",
+            "Ask a question, find something on your screen, or get a task done. Just type or speak.",
             centered=True, supporting=True,
         ))
         layout.addStretch()
@@ -252,8 +330,7 @@ class WelcomeTour(CompactDialogContent):
             row = QHBoxLayout(card)
             row.setContentsMargins(SPACING.standard, SPACING.medium, SPACING.standard, SPACING.medium)
             row.setSpacing(SPACING.compact)
-            symbol = QLabel()
-            symbol.setPixmap(lucide_icon(icon, foreground, size=DIALOG.compact_icon).pixmap(DIALOG.compact_icon))
+            symbol = _PermissionIcon(icon, foreground)
             row.addWidget(symbol, 0, Qt.AlignmentFlag.AlignTop)
             copy = QVBoxLayout()
             copy.setSpacing(SPACING.related)
@@ -278,7 +355,8 @@ class WelcomeTour(CompactDialogContent):
             "microphone", "Microphone",
             "Voice is optional. Windows controls microphone access. Your transcription provider processes your speech.",
         )
-        microphone_settings = QPushButton(translate("Windows microphone settings"))
+        microphone_settings = self._make_action_button(translate("Windows microphone settings"))
+        microphone_settings.setObjectName("tourMicrophoneSettings")
         microphone_settings.clicked.connect(
             lambda: QDesktopServices.openUrl(QUrl("ms-settings:privacy-microphone"))
         )
@@ -402,6 +480,7 @@ def show_welcome_tour(activation_hotkey, approval_mode, appearance):
     tour = WelcomeTour(bounds.size(), activation_hotkey, approval_mode, dark=dark)
     # Resampling the desktop blur on the GUI thread interrupts video presentation.
     dialog = CompactTrayDialog(tour, initial_focus=tour.confirm, centered=True, live_backdrop=False)
+    dialog.layout().setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
     quit_on_close = application.quitOnLastWindowClosed()
     application.setQuitOnLastWindowClosed(False)
     try:

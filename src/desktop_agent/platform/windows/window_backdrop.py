@@ -120,6 +120,13 @@ def exclude_from_desktop_capture(window_id: int) -> bool:
     return bool(ctypes.windll.user32.SetWindowDisplayAffinity(wintypes.HWND(window_id), 0x11))
 
 
+def allow_desktop_capture(window_id: int) -> bool:
+    """Remove the capture exclusion after a one-time backdrop sample."""
+    if not hasattr(ctypes.windll.user32, "SetWindowDisplayAffinity"):
+        return False
+    return bool(ctypes.windll.user32.SetWindowDisplayAffinity(wintypes.HWND(window_id), 0))
+
+
 def sample_layered_window_backdrop(window_id: int, radius: int, *, saturation: float = 1.0):
     """Return only the pixels behind a per-pixel-alpha window, blurred locally."""
     import win32api
