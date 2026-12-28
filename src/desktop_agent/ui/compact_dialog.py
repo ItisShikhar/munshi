@@ -27,7 +27,8 @@ class DialogCloseButton(QPushButton):
         self.setObjectName("compactClose")
         self.setAccessibleName(translate("Close"))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setIcon(lucide_icon("x", feature_color("dialog_muted", self._dark)))
+        self._idle_color = feature_color("dialog_muted", self._dark)
+        self.setIcon(lucide_icon("x", self._idle_color))
         self.setIconSize(QSize(DIALOG.compact_close_icon, DIALOG.compact_close_icon))
         self.setFixedSize(DIALOG.compact_close_width, DIALOG.compact_close_height)
         self.setStyleSheet(f"""
@@ -43,12 +44,17 @@ class DialogCloseButton(QPushButton):
             self.move(watched.width() - self.width(), 0)
         return super().eventFilter(watched, event)
 
+    def set_idle_color(self, color):
+        self._idle_color = color
+        if not self.underMouse():
+            self.setIcon(lucide_icon("x", color))
+
     def enterEvent(self, event):
         self.setIcon(lucide_icon("x", WHITE))
         super().enterEvent(event)
 
     def leaveEvent(self, event):
-        self.setIcon(lucide_icon("x", feature_color("dialog_muted", self._dark)))
+        self.setIcon(lucide_icon("x", self._idle_color))
         super().leaveEvent(event)
 
 
@@ -121,14 +127,24 @@ class CompactDialogContent(QWidget):
         header = QHBoxLayout()
         header.setSpacing(DIALOG.compact_icon_gap)
         header.setContentsMargins(0, 0, DIALOG.compact_header_right, 0)
-        symbol = QLabel()
-        symbol.setFixedSize(DIALOG.compact_icon, DIALOG.compact_icon)
-        symbol.setPixmap(lucide_icon(icon, text).pixmap(DIALOG.compact_icon))
-        header.addWidget(symbol)
-        heading = QLabel(title)
+        heading = QLabel(title, self)
         heading.setObjectName("compactTitle")
         heading.setWordWrap(True)
-        header.addWidget(heading, 1)
+        heading.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        heading.ensurePolished()
+
+        if icon is not None:
+            # Center the icon on the first title line, including when the title wraps.
+            line_height = heading.fontMetrics().height()
+            icon_size = DIALOG.compact_icon
+            header_height = max(line_height, icon_size)
+            heading.setContentsMargins(0, (header_height - line_height) // 2, 0, 0)
+            symbol = QLabel(self)
+            symbol.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            symbol.setFixedSize(icon_size, header_height)
+            symbol.setPixmap(lucide_icon(icon, text, size=icon_size).pixmap(icon_size))
+            header.addWidget(symbol, 0, Qt.AlignmentFlag.AlignTop)
+        header.addWidget(heading, 1, Qt.AlignmentFlag.AlignTop)
         layout.addLayout(header)
         detail = QLabel(message)
         detail.setObjectName("compactDetail")
@@ -158,8 +174,11 @@ class CompactDialogContent(QWidget):
         self.close_button = DialogCloseButton(self, dark)
         self.close_button.clicked.connect(lambda: self.finished.emit(False))
 
+    def _surface_color(self):
+        return QColor(feature_color("dialog_surface", self.dark))
+
     def paintEvent(self, event):
-        background = QColor(feature_color("dialog_surface", self.dark))
+        background = self._surface_color()
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.setPen(QPen(QColor(feature_color("dialog_border", self.dark)), DIALOG.compact_border))
@@ -168,12 +187,14 @@ class CompactDialogContent(QWidget):
 
 
 class CompactTrayDialog(QDialog):
-    """A native acrylic host positioned near the user's pointer."""
+    """Host a compact dialog on an antialiased acrylic surface."""
 
-    def __init__(self, content, parent=None, anchor=None, initial_focus=None):
-        super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
+    def __init__(self, content, parent=None, anchor=None, initial_focus=None, *, centered=False, live_backdrop=True):
+        window_type = Qt.WindowType.Dialog if centered else Qt.WindowType.Tool
+        super().__init__(parent, window_type | Qt.WindowType.FramelessWindowHint)
         self.content = content
         self._initial_focus = initial_focus
+        self._live_backdrop = live_backdrop
         heading = content.findChild(QLabel, "compactTitle")
         self.setWindowTitle(heading.text() if heading is not None else content.windowTitle())
         # One per-pixel-alpha surface owns the silhouette, as in the floating bar.
@@ -190,6 +211,9 @@ class CompactTrayDialog(QDialog):
         point = anchor.bottomLeft() if anchor is not None else QCursor.pos()
         screen = QGuiApplication.screenAt(point) or QGuiApplication.primaryScreen()
         bounds = screen.availableGeometry()
+        if centered:
+            self.move(bounds.center() - self.rect().center())
+            return
         gutter = SPACING.medium
         top = point.y() + gutter
         if anchor is not None and top + self.height() > bounds.bottom() - gutter:
@@ -206,7 +230,8 @@ class CompactTrayDialog(QDialog):
 
             if exclude_from_desktop_capture(int(self.winId())):
                 self._refresh_backdrop()
-                self._backdrop_timer.start()
+                if self._live_backdrop:
+                    self._backdrop_timer.start()
 
         if self._initial_focus is not None:
             self._initial_focus.setFocus()

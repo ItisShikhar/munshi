@@ -133,7 +133,10 @@ def main() -> int:
         )
         return 1
 
-    settings_repository = JsonSettingsRepository(settings_file_path())
+    preferences_path = settings_file_path()
+    settings_repository = JsonSettingsRepository(preferences_path)
+    welcome_marker = preferences_path.with_name("welcome-tour-complete")
+    welcome_pending = not welcome_marker.exists()
     from desktop_agent.infrastructure.development_secrets import (
         DevelopmentSecretStore,
         PreviewSecretStore,
@@ -161,9 +164,24 @@ def main() -> int:
     set_language(settings.language)
     application.setFont(medium_ui_font(application.font()))
     install_translation(application)
+    microphone_available = adapter.capabilities.is_available("microphone_capture")
+    if welcome_pending:
+        from desktop_agent.ui.welcome_tour import show_welcome_tour
+
+        gesture = (
+            settings.activation_hotkey
+            if microphone_available and adapter.capabilities.is_available("global_hotkey")
+            else "disabled"
+        )
+        if not show_welcome_tour(gesture, settings.approval_mode, settings.appearance):
+            instance.release()
+            return 0
+        try:
+            welcome_marker.touch(exist_ok=True)
+        except OSError:
+            logging.getLogger(__name__).exception("Could not remember completion of the welcome tour")
     audio_device_service = AudioInputDeviceService(adapter.create_audio_device_catalog())
     diagnostics = LocalVoiceRequestDiagnostics(enabled=settings.local_diagnostics_enabled)
-    microphone_available = adapter.capabilities.is_available("microphone_capture")
     window = SettingsWindow(
         settings_service,
         audio_device_service,
@@ -659,9 +677,13 @@ def main() -> int:
     application.aboutToQuit.connect(screen_capture.close)
     application_catalog_monitor.start()
     response_window.show_conversations()
-    QTimer.singleShot(0, lambda: quick_input.show_input(activate=False))
-    companion.start()
-    input_toast.show_hint(format_activation_hint(activation_hint))
+    def reveal_startup_controls():
+        quick_input.show_input(activate=False)
+        companion.start()
+        if not welcome_pending:
+            input_toast.show_hint(format_activation_hint(activation_hint))
+
+    QTimer.singleShot(0, reveal_startup_controls)
     exit_code = application.exec()
     instance.release()
     return exit_code

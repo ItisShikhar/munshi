@@ -5,9 +5,8 @@ from math import asin, atan2, cos, degrees, exp, hypot, pi, sin, sqrt
 from pathlib import Path
 from time import monotonic
 
-from PySide6.QtCore import QRectF, Qt, QTimer, Slot
+from PySide6.QtCore import QByteArray, QRectF, Qt, QTimer, Slot
 from PySide6.QtGui import (
-    QBrush,
     QColor,
     QCursor,
     QGuiApplication,
@@ -30,16 +29,6 @@ _LISTENING_DETAIL = Path(__file__).resolve().parent.parent / "assets/branding/mu
 _LISTENING_ART_SIZE = 512 * 182 / (2 * 242.6624)
 
 
-def _shaded_accent(color: QColor, top: float, bottom: float, strength: float) -> QBrush:
-    """Blend toward black at the bottom while retaining the accent's opacity."""
-    gradient = QLinearGradient(0, top, 0, bottom)
-    gradient.setColorAt(0, color)
-    gradient.setColorAt(0.35, color)
-    shade = 1 - strength
-    gradient.setColorAt(1, QColor.fromRgbF(
-        color.redF() * shade, color.greenF() * shade, color.blueF() * shade, color.alphaF(),
-    ))
-    return QBrush(gradient)
 
 
 class CursorMascot(QWidget):
@@ -74,7 +63,8 @@ class CursorMascot(QWidget):
         self._render_eye_y = -9.1
         self._last_paint_at = None
         self._listening_mix = 0.0
-        self._listening_detail = QSvgRenderer(str(_LISTENING_DETAIL), self)
+        self._listening_artwork = _LISTENING_DETAIL.read_bytes()
+        self._listening_detail = QSvgRenderer(QByteArray(self._listening_artwork), self)
         self._started_at = self._state_started_at = monotonic()
         self._last_motion_at = None
         self._last_cursor = None
@@ -239,6 +229,15 @@ class CursorMascot(QWidget):
         return 1.0
 
     @Slot(str)
+    def set_body_color(self, color: QColor) -> None:
+        if color == self._BODY_COLOR:
+            return
+        self._BODY_COLOR = QColor(color)
+        rgb = color.name().encode("ascii")
+        artwork = self._listening_artwork.replace(b'"white"', b'"' + rgb + b'"')
+        self._listening_detail.load(QByteArray(artwork))
+        self.update()
+
     def set_work_state(self, state: str) -> None:
         if (
             self._happy_timer.isActive()
@@ -623,14 +622,15 @@ class CursorMascot(QWidget):
             back.lineTo(-direction * 91, 91)
             back.closeSubpath()
             turned_back = QTransform().rotate(degrees(head_axis)).map(back)
-            painter.fillPath(turned_back, _shaded_accent(self._BLUE, -91, 91, 0.32))
+            painter.fillPath(turned_back, self._BLUE)
             painter.restore()
-        outline = QPen(_shaded_accent(self._BLUE, -91, 91, 0.28), self._OUTLINE_WIDTH * 182 / self._FACE_SIZE)
+        outline = QPen(self._BLUE, self._OUTLINE_WIDTH * 182 / self._FACE_SIZE)
         painter.strokePath(circle, outline)
         if listening_mix > 0.65:
             painter.save()
             painter.setClipPath(circle)
-            painter.setOpacity(min(1.0, (listening_mix - 0.65) / 0.35))
+            fade = min(1.0, (listening_mix - 0.65) / 0.35)
+            painter.setOpacity(self._BODY_COLOR.alphaF() * fade)
             half = _LISTENING_ART_SIZE / 2
             self._listening_detail.render(painter, QRectF(-half, -half, half * 2, half * 2))
             painter.restore()
@@ -685,7 +685,7 @@ class CursorMascot(QWidget):
                 2.0, 40 * self._render_eye_factor * eye_scale * height_factor * (1 - blink)
             )
             eye_top = self._render_eye_y - height / 2
-            painter.setBrush(_shaded_accent(blue, eye_top, eye_top + height, 0.22))
+            painter.setBrush(blue)
             painter.drawRoundedRect(
                 QRectF(-width / 2, eye_top, width, height),
                 width / 2,

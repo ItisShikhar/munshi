@@ -4,7 +4,6 @@ from random import choice, randint
 from time import monotonic
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QWidget
 
 from desktop_agent.ui.active_cursor_mascot import CursorMascot
@@ -76,10 +75,6 @@ class SidebarMascot(CursorMascot):
             phase = 2.3 + monotonic() - self._idle_started
             return max(super()._blink(phase), super()._blink(phase - self._BLINK_SPACING_MS / 1000))
         return 0.0
-
-    def set_body_color(self, color: QColor) -> None:
-        self._BODY_COLOR = QColor(color)
-        self.update()
 
     def _sync_visibility(self) -> None:
         # The sidebar owns visibility and position, not the pointer overlay.

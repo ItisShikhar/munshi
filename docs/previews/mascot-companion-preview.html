@@ -127,6 +127,7 @@
       <input id="eye-color" type="color" value="#0100ff"></label>
     <label class="eye-control"><span>Companion scale <output id="companion-scale-value">24 px</output></span>
       <input id="companion-scale" type="range" min="2" max="150" step="0.1" value="13.2"></label>
+    <label class="eye-control"><span>Blue gradient <input id="blue-gradient" type="checkbox"></span></label>
     <label class="eye-control"><span>Outline <input id="outline-enabled" type="checkbox" checked></span></label>
     <label class="eye-control"><span>White rim on blue side <input id="white-blue-rim" type="checkbox"></span></label>
     <label class="eye-control"><span>Outline at 24 px <output id="outline-width-value">1 px</output></span>
@@ -247,6 +248,7 @@
   }
 
   function inkGradient(context, color, top, bottom, amount) {
+    if (!document.querySelector("#blue-gradient").checked) return color;
     const paint = context.createLinearGradient(0, top, 0, bottom);
     paint.addColorStop(0, color);
     paint.addColorStop(.35, color);
@@ -447,7 +449,7 @@
   requestAnimationFrame(frame);
 
   const finishes = [
-    {name: 'Classic', note: 'White and electric blue with a soft shadow below.', face: ['#ffffff'], ink: '#0100ff', shaded: true},
+    {name: 'Classic', note: 'White and electric blue.', face: ['#ffffff'], ink: '#0100ff', shaded: false},
     {name: 'Warm Paper', note: 'Warm ivory with espresso details.', face: ['#fff2da'], ink: '#543022'},
     {name: 'Sea Glass', note: 'A frosted mint gradient with deep teal eyes.', face: ['#e6fff6', '#a6e1d0', '#69acb3'], ink: '#135a60'},
     {name: 'Iris', note: 'Lilac shifts into soft violet at the rim.', face: ['#fff3ff', '#e4ccfa', '#b79ae5'], ink: '#5833a7'},
@@ -720,7 +722,7 @@
       if (!eye) return `<rect id="${id}" x="-1" y="-10" width="2" height="2" opacity="0"/>`;
       return `<rect id="${id}" x="${n(-eye.width / 2)}" y="${n(eye.eyeY - eye.height / 2)}" width="${n(eye.width)}" height="${n(eye.height)}" rx="${n(Math.min(eye.width / 2, eye.height / 2))}" transform="translate(${n(dx + eye.x)} ${n(dy + eye.y)}) scale(${n(eye.foreshortening)} 1)" fill="url(#eye-ink)" fill-opacity="${n(f.opacity)}"/>`;
     }).join('');
-    const stops = amount => `<stop stop-color="${f.color}"/><stop offset=".35" stop-color="${f.color}"/><stop offset="1" stop-color="${shadedInk(f.color, amount)}"/>`;
+    const stops = amount => { if (!document.querySelector("#blue-gradient").checked) amount = 0; return `<stop stop-color="${f.color}"/><stop offset=".35" stop-color="${f.color}"/><stop offset="1" stop-color="${shadedInk(f.color, amount)}"/>`; };
     const rimInk = `<linearGradient id="rim-ink" x1="0" y1="0" x2="0" y2="1">${stops(.28)}</linearGradient>`;
     const eyeInk = `<linearGradient id="eye-ink" x1="0" y1="0" x2="0" y2="1">${stops(.22)}</linearGradient>`;
     const backInk = `<linearGradient id="back-ink" gradientUnits="userSpaceOnUse" x1="0" y1="-91" x2="0" y2="91" gradientTransform="rotate(${n(-f.headAxis * 180 / Math.PI)})">${stops(.32)}</linearGradient>`;

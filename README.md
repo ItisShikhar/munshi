@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="src/desktop_agent/assets/branding/munshi-app-icon.png" width="112" alt="Munshi mascot">
+<img src="src/desktop_agent/assets/branding/munshi-listening-icon.svg" width="112" alt="Munshi mascot">
 
 <h1>Munshi</h1>
 
@@ -85,6 +85,8 @@ For NVIDIA CUDA, install `ui-detection-gpu` instead of `ui-detection-cpu` and
 use a compatible NVIDIA driver. Do not install both runtime extras together.
 
 ## Privacy and local data
+
+Review the [Munshi Terms of Service](src/desktop_agent/assets/onboarding/TERMS.md) before using Munshi.
 
 Requests and screen evidence are sent to the configured model provider when needed to process a task. Depending on the request, this can include audio for transcription, text, UI Automation descriptions, or screenshots. The transcription platform can be selected separately in Voice settings and requires its own saved API key. Choose GPT Live Transcribe on OpenAI, or Scribe v3 Live / Scribe v2 Realtime on OpenRouter, to see words while speaking. OpenRouter realtime is an alpha service and may require workspace access; if live transcription fails, Munshi falls back to that platform's recorded-audio model and shows a notice. Live sessions may incur charges even if they later fall back. Read each provider's data terms before use.
 
