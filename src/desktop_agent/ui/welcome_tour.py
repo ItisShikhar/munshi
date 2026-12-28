@@ -1,10 +1,11 @@
 """First launch tour using Munshi's shared compact dialog styles."""
 
 from html import escape
+from math import pi, sin
 from pathlib import Path
 
-from PySide6.QtCore import QMargins, QPointF, QRectF, QSizeF, Qt, QUrl
-from PySide6.QtGui import QColor, QCursor, QDesktopServices, QPainter, QPen
+from PySide6.QtCore import QAbstractAnimation, QMargins, QPointF, QRectF, QSizeF, Qt, QUrl, QVariantAnimation
+from PySide6.QtGui import QColor, QCursor, QDesktopServices, QPainter, QPen, QTextCharFormat, QTextCursor
 from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
 from PySide6.QtWidgets import (
@@ -14,10 +15,11 @@ from PySide6.QtWidgets import (
 )
 
 from desktop_agent.i18n import translate
-from desktop_agent.ui.compact_dialog import CompactDialogContent, CompactTrayDialog
+from desktop_agent.ui.compact_dialog import CompactDialogContent, CompactTrayDialog, present_dialog
 from desktop_agent.ui.design_tokens import CORNERS, DIALOG, SPACING, TYPE
 from desktop_agent.ui.icons import lucide_icon, lucide_renderer
 from desktop_agent.ui.keycap import keycap_style
+from desktop_agent.ui.motion import reduce_motion
 from desktop_agent.ui.settings_controls import _continuous_rect
 from desktop_agent.ui.theme import ACRYLIC_SURFACE_ALPHA, feature_color, theme_for
 from desktop_agent.ui.wordmark import application_icon, render_wordmark
@@ -72,16 +74,66 @@ class _OnboardingVideo(QGraphicsView):
 
 
 class _PermissionIcon(QWidget):
-    """Paint the SVG directly at the window's current display scale."""
+    """Paint a Lucide SVG with a short accent on each page entry."""
+
+    _durations = {"scan-eye": 650, "mouse-pointer-click": 460, "mic": 650}
 
     def __init__(self, name, color):
         super().__init__()
         self.setFixedSize(DIALOG.compact_icon, DIALOG.compact_icon)
+        self._name = name
+        self._color = QColor(color)
         self._renderer = lucide_renderer(name, color, parent=self)
+        self._animation = QVariantAnimation(self)
+        self._animation.setStartValue(0.0)
+        self._animation.setEndValue(1.0)
+        self._animation.setDuration(self._durations[name])
+        self._animation.valueChanged.connect(self.update)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not reduce_motion():
+            self._animation.start()
+
+    def hideEvent(self, event):
+        self._animation.stop()
+        super().hideEvent(event)
 
     def paintEvent(self, event):
+        moving = self._animation.state() == QAbstractAnimation.State.Running
+        progress = self._animation.currentValue() if moving else 1.0
+        pulse = sin(pi * progress) if moving else 0.0
+
         with QPainter(self) as painter:
-            self._renderer.render(painter, QRectF(self.rect()))
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.scale(self.width() / 24, self.height() / 24)
+            painter.save()
+            if moving and self._name == "mouse-pointer-click":
+                scale = 1 - .10 * pulse
+                painter.translate(5, 5)
+                painter.scale(scale, scale)
+                painter.translate(-5, -5)
+            self._renderer.render(painter, QRectF(0, 0, 24, 24))
+            painter.restore()
+            if moving:
+                self._paint_accent(painter, progress, pulse)
+
+    def _paint_accent(self, painter, progress, pulse):
+        color = QColor(self._color)
+        color.setAlphaF(.85 * pulse)
+        painter.setPen(QPen(color, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+
+        if self._name == "scan-eye":
+            y = 5 + 14 * progress
+            painter.drawLine(QPointF(5, y), QPointF(19, y))
+        elif self._name == "mouse-pointer-click":
+            radius = 2 + 2.5 * progress
+            painter.drawEllipse(QPointF(5.5, 5.5), radius, radius)
+        else:
+            radius = 8 + 3 * progress
+            wave = QRectF(12 - radius, 12 - radius, 2 * radius, 2 * radius)
+            painter.drawArc(wave, -35 * 16, 70 * 16)
+            painter.drawArc(wave, 145 * 16, 70 * 16)
 
 
 class _TourButton(QPushButton):
@@ -151,6 +203,56 @@ class _TourButton(QPushButton):
                 ))
 
 
+class _TermsReaderSurface(QWidget):
+    """Paint the reader's frame independently of its transparent viewport."""
+
+    def __init__(self, dark):
+        super().__init__()
+        self._theme = theme_for(dark)
+        self._link_color = QColor(feature_color("dialog_document_link", dark))
+        self.reader = QTextBrowser()
+        self.reader.setFrameShape(QFrame.Shape.NoFrame)
+        text_color = feature_color("dialog_text", dark)
+        self.reader.setStyleSheet(f"QTextBrowser {{ background: transparent; border: 0; color: {text_color}; }}")
+        self.reader.viewport().setAutoFillBackground(False)
+        self.reader.document().setDocumentMargin(0)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(*([SPACING.medium] * 4))
+        layout.addWidget(self.reader)
+
+    def set_markdown(self, markdown):
+        self.reader.setMarkdown(markdown)
+        document = self.reader.document()
+        anchors = []
+        block = document.begin()
+        while block.isValid():
+            fragments = block.begin()
+            while not fragments.atEnd():
+                fragment = fragments.fragment()
+                if fragment.charFormat().isAnchor():
+                    anchors.append((fragment.position(), fragment.length()))
+                fragments += 1
+            block = block.next()
+
+        link_style = QTextCharFormat()
+        link_style.setForeground(self._link_color)
+        link_style.setFontUnderline(True)
+        cursor = QTextCursor(document)
+        for start, length in anchors:
+            cursor.setPosition(start)
+            cursor.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
+            cursor.mergeCharFormat(link_style)
+
+    def paintEvent(self, event):
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setBrush(QColor(self._theme.field))
+            painter.setPen(QPen(QColor(self._theme.panel_border), DIALOG.compact_border))
+            bounds = QRectF(self.rect()).adjusted(.5, .5, -.5, -.5)
+            painter.drawPath(_continuous_rect(bounds, CORNERS.settings_button))
+
+
 class WelcomeTour(CompactDialogContent):
     """Introduce the controls without requesting capture or changing permissions."""
 
@@ -206,7 +308,8 @@ class WelcomeTour(CompactDialogContent):
         card_layout.addLayout(footer)
         self.cancel.set_chevron(theme.text, trailing=False)
         self.confirm.set_chevron(feature_color("dialog_action_text", dark), trailing=True)
-        self._body_height = min(round(self.width() * 2 / 3) + 104, max(100, available_size.height() - 96))
+        body_height_limit = max(100, available_size.height() - 96)
+        self._body_height = min(round(self.width() * 2 / 3) + 104, body_height_limit)
         art_height = max(1, self._body_height - 104)
         self._welcome_art = _OnboardingVideo("Munshi_Launch_Synced_GIF.mp4", art_height)
         card_layout.insertWidget(0, self._welcome_art)
@@ -252,6 +355,14 @@ class WelcomeTour(CompactDialogContent):
             dots.addWidget(dot)
             self._page_dots.append(dot)
         card_layout.insertWidget(card_layout.count() - 1, self._pages)
+        access_page = self._pages.widget(1).widget()
+        access_page.ensurePolished()
+        access_height = access_page.layout().totalHeightForWidth(self.width()) + SPACING.standard
+        self._body_height = min(max(self._body_height, access_height), body_height_limit)
+        welcome_page = self._pages.widget(0).widget()
+        welcome_page.ensurePolished()
+        copy_height = welcome_page.layout().totalHeightForWidth(self.width())
+        self._welcome_art.setFixedHeight(min(art_height, max(1, self._body_height - copy_height)))
         self.close_button.raise_()
 
         self.cancel.clicked.disconnect()
@@ -314,7 +425,8 @@ class WelcomeTour(CompactDialogContent):
         layout.addStretch()
         layout.addWidget(self._label("Munshi, your desktop assistant", heading=True, centered=True))
         layout.addWidget(self._label(
-            "Ask a question, find something on your screen, or get a task done. Just type or speak.",
+            "Ask a question, find something on your screen, learn a new software, or get a task done."
+            "\nJust speak or type.",
             centered=True, supporting=True,
         ))
         layout.addStretch()
@@ -323,7 +435,7 @@ class WelcomeTour(CompactDialogContent):
     def _access_page(self, foreground, approval_mode):
         page, layout = self._page()
         layout.setContentsMargins(SPACING.standard, DIALOG.compact_close_height, SPACING.standard, SPACING.standard)
-        layout.addWidget(self._label("How Munshi accesses your PC", heading=True))
+        layout.addWidget(self._label("What Munshi can see and do", heading=True))
 
         cards = QVBoxLayout()
         cards.setSpacing(SPACING.compact)
@@ -346,25 +458,29 @@ class WelcomeTour(CompactDialogContent):
             return copy
 
         add_permission(
-            "monitor", "Screen access",
-            "For screen tasks, Munshi can send a screenshot or screen text to your selected AI provider. "
-            "Use Select screen area to narrow what it sees.",
+            "scan-eye", "See what's on your screen",
+            "When you ask for help with something on your screen, Munshi may send a screenshot or text "
+            "from the screen to the AI service you chose. Use Select screen area to limit what it can see.",
         )
         add_permission(
-            "shield-check", "Desktop actions",
-            "Munshi can click and type for you. Your current setting asks for approval."
+            "mouse-pointer-click", "Click and type for you",
+            "Munshi can click buttons and type in your apps. "
+            "With your current settings, it asks before taking action."
             if approval_mode == "ask" else
-            "Munshi can click and type for you. Full access is on. You can change this in Settings.",
+            "Munshi can click buttons and type in your apps. Full access is on, so it can act "
+            "without asking first. You can change this in Settings.",
         )
         microphone = add_permission(
-            "microphone", "Microphone",
-            "Voice is optional. Windows controls microphone access. Your transcription provider processes your speech.",
+            "mic", "Talk to Munshi",
+            "You can speak instead of typing. If you use the mic, your audio is sent to the service "
+            "that turns your speech into text. You can manage mic access in Windows.",
         )
-        microphone_settings = self._make_action_button(translate("Windows microphone settings"))
+        microphone_settings = self._make_action_button(translate("Open microphone settings"))
         microphone_settings.setObjectName("tourMicrophoneSettings")
         microphone_settings.clicked.connect(
             lambda: QDesktopServices.openUrl(QUrl("ms-settings:privacy-microphone"))
         )
+        microphone.addSpacing(SPACING.medium - SPACING.related)
         microphone.addWidget(microphone_settings, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addStretch()
         return page
@@ -445,20 +561,20 @@ class WelcomeTour(CompactDialogContent):
             translate("Terms of Service"), "", dark=self.dark, icon=None,
             confirm_text=translate("Close"),
         )
+        content.setFixedWidth(min(DIALOG.minimum_width, max(1, self.width() - 2 * SPACING.standard)))
         content.findChild(QLabel, "compactDetail").hide()
-        reader = QTextBrowser()
+        surface = _TermsReaderSurface(self.dark)
+        reader = surface.reader
         reader.setAccessibleName(translate("Terms of Service"))
         reader.setOpenExternalLinks(True)
-        reader.setMarkdown((_ONBOARDING_ASSETS / "TERMS.md").read_text(encoding="utf-8"))
-        reader.setMinimumHeight(min(content.fontMetrics().height() * 20, self.height() // 2))
-        content.layout().insertWidget(content.layout().count() - 2, reader)
-        dialog = CompactTrayDialog(content, self.window(), centered=True, live_backdrop=False)
+        surface.set_markdown((_ONBOARDING_ASSETS / "TERMS.md").read_text(encoding="utf-8"))
+        surface.setFixedHeight(self.height() * 3 // 5)
+        content.layout().insertWidget(content.layout().count() - 2, surface)
         if self._shortcut_art is not None:
             self._shortcut_art.player.pause()
         try:
-            dialog.exec()
+            present_dialog(self, content, initial_focus=reader, corner_radius=DIALOG.compact_radius)
         finally:
-            dialog.deleteLater()
             if self._shortcut_art is not None:
                 self._shortcut_art.player.play()
             self._terms_notice.setFocus(Qt.FocusReason.OtherFocusReason)

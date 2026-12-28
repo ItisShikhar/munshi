@@ -88,6 +88,7 @@ FEATURE_COLORS = MappingProxyType({
     "dialog_text": ("#ededed", "#222222"),
     "dialog_muted": ("#aaa8a5", "#666666"),
     "dialog_footnote": ("#949290", "#707070"),
+    "dialog_document_link": ("#a8c7ff", "#194bc1"),
     "onboarding_settings_button": ("#4b4a49", "#d4d2cf"),
     "onboarding_settings_button_hover": ("#5a5958", "#c5c3bf"),
     "dialog_button": ("#3a3939", "#e4e3e1"),

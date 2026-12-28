@@ -305,11 +305,11 @@ def tray_dialog_anchor():
     return None
 
 
-def present_dialog(parent, content, *, initial_focus=None):
+def present_dialog(parent, content, *, initial_focus=None, corner_radius=0):
     """Present content without ever restoring the hidden main window."""
     host = dialog_host(parent)
     if host is not None and host.isVisible() and not host.isMinimized():
-        modal = ModalOverlay(host, content, initial_focus=initial_focus)
+        modal = ModalOverlay(host, content, initial_focus=initial_focus, corner_radius=corner_radius)
         content.finished.connect(modal.done)
         try:
             return modal.exec()

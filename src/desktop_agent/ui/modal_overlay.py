@@ -25,9 +25,24 @@ class ModalSurface(QWidget):
             painter.fillPath(_continuous_rect(QRectF(self.rect()), self._radius), self._background)
 
 
-class _Shade(QWidget):
-    def __init__(self, parent):
+class _RoundedBackdropBlur(QGraphicsBlurEffect):
+    def __init__(self, parent, corner_radius):
         super().__init__(parent)
+        self._corner_radius = corner_radius
+
+    def draw(self, painter):
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        bounds = self.sourceBoundingRect().adjusted(.5, .5, -.5, -.5)
+        painter.setClipPath(_continuous_rect(bounds, self._corner_radius), Qt.ClipOperation.IntersectClip)
+        super().draw(painter)
+        painter.restore()
+
+
+class _Shade(QWidget):
+    def __init__(self, parent, corner_radius):
+        super().__init__(parent)
+        self._corner_radius = corner_radius
         self.progress = 0.0
         self.card_pixmap = None
         self.card_rect = QRect()
@@ -38,7 +53,12 @@ class _Shade(QWidget):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         shade = QColor(BLACK)
         shade.setAlpha(round(110 * self.progress))
-        painter.fillRect(self.rect(), shade)
+        if self._corner_radius:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            bounds = QRectF(self.rect()).adjusted(.5, .5, -.5, -.5)
+            painter.fillPath(_continuous_rect(bounds, self._corner_radius), shade)
+        else:
+            painter.fillRect(self.rect(), shade)
         if self.card_pixmap is not None:
             painter.setOpacity(self.progress)
             scale = 1.0 + (1.0 - self.progress) * 0.1
@@ -52,7 +72,7 @@ class _Shade(QWidget):
 class ModalOverlay(QWidget):
     """Present reusable content over a blurred snapshot and block the host."""
 
-    def __init__(self, host, content, *, initial_focus=None):
+    def __init__(self, host, content, *, initial_focus=None, corner_radius=0):
         super().__init__(host)
         self._host = host
         self._content = content
@@ -65,11 +85,14 @@ class ModalOverlay(QWidget):
         self._backdrop = QLabel(self)
         self._backdrop.setScaledContents(True)
         self._backdrop.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self._blur = QGraphicsBlurEffect(self._backdrop)
+        self._blur = (
+            _RoundedBackdropBlur(self._backdrop, corner_radius)
+            if corner_radius else QGraphicsBlurEffect(self._backdrop)
+        )
         self._blur.setBlurHints(QGraphicsBlurEffect.BlurHint.AnimationHint)
         self._blur.setBlurRadius(0)
         self._backdrop.setGraphicsEffect(self._blur)
-        self._shade = _Shade(self)
+        self._shade = _Shade(self, corner_radius)
         self._animation = QVariantAnimation(self)
         self._animation.setDuration(MODAL_DURATION_MS)
         self._animation.setEasingCurve(QEasingCurve.Type.OutCubic)
