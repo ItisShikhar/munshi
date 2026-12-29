@@ -90,6 +90,8 @@ VSVersionInfo(
         '--add-data', "$assets\branding\munshi_listening_icon.svg;desktop_agent/assets/branding",
         '--add-data', "$assets\icons;desktop_agent/assets/icons",
         '--add-data', "$source\desktop_agent\locales;desktop_agent/locales",
+        '--add-data', "$source\desktop_agent\domain\model_catalog.json;desktop_agent/domain",
+        '--add-data', "$source\desktop_agent\domain\default_settings.json;desktop_agent/domain",
         'scripts\installer\setup_entry.py')
 
     $artifact = Join-Path $output "$name.exe"
