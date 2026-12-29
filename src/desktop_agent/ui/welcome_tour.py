@@ -5,8 +5,6 @@ from pathlib import Path
 
 from PySide6.QtCore import QAbstractAnimation, QEvent, QMargins, QPointF, QRectF, QSizeF, Qt, QUrl, QVariantAnimation
 from PySide6.QtGui import QColor, QCursor, QDesktopServices, QFontMetricsF, QPainter, QPen, QTransform
-from PySide6.QtMultimedia import QMediaPlayer
-from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFrame, QGraphicsItem, QGraphicsPathItem, QGraphicsScene, QGraphicsView,
     QGridLayout, QHBoxLayout, QLabel, QLayout, QPushButton,
@@ -31,6 +29,9 @@ class _OnboardingVideo(QGraphicsView):
     """Composite Qt video into the rounded dialog with its other widgets."""
 
     def __init__(self, filename, height):
+        from PySide6.QtMultimedia import QMediaPlayer
+        from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
+
         super().__init__()
         self.setFixedHeight(height)
         self.setFrameShape(QFrame.Shape.NoFrame)

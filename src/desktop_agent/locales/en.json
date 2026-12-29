@@ -679,5 +679,19 @@
   "Retry": "Retry",
   "Installer exit code: {code}.\\nSetup log: {log}": "Installer exit code: {code}.\\nSetup log: {log}",
   "Munshi is installed": "Munshi is installed",
-  "Open Munshi to get started. You can also find it in the Start menu.": "Open Munshi to get started. You can also find it in the Start menu."
+  "Open Munshi to get started. You can also find it in the Start menu.": "Open Munshi to get started. You can also find it in the Start menu.",
+  "Desktop": "Desktop",
+  "Documents": "Documents",
+  "Downloads": "Downloads",
+  "Music": "Music",
+  "Pictures": "Pictures",
+  "Videos": "Videos",
+  "Opening {application}.": "Opening {application}.",
+  "Opened {folder}.": "Opened {folder}.",
+  "Switched to {window}.": "Switched to {window}.",
+  "Scrolled up.": "Scrolled up.",
+  "Scrolled down.": "Scrolled down.",
+  "Activated {control}.": "Activated {control}.",
+  "Which app should I open?": "Which app should I open?",
+  "Move the pointer over the window you want to scroll, then try again.": "Move the pointer over the window you want to scroll, then try again."
 }

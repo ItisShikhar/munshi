@@ -217,6 +217,17 @@ class WindowsApplicationCatalog:
         "| ConvertTo-Json -Depth 4 -Compress"
     )
     _GENERIC_NAME_PREFIXES = frozenset({"microsoft", "windows"})
+    _AFTER_EFFECTS_NAMES = frozenset({
+        "after effect", "after effects", "adobe after effect", "adobe after effects",
+    })
+    _PAINT_NAMES = frozenset({
+        "paint", "ms paint", "ms-paint", "mspaint", "microsoft paint", "windows paint",
+        "पेंट", "एमएस पेंट", "एम एस पेंट", "माइक्रोसॉफ्ट पेंट", "ペイント", "그림판",
+    })
+    _AFTER_EFFECTS_LABEL = re.compile(
+        r"(?:adobe )?after effects(?: (?:cc|cs\d+|\d+(?:\.\d+)*|x64|64-bit|\(x64\)|\(64-bit\)))*"
+    )
+    _PAINT_APP_ID = "microsoft.paint_8wekyb3d8bbwe!app"
 
     def __init__(
         self,
@@ -234,6 +245,7 @@ class WindowsApplicationCatalog:
         self._query_timeout_seconds = query_timeout_seconds
         self._applications: dict[str, WindowsApplication] = {}
         self._aliases: dict[str, set[str]] = defaultdict(set)
+        self._launch_mentions: re.Pattern[str] | None = None
         self._unresolved: list[ApplicationLaunchTarget] = []
         self._start_app_count = 0
         self._start_menu_shortcut_count = 0
@@ -339,9 +351,65 @@ class WindowsApplicationCatalog:
             return "partial"
         return "available"
 
+    def _product_matches(self, normalized: str) -> tuple[WindowsApplication, ...] | None:
+        """Resolve common spoken names using product identity and the installed catalog."""
+        if normalized in self._PAINT_NAMES:
+            return tuple(
+                app for app in self._applications.values()
+                if any(
+                    target.app_id.casefold() == self._PAINT_APP_ID
+                    or ntpath.basename(target.destination).casefold() == "mspaint.exe"
+                    for target in app.targets
+                )
+            )
+        if normalized in self._AFTER_EFFECTS_NAMES:
+            return tuple(
+                app for app in self._applications.values()
+                if any(
+                    self._AFTER_EFFECTS_LABEL.fullmatch(self._normalize_name(target.name))
+                    and ntpath.basename(target.destination or target.app_id).casefold() == "afterfx.exe"
+                    for target in app.targets
+                )
+            )
+        return None
+
+    def ambiguous_product_names(self, reference: str) -> tuple[str, ...]:
+        matches = self._product_matches(self._normalize_name(reference))
+        return tuple(app.name for app in matches) if matches and len(matches) > 1 else ()
+
+    def find_launch_mention(self, text: str) -> tuple[str, str] | None:
+        """Find one exact catalog name and return the text around that name."""
+        if self._launch_mentions is None:
+            names = self._aliases.keys() | self._PAINT_NAMES | self._AFTER_EFFECTS_NAMES
+            alternatives = "|".join(re.escape(name) for name in sorted(names, key=lambda name: (-len(name), name)))
+            # Japanese and Korean particles can adjoin the name without spaces.
+            word = r"[^\W\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3]"
+            self._launch_mentions = re.compile(rf"(?<!{word})(?:{alternatives})(?!{word})")
+        normalized = self._normalize_name(text)
+        mentions = self._launch_mentions.finditer(normalized)
+        match = next(mentions, None)
+        if match is None or next(mentions, None) is not None:
+            return None
+        reference = match.group()
+        if self.resolve_launch_name(reference) is None:
+            return None
+        return reference, f"{normalized[:match.start()]} {normalized[match.end():]}"
+
+    def resolve_launch_name(self, application_name: str) -> WindowsApplication | None:
+        """Match a complete display name or a known alias with a unique identity."""
+        normalized = self._normalize_name(application_name)
+        products = self._product_matches(normalized)
+        if products is not None:
+            return products[0] if len(products) == 1 else None
+        matches = self._aliases.get(normalized, ())
+        return self._applications[next(iter(matches))] if len(matches) == 1 else None
+
     def resolve(self, application_name: str) -> WindowsApplication | None:
         """Resolve an exact display name or an unambiguous Windows/Microsoft prefix alias."""
         normalized = self._normalize_name(application_name)
+        products = self._product_matches(normalized)
+        if products is not None:
+            return products[0] if len(products) == 1 else None
         exact = self._applications.get(normalized)
         if exact is not None:
             return exact
@@ -361,6 +429,9 @@ class WindowsApplicationCatalog:
 
     def has_ambiguous_name(self, application_name: str) -> bool:
         normalized = self._normalize_name(application_name)
+        products = self._product_matches(normalized)
+        if products is not None:
+            return len(products) > 1
         if normalized in self._applications:
             return False
         key = self._alias_key(normalized)
@@ -511,6 +582,7 @@ class WindowsApplicationCatalog:
                 for alias in (app.name, *app.aliases):
                     self._aliases[self._normalize_name(alias)].add(key)
         self._applications = dict(sorted(self._applications.items()))
+        self._launch_mentions = None
 
     @staticmethod
     def revalidate(entry: ApplicationLaunchTarget) -> str:

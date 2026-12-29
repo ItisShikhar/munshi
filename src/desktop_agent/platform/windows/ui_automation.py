@@ -2,11 +2,13 @@
 
 import ctypes
 import os
+import re
 import time
+import unicodedata
 from contextlib import contextmanager
 from hashlib import sha256
 
-from desktop_agent.application.usage_context import request_id_context
+from desktop_agent.application.usage_context import check_request_cancelled, request_id_context
 from desktop_agent.domain.desktop_action import ControlTarget, DesktopObservation, WindowObservation
 
 
@@ -46,12 +48,49 @@ def focused_uia_control():
     return UIAWrapper(UIAElementInfo(element))
 
 
+def _control_label(value: str) -> tuple[str, ...]:
+    """Normalize UIA display labels and identifiers without fuzzy substring matches."""
+    text = unicodedata.normalize("NFKC", value)
+    text = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text)
+    text = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", " ", text)
+    words = re.findall(r"[^\W_]+", text.casefold())
+    if len(words) > 1 and words[-1] in {"button", "control"}:
+        words.pop()
+    aliases = {"expand": "open", "collapse": "close"}
+    return tuple(aliases.get(word, word) for word in words)
+
+
+def _opening_control_label(words: tuple[str, ...]) -> tuple[str, ...]:
+    if words[:1] == ("open",):
+        words = words[1:]
+    if len(words) > 1 and words[-1] in {"menu", "pane", "panel"}:
+        words = words[:-1]
+    return words
+
+
+def _control_label_rank(label: tuple[str, ...], name: str, automation_id: str) -> int:
+    actual = _control_label(name)
+    if actual == label:
+        return 3
+    if (label[:1] == ("open",) or actual[:1] == ("open",)) and actual:
+        destination = _opening_control_label(label)
+        if destination and _opening_control_label(actual) == destination:
+            return 2
+    if not ({"close", "hide", "disable", "remove", "delete"} & set(actual)):
+        if _control_label(automation_id) == label:
+            return 1
+    return 0
+
+
 class WindowsUIAutomation:
     """Read bounded UIA descendants and invoke a freshly validated control."""
 
     _MAX_CONTROLS = 300
     _MAX_NODES_TO_INSPECT = 1_800
     _MAX_LABEL_LENGTH = 160
+    _ACTIONABLE_ROLES = frozenset(
+        {"Button", "MenuItem", "TabItem", "CheckBox", "RadioButton", "ListItem", "Hyperlink"}
+    )
 
     def document_snapshot(self, identity: tuple[int, int], limit: int) -> tuple[tuple[int, ...], str]:
         """Read one unambiguous accessible document without activating its window."""
@@ -547,7 +586,245 @@ class WindowsUIAutomation:
         except Exception:
             return False
 
-    def observe_foreground(self, identity: tuple[int, int] | None = None) -> WindowObservation:
+    def _window_control_processes(self, identity: tuple[int, int]) -> set[int]:
+        """Include processes hosting native child windows inside the verified frame."""
+        import win32gui
+        import win32process
+
+        handle, pid = identity
+        processes = {pid}
+
+        def add_child(child, _):
+            try:
+                _, child_pid = win32process.GetWindowThreadProcessId(child)
+                if child_pid:
+                    processes.add(child_pid)
+            except OSError:
+                pass
+            return True
+
+        try:
+            win32gui.EnumChildWindows(handle, add_child, None)
+        except Exception:
+            # The window might have closed or have no enumerable native children.
+            pass
+        return processes
+
+    def find_named_control(self, identity: tuple[int, int], label: str) -> ControlTarget | None:
+        """Resolve a unique visible control within the verified UIA window."""
+        from pywinauto.controls.uiawrapper import UIAWrapper
+        from pywinauto.uia_defines import IUIA
+        from pywinauto.uia_element_info import UIAElementInfo
+
+        handle, pid = identity
+        label_key = _control_label(label)
+        if not label_key or self._process_id_for_window(handle) != pid:
+            return None
+        check_request_cancelled()
+        uia = IUIA()
+        root = UIAElementInfo(handle)
+        condition = uia.iuia.CreatePropertyConditionEx(uia.UIA_dll.UIA_NamePropertyId, label, 1)
+        processes = self._window_control_processes(identity)
+
+        def candidates(elements, *, exact=False):
+            for element in elements:
+                check_request_cancelled()
+                if element.process_id not in processes or element.control_type not in self._ACTIONABLE_ROLES:
+                    continue
+                name = str(element.name or "").strip()[: self._MAX_LABEL_LENGTH]
+                automation_id = str(element.automation_id or "")[: self._MAX_LABEL_LENGTH]
+                rank = 4 if exact else _control_label_rank(label_key, name, automation_id)
+                if rank == 0:
+                    continue
+                wrapper = UIAWrapper(element)
+                if not wrapper.is_visible():
+                    continue
+                bounds = self._rectangle(wrapper.rectangle())
+                if bounds[0] >= bounds[2] or bounds[1] >= bounds[3]:
+                    continue
+                role = str(element.control_type)
+                yield rank, wrapper, ControlTarget(
+                    self._target_id(handle, pid, name, role, automation_id, bounds),
+                    name, role, automation_id, wrapper.is_enabled(), bounds, process_id=element.process_id,
+                )
+
+        def exact_candidates():
+            matches = root.element.FindAll(uia.tree_scope["descendants"], condition)
+            if matches.Length > 32:
+                return None
+            return list(candidates(
+                (UIAElementInfo(matches.GetElement(i)) for i in range(matches.Length)), exact=True,
+            ))
+
+        def lookup_candidates():
+            matches = exact_candidates()
+            if matches is None or matches:
+                return matches
+            process_filter = {"process": pid} if processes == {pid} else {}
+            elements = root.descendants(cache_enable=True, **process_filter)
+            if len(elements) > self._MAX_NODES_TO_INSPECT:
+                return None
+            return list(candidates(elements))
+
+        matches = lookup_candidates()
+        if matches == []:
+            def control_tree_ready():
+                nonlocal matches
+                if self._process_id_for_window(handle) != pid:
+                    matches = None
+                else:
+                    processes.update(self._window_control_processes(identity))
+                    matches = lookup_candidates()
+                return matches != []
+
+            self._wait_for_accessibility_change(
+                identity, control_tree_ready, timeout=0.4, check=check_request_cancelled,
+            )
+        if not matches or self._process_id_for_window(handle) != pid:
+            return None
+        best_rank = max(rank for rank, _, _ in matches)
+        best = [(wrapper, target) for rank, wrapper, target in matches if rank == best_rank]
+        if len(best) != 1 or not best[0][1].enabled:
+            return None
+        wrapper, target = best[0]
+        self._current_controls[target.target_id] = (wrapper, target, identity)
+        return target
+
+    def invoke_named_control(self, identity: tuple[int, int], label: str) -> bool:
+        """Return False before dispatch when there is no safe native Invoke target."""
+        if self.foreground_identity() != identity:
+            return False
+        try:
+            target = self.find_named_control(identity, label)
+            if target is None:
+                return False
+            wrapper = self._current_controls[target.target_id][0]
+            if wrapper.iface_invoke is None:
+                return False
+            left, top, right, bottom = target.rectangle
+            point = ((left + right) // 2, (top + bottom) // 2)
+            if not self.surface_owns_point(identity, point) or not self.target_at_point(target.target_id, point):
+                return False
+        except Exception:
+            # Native observation can be unavailable even for a usable visual target.
+            return False
+
+        def revalidate():
+            latest = self.find_named_control(identity, label)
+            if (
+                latest is None or latest.target_id != target.target_id
+                or not self.surface_owns_point(identity, point)
+                or not self.target_at_point(target.target_id, point)
+            ):
+                raise RuntimeError("accessible_control_changed_after_approval")
+
+        self.invoke_target(target.target_id, identity, validate_after_approval=revalidate)
+        return True
+
+    def wait_for_control(self, identity, name, *, present, timeout, check):
+        """Wake on Windows accessibility events and confirm the predicate with UIA."""
+        wanted = " ".join(name.casefold().split())
+
+        def matches_expected_state():
+            observation = self.observe_foreground(identity)
+            if (observation.handle, observation.process_id) != identity:
+                raise RuntimeError("control_wait_window_changed")
+            matches = any(
+                (control.enabled or not present)
+                and " ".join(control.name.casefold().split()) == wanted
+                for control in observation.controls
+            )
+            return matches == present
+
+        return self._wait_for_accessibility_change(
+            identity, matches_expected_state, timeout=timeout, check=check,
+        )
+
+    def _wait_for_accessibility_change(self, identity, probe, *, timeout, check):
+        """Wake the local probe on relevant events, with a poll for silent providers."""
+        from ctypes import wintypes
+        import win32gui
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        callback_type = ctypes.WINFUNCTYPE(
+            None, wintypes.HANDLE, wintypes.DWORD, wintypes.HWND,
+            wintypes.LONG, wintypes.LONG, wintypes.DWORD, wintypes.DWORD,
+        )
+        install = user32.SetWinEventHook
+        install.argtypes = (
+            wintypes.DWORD, wintypes.DWORD, wintypes.HMODULE, callback_type,
+            wintypes.DWORD, wintypes.DWORD, wintypes.DWORD,
+        )
+        install.restype = wintypes.HANDLE
+        remove = user32.UnhookWinEvent
+        remove.argtypes = (wintypes.HANDLE,)
+        remove.restype = wintypes.BOOL
+        dirty = True
+
+        @callback_type
+        def changed(_hook, _event, handle, _object, _child, _thread, _timestamp):
+            nonlocal dirty
+            if handle and (handle == identity[0] or win32gui.GetAncestor(handle, 2) == identity[0]):
+                dirty = True
+
+        # Object creation, show/hide, state, name, and value accessibility events.
+        hooks = [
+            install(0x8000, 0x800E, None, changed, pid, 0, 0)
+            for pid in self._window_control_processes(identity)
+        ]
+        deadline = time.monotonic() + timeout
+        next_poll = 0.0
+        try:
+            while True:
+                check()
+                win32gui.PumpWaitingMessages()
+                now = time.monotonic()
+                if dirty or now >= next_poll or now >= deadline:
+                    dirty = False
+                    if probe():
+                        return True
+                    next_poll = time.monotonic() + 0.4
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                time.sleep(min(0.025, remaining))
+        finally:
+            for hook in hooks:
+                if hook:
+                    remove(hook)
+
+    def observe_control_tree(self, identity: tuple[int, int], label: str):
+        """Return a bounded projection of visible, actionable controls in this window."""
+        observation = self.observe_foreground(identity, control_tree_only=True)
+        wanted = set(_control_label(label))
+
+        def relevance(control):
+            words = set(_control_label(control.name)) | set(_control_label(control.automation_id))
+            return len(words & wanted)
+
+        enabled = [control for control in observation.controls if control.enabled]
+        ordered = sorted(enabled, key=relevance, reverse=True)[:64]
+        result = []
+        for control in ordered:
+            check_request_cancelled()
+            group = ""
+            try:
+                parent = self._current_controls[control.target_id][0].element_info.parent
+                for _ in range(4):
+                    if parent is None or parent.process_id != control.process_id:
+                        break
+                    if parent.control_type in {"Group", "Pane", "ToolBar", "Menu", "List"} and parent.name:
+                        group = str(parent.name)[:80]
+                        break
+                    parent = parent.parent
+            except Exception:
+                pass
+            result.append((control, group))
+        return result
+
+    def observe_foreground(
+        self, identity: tuple[int, int] | None = None, *, control_tree_only: bool = False,
+    ) -> WindowObservation:
         """Return a fresh snapshot of the foreground window and its named controls."""
         if os.name != "nt":
             raise RuntimeError("Desktop actions are supported only on Windows.")
@@ -584,7 +861,10 @@ class WindowsUIAutomation:
             rectangle = self._rectangle(self._timed("window_rectangle", window.rectangle))
         controls: list[ControlTarget] = []
         descendants = iter(_foreground_descendants(window))
+        processes = self._window_control_processes((handle, int(process_id.value))) if control_tree_only else None
         for index in range(self._MAX_NODES_TO_INSPECT):
+            if control_tree_only:
+                check_request_cancelled()
             try:
                 control = self._timed(
                     "next_descendant", lambda: next(descendants), node_index=index
@@ -595,6 +875,10 @@ class WindowsUIAutomation:
                 break
             try:
                 element = control.element_info
+                if processes is not None and (
+                    element.process_id not in processes or element.control_type not in self._ACTIONABLE_ROLES
+                ):
+                    continue
                 name = str(
                     self._timed("element_name", lambda element=element: element.name, node_index=index) or ""
                 ).strip()[: self._MAX_LABEL_LENGTH]
@@ -605,7 +889,7 @@ class WindowsUIAutomation:
                     or ""
                 ).strip()
                 if (
-                    not name
+                    (not name and not control_tree_only)
                     or not control_type
                     or not self._timed("is_visible", control.is_visible, node_index=index)
                 ):
@@ -629,7 +913,7 @@ class WindowsUIAutomation:
                 except Exception:
                     focused = False
                 current_value = None
-                if focused and control_type in {"Edit", "ComboBox"}:
+                if not control_tree_only and focused and control_type in {"Edit", "ComboBox"}:
                     try:
                         value = self._timed(
                             "current_value",
@@ -658,6 +942,7 @@ class WindowsUIAutomation:
                         rectangle=bounds,
                         focused=focused,
                         current_value=current_value,
+                        process_id=element.process_id if control_tree_only else None,
                     )
                 )
                 self._current_controls[target_id] = (
@@ -880,6 +1165,8 @@ class WindowsUIAutomation:
         self,
         target_id: str,
         expected_foreground_identity: tuple[int, int],
+        *,
+        validate_after_approval=None,
     ) -> None:
         """Invoke one control from the latest snapshot without moving the mouse."""
         callback = getattr(self, "_action_approval", None)
@@ -912,6 +1199,16 @@ class WindowsUIAutomation:
         )
         if current_id != target_id:
             raise RuntimeError("The UI Automation target changed before invocation.")
+        if validate_after_approval is not None:
+            from desktop_agent.application.request_steering import check_for_steering
+            from desktop_agent.application.usage_context import check_request_cancelled
+
+            check_request_cancelled()
+            check_for_steering()
+            validate_after_approval()
+            if self.foreground_identity() != expected_foreground_identity:
+                raise RuntimeError("The foreground app changed before invoking the control.")
+            control = self._current_controls[target_id][0]
         control.invoke()
 
     def target_at_point(self, target_id: str, point: tuple[int, int]) -> bool:
@@ -1117,6 +1414,14 @@ class WindowsUIAutomation:
             point = ((left + right) // 2, (top + bottom) // 2)
             if not self.target_at_point(target_id, point):
                 return "target_obscured_at_click_point"
+            if target.process_id is not None and (
+                target.process_id != element.process_id
+                or (
+                    target.process_id != window_identity[1]
+                    and not self.uia_element_belongs_to_window_at_point(point, window_identity, target.process_id)
+                )
+            ):
+                return "target_window_changed"
             if self.foreground_identity() != expected_foreground_identity:
                 return "foreground_changed"
             return None

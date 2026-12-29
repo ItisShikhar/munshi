@@ -53,6 +53,15 @@ if not use_uiaccess:
         if Path(path).is_file() and '/mascot_exports/' not in path and '/installer/' not in path
     ]
 
+# Intent weights are downloaded separately and explicitly packaged.
+intent_assets = Path('src/desktop_agent/assets/models/local_intent')
+for asset in ('encoder.onnx', 'tokenizer.json', 'intent_head.npz', 'benchmark.json'):
+    source = intent_assets / asset
+    if not source.is_file():
+        raise RuntimeError(f'Missing local intent asset: {source}')
+    if not use_uiaccess:
+        assets.append((str(source), 'desktop_agent/assets/models/local_intent'))
+
 a = Analysis(
     [entry],
     pathex=['src'],

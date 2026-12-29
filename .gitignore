@@ -27,3 +27,6 @@ settings.local.json
 /src/desktop_agent/assets/models/dekho_ui_clip_v1.onnx
 /src/desktop_agent/assets/models/dekho-ui-clip-v1-labels.npz
 /src/desktop_agent/assets/models/dekho_ui_clip_v1_labels.npz
+
+# Local intent model checkpoint, packaged explicitly by the installer build
+/src/desktop_agent/assets/models/local_intent/

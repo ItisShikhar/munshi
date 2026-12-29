@@ -1,4 +1,4 @@
-"""Persist unsent requests and composer drafts on a clean shutdown."""
+"""Persist queued requests and the main chat draft."""
 
 import base64
 import json
@@ -10,7 +10,7 @@ from desktop_agent.domain.screen_capture import CapturedScreen
 from desktop_agent.domain.voice_request import PointerWindowContext
 
 
-def save_pending(path, controller, response, quick):
+def save_pending(path, controller, response):
     items = []
     for ident, text in controller._queued_text_requests:
         selection = controller._queued_selections.get(ident)
@@ -26,15 +26,17 @@ def save_pending(path, controller, response, quick):
             entry["selection"] = {"rectangle": rectangle, "window": asdict(window),
                                   "context": context, "images": records}
         items.append(entry)
-    payload = json.dumps({"queue": items, "chat_draft": response.request_input.toPlainText(),
-                          "floating_draft": quick.editor.toPlainText()}, ensure_ascii=False)
+    payload = json.dumps(
+        {"queue": items, "chat_draft": response.request_input.toPlainText()},
+        ensure_ascii=False,
+    )
     with closing(sqlite3.connect(path)) as db:
         with db:
             db.execute("CREATE TABLE IF NOT EXISTS pending_state (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL)")
             db.execute("INSERT OR REPLACE INTO pending_state (id, payload) VALUES (1, ?)", (payload,))
 
 
-def load_pending(path, controller, response, quick):
+def load_pending(path, controller, response):
     if not path.exists():
         return
     with closing(sqlite3.connect(path)) as db:
@@ -66,5 +68,4 @@ def load_pending(path, controller, response, quick):
     controller._floating_text_ids = floating
     controller._auto_run_queue = False
     response.request_input.setPlainText(payload["chat_draft"])
-    quick.editor.setPlainText(payload["floating_draft"])
     controller._sync_request_ui()

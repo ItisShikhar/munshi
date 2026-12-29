@@ -215,6 +215,10 @@ class ConditionalPlanExecutor:
             for source_step, _path in references:
                 if source_step == step.step_id or source_step not in dominators[step.step_id]:
                     raise ConditionalPlanError("plan_result_reference_not_available")
+            if step.tool_name == "recognize_window_text" and not (
+                step.arguments.get("query") or step.arguments.get("queries")
+            ):
+                raise ConditionalPlanError("ocr_query_required")
             if not references:
                 definition = registry.get_definition(step.tool_name)
                 if definition is None:

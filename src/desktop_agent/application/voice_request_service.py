@@ -85,7 +85,23 @@ class VoiceRequestService:
             capture_pointer_window(self._desktop_action_handler) if callable(capture_pointer_window) else None,
         )
 
-    def prepare(self) -> VoiceRequestProfile:
+    def _resolve_local_command(self, text: str, *, warm_only: bool = False):
+        from desktop_agent.application.local_intent import predict_local_intent
+
+        semantic = getattr(type(self._desktop_action_handler), "resolve_predicted_launch", None)
+        if callable(semantic):
+            command = semantic(
+                self._desktop_action_handler, text, predict_local_intent(text, warm_only=warm_only),
+            )
+            if command is not None:
+                return command
+        resolve = getattr(type(self._desktop_action_handler), "resolve_explicit_local_command", None)
+        return resolve(self._desktop_action_handler, text) if callable(resolve) else None
+
+    def can_dispatch_local_text(self, text: str) -> bool:
+        return self._resolve_local_command(text, warm_only=True) is not None
+
+    def prepare(self, *, local_text: bool = False) -> VoiceRequestProfile:
         """Validate provider, key, and model capabilities before a request starts."""
         settings = self._settings_repository.load()
         provider = settings.selected_provider
@@ -95,22 +111,23 @@ class VoiceRequestService:
             )
 
         model_id = settings.model_for(provider)
-        if not model_id:
-            raise VoiceRequestError(
-                f"Choose a {provider.display_name} chat model in Settings first."
-            )
+        if not local_text:
+            if not model_id:
+                raise VoiceRequestError(
+                    f"Choose a {provider.display_name} chat model in Settings first."
+                )
 
-        try:
-            api_key = self._secret_store.get(provider)
-        except SettingsError:
-            raise VoiceRequestError(
-                "Windows secure storage is unavailable. Munshi cannot use the saved key."
-            ) from None
-        if not api_key:
-            raise VoiceRequestError(f"Save an {provider.display_name} API key in Settings first.")
+            try:
+                api_key = self._secret_store.get(provider)
+            except SettingsError:
+                raise VoiceRequestError(
+                    "Windows secure storage is unavailable. Munshi cannot use the saved key."
+                ) from None
+            if not api_key:
+                raise VoiceRequestError(f"Save an {provider.display_name} API key in Settings first.")
 
-        if provider not in self._transcribers:
-            raise VoiceRequestError(f"{provider.display_name} audio transcription is unavailable.")
+            if provider not in self._transcribers:
+                raise VoiceRequestError(f"{provider.display_name} audio transcription is unavailable.")
 
         target = self.capture_request_target()
         return VoiceRequestProfile(
@@ -223,10 +240,14 @@ class VoiceRequestService:
             except HistoryStorageError:
                 conversation_id = None
                 history_error = "Could not load or save conversation history."
+        local_command = None
+        if transcript is not None and profile.selected_region is None and profile.selected_evidence is None:
+            local_command = self._resolve_local_command(transcript)
+        local_text = local_command is not None
         wait_for_catalog = getattr(
             type(self._desktop_action_handler), "wait_for_application_catalog", None
         )
-        if callable(wait_for_catalog):
+        if not local_text and callable(wait_for_catalog):
             wait_for_catalog(self._desktop_action_handler, self._cancel_requested)
         settings: AppSettings = self._settings_repository.load()
         if (
@@ -243,16 +264,18 @@ class VoiceRequestService:
                 "Provider settings changed during the request. Use your activation gesture to retry."
             )
 
-        try:
-            api_key = self._secret_store.get(profile.provider)
-        except SettingsError:
-            raise VoiceRequestError(
-                "Windows secure storage is unavailable. Munshi cannot use the saved key."
-            ) from None
-        if not api_key:
-            raise VoiceRequestError(
-                f"The {profile.provider.display_name} key is missing. Add it in Settings."
-            )
+        api_key = ""
+        if not local_text:
+            try:
+                api_key = self._secret_store.get(profile.provider)
+            except SettingsError:
+                raise VoiceRequestError(
+                    "Windows secure storage is unavailable. Munshi cannot use the saved key."
+                ) from None
+            if not api_key:
+                raise VoiceRequestError(
+                    f"The {profile.provider.display_name} key is missing. Add it in Settings."
+                )
 
         voice_provider = profile.transcription_provider or profile.provider
         voice_key = api_key
@@ -264,7 +287,7 @@ class VoiceRequestService:
             if not voice_key:
                 raise VoiceRequestError(f"Save an {voice_provider.display_name} API key in Settings first.")
 
-        transcriber = self._transcribers[voice_provider]
+        transcriber = None if local_text else self._transcribers[voice_provider]
         transcription_model = profile.transcription_model
         if live_transcript is not None:
             class CompletedLiveTranscriber:
@@ -320,6 +343,7 @@ class VoiceRequestService:
                 screenshot_foreground_retry_count=profile.screenshot_foreground_retry_count,
                 cancel_requested=self._cancel_requested,
                 conversation_router=self._conversation_router,
+                **({"local_command": local_command} if local_command is not None else {}),
                 **({"conversation_history": previous_turns} if previous_turns else {}),
                 **({"steering_inbox": self._steering_inbox} if self._steering_inbox else {}),
             )
@@ -336,7 +360,7 @@ class VoiceRequestService:
                 if callable(factory):
                     from desktop_agent.application.window_tool_session import window_tool_session
 
-                    session = factory(self._desktop_action_handler)
+                    session = factory(self._desktop_action_handler, api_key=api_key, model_id=profile.model_id)
                     if profile.selected_region is not None and profile.pointer_window is not None:
                         session.selected_capture_window = profile.pointer_window.identity
                     session_token = window_tool_session.set(session)

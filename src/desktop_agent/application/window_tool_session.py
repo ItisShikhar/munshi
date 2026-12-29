@@ -1,5 +1,6 @@
 """Window references valid only within one desktop request."""
 
+from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
@@ -19,6 +20,8 @@ class WindowToolSession:
     planner_tool_groups: dict[str, str] = field(default_factory=dict)
     document_snapshots: dict[str, object] = field(default_factory=dict)
     extracted_information: dict[str, dict[str, str]] = field(default_factory=dict)
+    select_accessible_control: Callable[[str, list[dict[str, str]]], str | None] | None = None
+    accessible_selection_attempts: set[tuple[tuple[int, int], str]] = field(default_factory=set)
 
     def remember_information(self, entries):
         """Keep task facts across screen changes until this request ends."""

@@ -80,6 +80,7 @@ from desktop_agent.domain.screen_capture import (
     VisualImageContext,
     VisualTargetProposal,
 )
+from desktop_agent.domain.voice_request import explicit_click_label
 from desktop_agent.i18n import PRODUCT_NAME, translate
 from desktop_agent.infrastructure.prompt_templates import render_prompt_section
 
@@ -1161,6 +1162,7 @@ class ScreenshotActionGrounder:
         playback_outcome_reassessments = 0
         previous_action_was_playback = False
         playback_recovery_count = 0
+        playback_check_pending = False
         last_playback_pointer: PreviousPointerAction | None = None
         changed_interface_retry_count = 0
         previous_action_screens: tuple[CapturedScreen, ...] = ()
@@ -1266,7 +1268,8 @@ class ScreenshotActionGrounder:
                     surface = tracker.resolve()
                     if surface is not None:
                         current_identity = surface
-                if previous_action_was_playback and self._local_media_verifier:
+                if playback_check_pending and self._local_media_verifier:
+                    playback_check_pending = False
                     started = time.perf_counter()
                     try:
                         if hasattr(self._local_media_verifier, "verify"):
@@ -1297,6 +1300,7 @@ class ScreenshotActionGrounder:
                                     **options,
                                     audio_observer=self._process_audio_observer,
                                     process_id=current_identity[1] if current_identity else None,
+                                    check_interruption=check_request_cancelled,
                                 )
                                 if plan.allow_media_playback and plan.playback_is_complete_goal
                                 else {
@@ -1311,6 +1315,8 @@ class ScreenshotActionGrounder:
                                 else "unavailable",
                                 "reason": "legacy_verifier",
                             }
+                    except UserInterruptedPointerMove:
+                        raise
                     except Exception as exc:
                         result = {"status": "unavailable", "reason": type(exc).__name__}
                     confirmed = result["status"] == "confirmed"
@@ -1333,6 +1339,10 @@ class ScreenshotActionGrounder:
                     )
                     if confirmed:
                         return plan.success_message or "Playback confirmed.", None
+                    completed_steps.append(
+                        "Automatic media-session verification could not confirm the last playback action. "
+                        "Use current page evidence rather than repeating a lengthy media-session wait."
+                    )
                 compare_previous = compare_previous_next
                 compare_previous_next = False
                 allow_local_sequences = local_tool_calls_used < local_tool_call_limit
@@ -1881,6 +1891,7 @@ class ScreenshotActionGrounder:
                     if context.playback_dispatched_in_sequence:
                         media_playback_dispatched = True
                         previous_action_was_playback = context.last_action_playback
+                        playback_check_pending = context.last_action_playback
                         previous_action_screens = screens
                         previous_action_point = context.point
                         if (
@@ -2620,6 +2631,7 @@ class ScreenshotActionGrounder:
                         window_bounds=decision.target_bounds,
                     )
                     if previous_action_was_playback:
+                        playback_check_pending = True
                         last_playback_pointer = previous_pointer
                     if changed_interface_retry and proposal.action_kind in {
                         "click",
@@ -2853,6 +2865,7 @@ class ScreenshotActionGrounder:
                     if proposal.risk is ActionRisk.MEDIA_PLAYBACK:
                         media_playback_dispatched = True
                         previous_action_was_playback = True
+                        playback_check_pending = True
                 previous_action_screens = screens
                 previous_action_point = point
                 last_action_summary = f"Hovered {proposal.description!r} and sent {followup}."
@@ -3504,7 +3517,7 @@ class ScreenshotActionGrounder:
             elements.append(row)
         return replace(screen_map, elements=tuple(elements))
 
-    def _observe_screen_text(self, screens, goal, request_id, step_number, *, hover_point=None):
+    def _observe_screen_text(self, screens, goal, request_id, step_number, *, hover_point=None, prefer_text_label=None):
         started = time.perf_counter()
         text_limit = (
             self._screen_map_text_limit_provider() if self._screen_map_text_limit_provider else 256
@@ -3521,6 +3534,7 @@ class ScreenshotActionGrounder:
                 icon_region=self._screen_icon_region(screen, hover_point),
                 record=record,
                 observer=self._observer,
+                prefer_text_label=prefer_text_label,
             )
 
         if len(screens) > 1:
@@ -4104,6 +4118,11 @@ class ScreenshotActionGrounder:
                     screen_goal,
                     request_id,
                     step_number,
+                    prefer_text_label=(
+                        explicit_click_label(transcript)
+                        if plan.intent is RequestIntent.CLICK and not rejected_text_targets
+                        else None
+                    ),
                     hover_point=(
                         previous_pointer.point
                         if hovered_target

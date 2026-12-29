@@ -327,7 +327,14 @@ def main(*, require_elevation: bool = True) -> int:
         ),
     )
     from desktop_agent.application.local_model_warmup import warm_local_models
+    from desktop_agent.application.local_intent import predict_local_intent
 
+    Thread(
+        target=predict_local_intent,
+        args=("warmup",),
+        name="local-intent-warmup",
+        daemon=True,
+    ).start()
     window.set_model_warmup_status("loading", "")
     Thread(
         target=warm_local_models,
@@ -485,7 +492,7 @@ def main(*, require_elevation: bool = True) -> int:
     pending_path = settings_file_path().parent / "pending_requests.sqlite3"
     pending_restored = True
     try:
-        load_pending(pending_path, request_controller, response_window, quick_input)
+        load_pending(pending_path, request_controller, response_window)
     except Exception:
         pending_restored = False
         logging.getLogger(__name__).exception("Could not restore pending requests")
@@ -497,21 +504,20 @@ def main(*, require_elevation: bool = True) -> int:
         if not pending_restored:
             return
         try:
-            save_pending(pending_path, request_controller, response_window, quick_input)
+            save_pending(pending_path, request_controller, response_window)
         except Exception:
             logging.getLogger(__name__).exception("Could not save pending requests")
 
     pending_timer.timeout.connect(persist_pending)
     request_controller.pending_changed.connect(lambda: pending_timer.start(0))
     response_window.request_input.textChanged.connect(lambda: pending_timer.start(0))
-    quick_input.editor.textChanged.connect(lambda: pending_timer.start(0))
 
     def save_pending_on_exit():
         try:
             if not pending_restored:
                 raise RuntimeError("Pending state could not be restored")
             pending_timer.stop()
-            save_pending(pending_path, request_controller, response_window, quick_input)
+            save_pending(pending_path, request_controller, response_window)
             return window.close()
         except Exception:
             logging.getLogger(__name__).exception("Could not save pending requests")

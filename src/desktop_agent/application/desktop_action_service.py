@@ -35,7 +35,9 @@ from desktop_agent.application.tool_registry import (
     ToolCapabilityUnavailable,
     ToolDefinition,
     ToolRegistry,
+    register_accessible_control_lookup,
     register_change_wait,
+    register_control_wait,
     register_desktop_item_pointer,
     register_display_inspection,
     register_keyboard_actions,
@@ -65,7 +67,10 @@ from desktop_agent.domain.screen_capture import (
     MIN_VISUAL_TARGET_CONFIDENCE,
     CapturedScreen,
 )
-from desktop_agent.domain.voice_request import PointerWindowContext
+from desktop_agent.domain.voice_request import (
+    LocalDesktopCommand, PointerWindowContext, explicit_click_label, explicit_local_command,
+    is_single_launch_context,
+)
 from desktop_agent.i18n import translate
 
 
@@ -155,7 +160,9 @@ class DesktopActionService:
         register_region_inspection(self._tool_registry, screen_capture)
         register_window_inspection(self._tool_registry, screen_capture)
         register_display_inspection(self._tool_registry, screen_capture)
-        register_change_wait(self._tool_registry)
+        register_change_wait(self._tool_registry, screen_capture)
+        register_control_wait(self._tool_registry, observer)
+        register_accessible_control_lookup(self._tool_registry, observer)
         from desktop_agent.application.tool_registry import register_bounded_wait
 
         register_bounded_wait(self._tool_registry)
@@ -274,6 +281,83 @@ class DesktopActionService:
 
     def set_companion_activity_callback(self, callback) -> None:
         self._companion_activity_callback = callback
+
+    def resolve_predicted_launch(self, text: str, prediction) -> LocalDesktopCommand | None:
+        if prediction is None or prediction.intent != "open_app" or not prediction.accepted:
+            return None
+        if any(ord(character) < 32 for character in text):
+            return None
+        find_mention = getattr(type(self._window_manager), "find_catalog_launch_mention", None)
+        if not callable(find_mention):
+            return None
+        mention = find_mention(self._window_manager, text)
+        if mention is None:
+            return None
+        reference, context = mention
+        if is_single_launch_context(context):
+            return LocalDesktopCommand("open_app", reference)
+        return None
+
+    def resolve_explicit_local_command(self, text: str) -> LocalDesktopCommand | None:
+        lookup = getattr(self._window_manager, "has_catalog_launch_match", None)
+        choices = getattr(self._window_manager, "ambiguous_catalog_product_names", None)
+        window_lookup = getattr(self._window_manager, "find_switch_window", None)
+        return explicit_local_command(
+            text, resolves_app=lookup, app_choices=choices, resolves_window=window_lookup,
+        )
+
+    def execute_explicit_local_command(self, command: LocalDesktopCommand, pointer_window):
+        """Dispatch a local command through the approved Windows adapters."""
+        if command.action == "open_app" and command.application_reference is not None:
+            name = self._window_manager.open_catalog_application(command.application_reference)
+            return translate("Opening {application}.", application=name)
+        if command.action == "open_folder" and command.folder is not None:
+            self._window_manager.open_known_folder(command.folder)
+            return translate("Opened {folder}.", folder=translate(command.folder))
+        if (
+            command.action == "switch_window" and command.application_reference is not None
+            and command.window_identity is not None
+        ):
+            self._window_manager.switch_to_window(command.application_reference, command.window_identity)
+            return translate("Switched to {window}.", window=command.application_reference)
+        if command.action not in {"scroll_up", "scroll_down"}:
+            raise ValueError("unknown_local_command")
+        if pointer_window is None:
+            return translate("Move the pointer over the window you want to scroll, then try again.")
+        identity = pointer_window.identity
+
+        def validate():
+            if not self._observer.surface_owns_point(identity, self._pointer.position()):
+                raise ActionTargetChanged("The window under the pointer changed.")
+
+        validate()
+        self._pointer.scroll_at_pointer(120 if command.action == "scroll_up" else -120, validate)
+        return translate("Scrolled up." if command.action == "scroll_up" else "Scrolled down.")
+
+    def try_accessible_click(self, transcript: str, identity, request_id: str) -> str | None:
+        """Try one exact requested click without capturing or running a planner."""
+        label = explicit_click_label(transcript)
+        if not label or identity is None or identity[1] == os.getpid():
+            return None
+        invoke = getattr(type(self._observer), "invoke_named_control", None)
+        session = window_tool_session.get()
+        if (
+            not callable(invoke)
+            or (session is not None and session.selected_capture_window is not None)
+            or not self._tool_registry.capability_available("ui_automation")
+        ):
+            return None
+
+        from desktop_agent.application.request_steering import check_for_steering
+        from desktop_agent.application.usage_context import check_request_cancelled
+
+        check_request_cancelled()
+        check_for_steering()
+        if not invoke(self._observer, identity, label):
+            self._diagnostics.record_event(request_id, "accessible_control_lookup_missed")
+            return None
+        self._diagnostics.record_event(request_id, "accessible_control_invoked")
+        return translate("Activated {control}.", control=label)
 
     def capture_foreground_identity(self) -> tuple[int, int] | None:
         """Capture the active HWND and process ID before the microphone opens."""
@@ -853,9 +937,15 @@ class DesktopActionService:
                 session.close()
             window_tool_session.reset(session_token)
 
-    def create_request_session(self) -> WindowToolSession:
+    def create_request_session(self, *, api_key: str = "", model_id: str = "") -> WindowToolSession:
         """Create the window and snapshot session shared by one graph invocation."""
-        return WindowToolSession(self._window_manager)
+        session = WindowToolSession(self._window_manager)
+        select = getattr(type(self._planner), "select_accessible_control", None)
+        if api_key and model_id and callable(select):
+            session.select_accessible_control = lambda label, controls: select(
+                self._planner, label, controls, api_key, model_id,
+            )
+        return session
 
     def resolve_application(
         self,

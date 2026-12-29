@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from desktop_agent.application.ocr_decisions import OcrDecisionResolver
 
 _UNSCOPED_CAPTURE_TOOLS = frozenset({
+    "find_accessible_control",
     "capture_displays", "capture_display_snapshots", "inspect_display", "inspect_region",
 })
 _WINDOW_CAPTURE_TOOLS = frozenset({
@@ -387,6 +388,139 @@ class InspectDisplayInput(ToolModel):
     display_index: Annotated[int, Field(ge=0)]
 
 
+class FindAccessibleControlInput(ToolModel):
+    window_id: str
+    name: Annotated[str, Field(min_length=1, max_length=100, pattern=r"\S")]
+
+
+class FindAccessibleControlResult(ToolModel):
+    window_id: str
+    found: bool
+    name: str | None = None
+    role: str | None = None
+    point: tuple[int, int] | None = None
+
+
+def register_accessible_control_lookup(registry: "ToolRegistry", observer: object) -> None:
+    lookup = getattr(type(observer), "find_named_control", None)
+    if not callable(lookup):
+        return
+
+    def find(args: FindAccessibleControlInput, _context=None) -> FindAccessibleControlResult:
+        from desktop_agent.application.usage_context import check_request_cancelled
+        from desktop_agent.application.window_tool_session import window_tool_session
+
+        session = window_tool_session.get()
+        if session is None:
+            raise ValueError("window_session_unavailable")
+        # A window-wide tree query cannot be limited to the selected rectangle.
+        if session.selected_capture_window is not None:
+            raise ValueError("accessible_lookup_unavailable_for_selected_area")
+        identity = session.resolve(args.window_id)
+        check_request_cancelled()
+        target = lookup(observer, identity, args.name)
+        if target is None and session.select_accessible_control is not None:
+            observe = getattr(type(observer), "observe_control_tree", None)
+            validate = getattr(type(observer), "validate_cached_target", None)
+            attempt = (identity, " ".join(args.name.casefold().split()))
+            attempts = session.accessible_selection_attempts
+            if callable(observe) and callable(validate) and attempt not in attempts and len(attempts) < 4:
+                attempts.add(attempt)
+                try:
+                    tree = observe(observer, identity, args.name)
+                    candidates = {
+                        f"c{index}": (control, group)
+                        for index, (control, group) in enumerate(tree, start=1)
+                        if control.name or control.automation_id
+                    }
+                    if candidates:
+                        selected = session.select_accessible_control(args.name, [
+                            {"id": key, "name": control.name, "role": control.control_type,
+                             "automation_id": control.automation_id, "group": group}
+                            for key, (control, group) in candidates.items()
+                        ])
+                        match = candidates.get(selected)
+                        if match is not None and validate(observer, match[0].target_id, identity) is None:
+                            target = match[0]
+                except Exception as exc:
+                    from desktop_agent.application.errors import UserInterruptedPointerMove
+                    from desktop_agent.application.request_steering import SteeringPending
+
+                    if isinstance(exc, (UserInterruptedPointerMove, SteeringPending)):
+                        raise
+                check_request_cancelled()
+        if target is None:
+            return FindAccessibleControlResult(window_id=args.window_id, found=False)
+        left, top, right, bottom = target.rectangle
+        return FindAccessibleControlResult(
+            window_id=args.window_id, found=True, name=target.name,
+            role=target.control_type, point=((left + right) // 2, (top + bottom) // 2),
+        )
+
+    registry.register(ToolDefinition(
+        "find_accessible_control",
+        "Resolve one enabled visible control in a listed window from its label or automation ID. "
+        "If local matching fails, use the window's accessibility controls before visual fallback. "
+        "Hit-test the returned point before pointer input.",
+        FindAccessibleControlInput, FindAccessibleControlResult, find,
+        planning_safe=True, conditional_plan_safe=True,
+        requires_capabilities=("ui_automation", "window_management"),
+    ))
+
+
+class WaitForControlInput(ToolModel):
+    window_id: str
+    name: Annotated[str, Field(min_length=1, max_length=160, pattern=r"\S")]
+    present: bool = True
+    timeout_seconds: Annotated[float, Field(ge=0.1, le=30)] = 5.0
+
+
+class WaitForControlResult(ToolModel):
+    satisfied: bool
+    window_id: str
+
+
+def register_control_wait(registry: "ToolRegistry", observer: object) -> None:
+    watcher = getattr(type(observer), "wait_for_control", None)
+    if not callable(watcher):
+        return
+
+    def wait(args: WaitForControlInput, context=None) -> WaitForControlResult:
+        from desktop_agent.application.request_steering import check_for_steering
+        from desktop_agent.application.usage_context import check_request_cancelled
+        from desktop_agent.application.window_tool_session import window_tool_session
+
+        session = window_tool_session.get()
+        if session is None:
+            raise ValueError("window_session_unavailable")
+        identity = session.resolve(args.window_id)
+        if session.selected_capture_window is not None and identity != session.selected_capture_window:
+            raise ValueError("window_outside_selected_capture_scope")
+
+        def check():
+            interrupt = getattr(context, "check_interruption", None)
+            if callable(interrupt):
+                interrupt()
+            check_request_cancelled()
+            check_for_steering()
+
+        satisfied = watcher(
+            observer, identity, args.name, present=args.present,
+            timeout=args.timeout_seconds, check=check,
+        )
+        session.resolve(args.window_id)
+        return WaitForControlResult(satisfied=satisfied, window_id=args.window_id)
+
+    registry.register(ToolDefinition(
+        "wait_for_control",
+        "Wait locally for an enabled control with this exact accessible label to appear or disappear "
+        "in a listed window. Branch on satisfied before continuing the action batch.",
+        WaitForControlInput, WaitForControlResult, wait,
+        conditional_plan_safe=True,
+        requires_capabilities=("ui_automation", "window_management"),
+    ))
+
+
 class WaitForChangeInput(ToolModel):
     scope: Literal["window", "region"]
     window_id: str | None = None
@@ -395,10 +529,12 @@ class WaitForChangeInput(ToolModel):
     width: int | None = None
     height: int | None = None
     timeout_seconds: Annotated[float, Field(ge=1, le=60)] = 10.0
+    settle_seconds: Annotated[float, Field(ge=0, le=3)] = 0.0
 
 
 class WaitForChangeResult(ToolModel):
     changed: bool
+    settled: bool = False
     elapsed_seconds: float
     difference: float
     screen: CapturedScreen
@@ -941,7 +1077,7 @@ def wait_with_interruption(seconds: float, context: object | None) -> None:
         time.sleep(min(0.1, remaining))
 
 
-def register_change_wait(registry: ToolRegistry) -> None:
+def register_change_wait(registry: ToolRegistry, screen_capture=None) -> None:
     """Poll a window or desktop region for a visible change, without claiming task success."""
 
     def wait(args: WaitForChangeInput, _context=None) -> WaitForChangeResult:
@@ -963,54 +1099,93 @@ def register_change_wait(registry: ToolRegistry) -> None:
             def capture():
                 return registry.call("inspect_region", region).screen
 
-        def thumbnail(screen: CapturedScreen):
+        from desktop_agent.application.request_steering import check_for_steering
+        from desktop_agent.application.usage_context import check_request_cancelled
+        from desktop_agent.application.window_tool_session import window_tool_session
+
+        session = window_tool_session.get()
+        native = getattr(type(screen_capture), "capture_native_window", None)
+        identity = session.resolve(args.window_id) if args.scope == "window" and session and callable(native) else None
+        if session and session.selected_capture_window is not None:
+            if args.scope != "window" or session.resolve(args.window_id) != session.selected_capture_window:
+                raise ValueError("window_outside_selected_capture_scope")
+
+        screen = None
+
+        def sample():
+            nonlocal screen
+            if identity is not None:
+                session.resolve(args.window_id)
+                image, bounds = native(screen_capture, identity[0])
+                with image:
+                    return image.resize((96, 54)).convert("RGB"), bounds
+            screen = capture()
             with Image.open(BytesIO(screen.image_bytes)) as image:
-                return image.convert("RGB").resize((64, 64))
+                return image.resize((96, 54)).convert("RGB"), screen.screen_bounds
+
+        def pixel_difference(first, second):
+            with ImageChops.difference(first, second) as diff:
+                return sum(ImageStat.Stat(diff).mean) / (3 * 255)
 
         started = time.monotonic()
-        check = getattr(_context, "check_interruption", None)
-        if callable(check):
-            check()
-        screen = capture()
-        initial_bounds = screen.screen_bounds
-        baseline = thumbnail(screen)
+        deadline = started + args.timeout_seconds
+        interrupt = getattr(_context, "check_interruption", None)
+
+        def check():
+            if callable(interrupt):
+                interrupt()
+            check_request_cancelled()
+            check_for_steering()
+
+        check()
+        baseline, initial_bounds = sample()
+        previous = baseline
+        stable_since = time.monotonic()
         difference = 0.0
+        changed = settled = False
         try:
-            while True:
-                if callable(check):
-                    check()
-                remaining = args.timeout_seconds - (time.monotonic() - started)
-                if remaining <= 0:
+            while (remaining := deadline - time.monotonic()) > 0:
+                wait_with_interruption(min(0.15 if identity else 0.5, remaining), _context)
+                check()
+                if time.monotonic() >= deadline:
                     break
-                wait_with_interruption(min(0.5, remaining), _context)
-                if callable(check):
-                    check()
-                screen = capture()
-                if screen.screen_bounds != initial_bounds:
-                    raise RuntimeError("capture_bounds_changed_during_wait")
-                current = thumbnail(screen)
+                current, bounds = sample()
                 try:
-                    difference = sum(
-                        ImageStat.Stat(ImageChops.difference(baseline, current)).mean
-                    ) / (3 * 255)
+                    if bounds != initial_bounds:
+                        raise RuntimeError("capture_bounds_changed_during_wait")
+                    difference = pixel_difference(baseline, current)
+                    changed = changed or difference >= 0.02
+                    now = time.monotonic()
+                    if pixel_difference(previous, current) >= 0.003:
+                        stable_since = now
+                    settled = args.settle_seconds > 0 and now - stable_since >= args.settle_seconds
+                    if settled or (changed and not args.settle_seconds):
+                        break
+                    if previous is not baseline:
+                        previous.close()
+                    previous, current = current, None
                 finally:
-                    current.close()
-                if difference >= 0.02:
-                    break
+                    if current is not None:
+                        current.close()
         finally:
+            if previous is not baseline:
+                previous.close()
             baseline.close()
+        if identity is not None:
+            check()
+            screen = capture()
+            if screen.screen_bounds != initial_bounds:
+                raise RuntimeError("capture_bounds_changed_during_wait")
         return WaitForChangeResult(
-            changed=difference >= 0.02,
+            changed=changed, settled=settled,
             elapsed_seconds=round(time.monotonic() - started, 3),
-            difference=round(difference, 4),
-            screen=screen,
-            window_id=args.window_id,
+            difference=round(difference, 4), screen=screen, window_id=args.window_id,
         )
 
     registry.register(
         ToolDefinition(
             "wait_for_change",
-            "Wait for visible pixel changes in a window or region; change does not prove success.",
+            "Wait for visible pixel change or for the surface to settle for settle_seconds; neither proves success.",
             WaitForChangeInput,
             WaitForChangeResult,
             wait,
@@ -1299,7 +1474,7 @@ def register_window_ocr(registry: ToolRegistry, screen_capture: object) -> None:
     registry.register(
         ToolDefinition(
             "recognize_window_text",
-            "Run OCR once on a native window capture for query or an ordered queries array of candidate labels. Return groups in query order, aggregate matches, nearby lines and a view fingerprint. Nearby text is spatial context, not a verified value association. "
+            "Search a native window capture with OCR. Provide query or a nonempty queries array of candidate labels. Return groups in query order, aggregate matches, nearby lines and a view fingerprint. Nearby text is spatial context, not a verified value association. "
             "Use this before inspect_window when a text label, result, or value must be found or read. Matches are not verified controls; inspect a point before acting. "
             "Pass a fresh snapshot_id to reuse its OCR, or omit it for a fresh capture. "
             "The result includes its snapshot_id when available. "

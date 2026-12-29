@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from enum import Enum
 from uuid import uuid4
 
+from desktop_agent.application.local_intent import local_intent_context
 from desktop_agent.application.usage_context import check_request_cancelled, conversation_history_context
 from desktop_agent.domain.screen_answer import DRAW_SCREEN_ANSWER_TOOL, read_draw_screen_answer
 from desktop_agent.infrastructure.providers.openrouter_decisions import choice_result
@@ -38,6 +39,12 @@ class ConversationRouter:
 
     def answer_if_conversational(self, text, api_key, model_id):
         settings = self._settings_repository.load()
+        local = local_intent_context.get()
+        if local is not None and local.accepted:
+            if local.intent == "conversation":
+                return self._answer(text, api_key, model_id, settings)
+            if local.intent in {"open_app", "desktop_plan", "read_screen", "identify_icon"}:
+                return None
         if not settings.decision_models_enabled or not self._decisions.is_available():
             return None
         check_request_cancelled()
@@ -70,6 +77,9 @@ class ConversationRouter:
             logging.getLogger(__name__).warning("Conversation routing unavailable")
             return None
 
+        return self._answer(text, api_key, model_id, settings)
+
+    def _answer(self, text, api_key, model_id, settings):
         check_request_cancelled()
         from langchain_openai import ChatOpenAI
 

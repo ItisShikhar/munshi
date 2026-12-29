@@ -1,6 +1,7 @@
 """Windows foreground activation for applications named in an action request."""
 
 import ctypes
+import ntpath
 import os
 import re
 import shutil
@@ -10,7 +11,7 @@ from threading import Event, RLock
 from typing import Any
 
 from desktop_agent.application.errors import WindowActivationError
-from desktop_agent.application.usage_context import launch_trace_context
+from desktop_agent.application.usage_context import check_request_cancelled, launch_trace_context
 from desktop_agent.domain.desktop_action import WindowActivation
 from desktop_agent.i18n import PRODUCT_NAME
 from desktop_agent.platform.windows.application_catalog import WindowsApplicationCatalog
@@ -409,13 +410,11 @@ class WindowsWindowManager:
         win32gui.EnumWindows(collect, None)
         return windows
 
-    def running_window_context(self) -> list[dict[str, object]]:
-        """List visible top-level windows without exposing document titles."""
-        if os.name != "nt":
-            return []
+    @staticmethod
+    def _process_executable(process_id: int) -> str:
+        """Read the executable path of a running Windows process."""
         from ctypes import wintypes
 
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
         kernel32.OpenProcess.restype = wintypes.HANDLE
@@ -426,6 +425,25 @@ class WindowsWindowManager:
             ctypes.POINTER(wintypes.DWORD),
         )
         kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        handle = kernel32.OpenProcess(0x1000, False, process_id)
+        if not handle:
+            return ""
+        try:
+            size = wintypes.DWORD(32768)
+            buffer = ctypes.create_unicode_buffer(size.value)
+            if kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+                return buffer.value
+            return ""
+        finally:
+            kernel32.CloseHandle(handle)
+
+    def running_window_context(self) -> list[dict[str, object]]:
+        """List visible top-level windows without exposing document titles."""
+        if os.name != "nt":
+            return []
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
         user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
         user32.GetForegroundWindow.restype = wintypes.HWND
         callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -438,33 +456,26 @@ class WindowsWindowManager:
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
             if not pid.value or pid.value == os.getpid():
                 return True
-            handle = kernel32.OpenProcess(0x1000, False, pid.value)
-            if not handle:
-                return True
-            try:
-                size = wintypes.DWORD(32768)
-                buffer = ctypes.create_unicode_buffer(size.value)
-                if kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
-                    name = Path(buffer.value).stem
-                    key = name.casefold()
-                    minimized = bool(user32.IsIconic(hwnd))
-                    state = window_state(
-                        visible=True,
-                        minimized=minimized,
-                        cloaked=cloaked_status(int(hwnd)),
-                        foreground=int(hwnd) == int(user32.GetForegroundWindow() or 0),
-                    )
-                    priority = {
-                        "foreground": 4,
-                        "background": 3,
-                        "minimized": 2,
-                        "cloaked": 1,
-                        "unknown": 0,
-                    }
-                    if key not in found or priority[state] > priority[str(found[key]["state"])]:
-                        found[key] = {"process_name": name, "minimized": minimized, "state": state}
-            finally:
-                kernel32.CloseHandle(handle)
+            path = self._process_executable(pid.value)
+            if path:
+                name = Path(path).stem
+                key = name.casefold()
+                minimized = bool(user32.IsIconic(hwnd))
+                state = window_state(
+                    visible=True,
+                    minimized=minimized,
+                    cloaked=cloaked_status(int(hwnd)),
+                    foreground=int(hwnd) == int(user32.GetForegroundWindow() or 0),
+                )
+                priority = {
+                    "foreground": 4,
+                    "background": 3,
+                    "minimized": 2,
+                    "cloaked": 1,
+                    "unknown": 0,
+                }
+                if key not in found or priority[state] > priority[str(found[key]["state"])]:
+                    found[key] = {"process_name": name, "minimized": minimized, "state": state}
             return True
 
         callback = callback_type(collect)
@@ -593,6 +604,124 @@ class WindowsWindowManager:
             activated=False,
         )
 
+    def _launchable_catalog_application(self, reference: str):
+        with self._catalog_lock:
+            return self._application_catalog.resolve_launch_name(reference)
+
+    def find_catalog_launch_mention(self, text: str) -> tuple[str, str] | None:
+        with self._catalog_lock:
+            return self._application_catalog.find_launch_mention(text)
+
+    def has_catalog_launch_match(self, reference: str) -> bool:
+        return self._launchable_catalog_application(reference) is not None
+
+    def ambiguous_catalog_product_names(self, reference: str) -> tuple[str, ...]:
+        with self._catalog_lock:
+            return self._application_catalog.ambiguous_product_names(reference)
+
+    def open_catalog_application(self, reference: str) -> str:
+        """Dispatch an exact catalog match without waiting for a foreground window."""
+        application = self._launchable_catalog_application(reference)
+        if application is None:
+            raise WindowActivationError("catalog_launch_target_stale")
+
+        self._approve_action("Launch application", application.name)
+        check_request_cancelled()
+        if self._launchable_catalog_application(reference) != application:
+            raise WindowActivationError("catalog_launch_target_stale")
+
+        for target in application.targets:
+            check_request_cancelled()
+            if WindowsApplicationCatalog.revalidate(target) != "resolved":
+                continue
+            try:
+                self._dispatch_launch_target(target.launch_method, target.launch_target)
+            except WindowActivationError:
+                continue
+            return application.name
+        raise WindowActivationError("catalog_launch_target_stale")
+
+    def _dispatch_launch_target(self, method: str, target: str) -> None:
+        if method == "shortcut":
+            self._open_start_menu_shortcut(Path(target))
+        elif method == "start_app_id":
+            self._open_start_app_id(target)
+        else:
+            self._shell_open(target, "known_executable_launch_failed")
+
+    _KNOWN_FOLDER_TARGETS = {
+        "Desktop": "shell:Desktop",
+        "Documents": "shell:Personal",
+        "Downloads": "shell:Downloads",
+        "Music": "shell:My Music",
+        "Pictures": "shell:My Pictures",
+        "Videos": "shell:My Video",
+    }
+
+    def open_known_folder(self, name: str) -> None:
+        """Let Windows resolve the current path, including folder redirection."""
+        target = self._KNOWN_FOLDER_TARGETS[name]
+        self._approve_action("Open folder", name)
+        check_request_cancelled()
+        self._shell_open(target, "known_folder_launch_failed")
+
+    def find_switch_window(self, reference: str) -> tuple[int, int] | None:
+        """Match a full window title or a unique running instance of a cataloged app."""
+        reference = " ".join(reference.casefold().split())
+        if not reference:
+            return None
+        windows = [
+            info for info in self.list_agent_windows(include_titles=True)
+            if info["state"] in {"foreground", "background", "minimized"}
+        ]
+        with self._catalog_lock:
+            application = self._application_catalog.resolve_launch_name(reference)
+            if application is None and self._application_catalog.has_ambiguous_name(reference):
+                return None
+        if application is None:
+            matches = [
+                (info["handle"], info["process_id"]) for info in windows
+                if " ".join(info["title"].casefold().split()) == reference
+            ]
+            return matches[0] if len(matches) == 1 else None
+
+        destinations = {
+            ntpath.normcase(ntpath.normpath(target.destination))
+            for target in application.targets
+            if target.destination and ntpath.isabs(target.destination)
+            and target.destination.casefold().endswith(".exe")
+        }
+        families = (
+            target.app_id.split("!", 1)[0].casefold()
+            for target in application.targets if "!" in target.app_id
+        )
+        packages = {tuple(family.rsplit("_", 1)) for family in families if "_" in family}
+        matches = []
+        paths = {}
+        for info in windows:
+            pid = info["process_id"]
+            if pid not in paths:
+                paths[pid] = ntpath.normcase(ntpath.normpath(self._process_executable(pid)))
+            path = paths[pid]
+            directories = Path(path).parts[:-1]
+            is_packaged_app = "windowsapps" in directories and any(
+                segment.startswith(name + "_") and segment.endswith("_" + publisher)
+                for segment in directories
+                for name, publisher in packages
+            )
+            if path in destinations or is_packaged_app:
+                matches.append((info["handle"], pid))
+        return matches[0] if len(matches) == 1 else None
+
+    def switch_to_window(self, reference: str, identity: tuple[int, int]) -> None:
+        def validate():
+            if self.find_switch_window(reference) != identity:
+                raise WindowActivationError("window_changed_before_switch")
+
+        validate()
+        if self.activate_window(identity, validate_after_approval=validate) is None:
+            raise WindowActivationError("window_changed_before_switch")
+
     def launch_application(self, application_reference: str) -> WindowActivation | None:
         """Launch only a catalog-resolved app or a fixed, locally approved fallback."""
         self._approve_action("Launch application", application_reference)
@@ -672,12 +801,7 @@ class WindowsWindowManager:
             if trace:
                 trace("launch_dispatch_started", launch_method=target_type)
             try:
-                if target_type == "shortcut":
-                    self._open_start_menu_shortcut(Path(target))
-                elif target_type == "start_app_id":
-                    self._open_start_app_id(target)
-                else:
-                    self._shell_open(target, "known_executable_launch_failed")
+                self._dispatch_launch_target(target_type, target)
             except WindowActivationError as exc:
                 if trace:
                     trace(
@@ -758,9 +882,14 @@ class WindowsWindowManager:
     def activate_window(
         self,
         identity: tuple[int, int],
+        *,
+        validate_after_approval=None,
     ) -> WindowActivation | None:
         """Restore a previously captured HWND only if it still belongs to its process."""
         self._approve_action("Activate window", f"Window {identity[0]}")
+        check_request_cancelled()
+        if validate_after_approval is not None:
+            validate_after_approval()
         if os.name != "nt":
             return None
         from ctypes import wintypes

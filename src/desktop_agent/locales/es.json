@@ -679,5 +679,19 @@
   "Tool filtering": "Filtrado de herramientas",
   "Use screen map first": "Usar primero el mapa de pantalla",
   "Voice requests send audio for transcription. The selected model can receive request text, screen maps, and screenshots.": "Las solicitudes de voz envían audio para transcribirlo. El modelo seleccionado puede recibir el texto de las solicitudes, mapas de pantalla y capturas.",
-  "Windows default": "Predeterminado de Windows"
+  "Windows default": "Predeterminado de Windows",
+  "Desktop": "Escritorio",
+  "Documents": "Documentos",
+  "Downloads": "Descargas",
+  "Music": "Música",
+  "Pictures": "Imágenes",
+  "Videos": "Vídeos",
+  "Opening {application}.": "Abriendo {application}.",
+  "Opened {folder}.": "Se abrió {folder}.",
+  "Switched to {window}.": "Se cambió a {window}.",
+  "Scrolled up.": "Desplazamiento hacia arriba.",
+  "Scrolled down.": "Desplazamiento hacia abajo.",
+  "Activated {control}.": "Se activó {control}.",
+  "Which app should I open?": "¿Qué aplicación quieres abrir?",
+  "Move the pointer over the window you want to scroll, then try again.": "Coloca el puntero sobre la ventana que quieres desplazar y vuelve a intentarlo."
 }

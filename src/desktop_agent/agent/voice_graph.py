@@ -5,6 +5,7 @@ from typing import Any
 
 from desktop_agent.agent.voice_state import VoiceRequestState
 from desktop_agent.application.conversation_router import ConversationRoute
+from desktop_agent.application.local_intent import local_intent_context, predict_local_intent
 from desktop_agent.application.ports import (
     DesktopActionHandler,
     SpeechTranscriber,
@@ -19,7 +20,7 @@ from desktop_agent.application.usage_context import conversation_history_context
 from desktop_agent.domain.desktop_action import RequestIntent, RequestPlan
 from desktop_agent.domain.screen_answer import DrawScreenAnswer
 from desktop_agent.domain.transcript_quality import unusable_transcript_reason
-from desktop_agent.domain.voice_request import PointerWindowContext
+from desktop_agent.domain.voice_request import LocalDesktopCommand, PointerWindowContext
 from desktop_agent.i18n import translate
 from desktop_agent.infrastructure.audio_preprocessing import boost_quiet_wav
 
@@ -28,7 +29,7 @@ def build_voice_request_graph(
     *,
     diagnostics: VoiceRequestDiagnostics,
     request_id: str,
-    transcriber: SpeechTranscriber,
+    transcriber: SpeechTranscriber | None,
     api_key: str,
     model_id: str,
     transcription_model: str,
@@ -45,12 +46,13 @@ def build_voice_request_graph(
     conversation_router=None,
     conversation_history=(),
     steering_inbox=None,
+    local_command: LocalDesktopCommand | None = None,
 ) -> Any:
     """Build an in-memory graph for action-only voice and text requests.
 
     The API key is closed over by node functions. It is not part of graph state.
-    Audio requests pass through transcription. Text requests start at model-based routing.
-    Every request uses visual action planning. The graph has no checkpointer.
+    Audio requests pass through transcription. Complete local commands can bypass model routing.
+    The graph has no checkpointer.
     """
     from langgraph.graph import END, START, StateGraph
 
@@ -64,6 +66,8 @@ def build_voice_request_graph(
         check_cancelled()
         started_at = time.perf_counter()
         diagnostics.record_event(request_id, "transcription_started")
+        if transcriber is None:
+            raise RuntimeError("Audio requests require a configured transcriber.")
         transcript = transcriber.transcribe(
             boost_quiet_wav(state["audio_wav"]),
             transcription_api_key or api_key,
@@ -174,6 +178,57 @@ def build_voice_request_graph(
         started_at = time.perf_counter()
         diagnostics.record_event(request_id, "request_planning_started")
         transcript = state["transcript"]
+        command = local_command
+        predicted = None
+        if command is None and selected_region is None and selected_evidence is None:
+            intent_started = time.perf_counter()
+            predicted = predict_local_intent(transcript)
+            check_cancelled()
+            semantic = getattr(type(desktop_action_handler), "resolve_predicted_launch", None)
+            if callable(semantic):
+                command = semantic(desktop_action_handler, transcript, predicted)
+            if predicted is not None:
+                diagnostics.record_event(
+                    request_id, "local_intent_classified", intent=predicted.intent,
+                    score=round(predicted.score, 4), accepted=predicted.accepted,
+                    used_for_routing=command is not None or predicted.can_route,
+                    duration_ms=round((time.perf_counter() - intent_started) * 1000),
+                )
+            if command is None:
+                resolve = getattr(type(desktop_action_handler), "resolve_explicit_local_command", None)
+                if callable(resolve):
+                    command = resolve(desktop_action_handler, transcript)
+        if command is not None:
+            check_for_steering()
+            if command.action == "choose_app":
+                return {
+                    "transcript": transcript,
+                    "request_plan": RequestPlan(
+                        intent=RequestIntent.CLARIFY,
+                        message=translate("Which app should I open?"),
+                        clarification_options=tuple(f"Open {name}" for name in command.choices),
+                    ),
+                }
+            reply = desktop_action_handler.execute_explicit_local_command(command, pointer_window)
+            check_cancelled()
+            diagnostics.record_event(
+                request_id, "local_command_completed", command=command.action,
+                duration_ms=round((time.perf_counter() - started_at) * 1000),
+            )
+            diagnostics.save_answer(request_id, reply)
+            return {"answer": reply, "transcript": transcript}
+        if selected_region is None and selected_evidence is None:
+            accessible_click = getattr(type(desktop_action_handler), "try_accessible_click", None)
+            if callable(accessible_click):
+                reply = accessible_click(
+                    desktop_action_handler, transcript, expected_foreground_identity, request_id,
+                )
+                check_cancelled()
+                if reply is not None:
+                    diagnostics.save_answer(request_id, reply)
+                    return {"answer": reply, "transcript": transcript}
+        if predicted is not None and predicted.can_route:
+            local_intent_context.set(predicted)
         if conversation_router is not None and selected_region is None and selected_evidence is None:
             answer = conversation_router.answer_if_conversational(transcript, api_key, model_id)
             check_cancelled()
@@ -192,6 +247,7 @@ def build_voice_request_graph(
             while True:
                 updates = steering_inbox.take_all() if steering_inbox else ()
                 if updates:
+                    local_intent_context.set(None)
                     transcript += "\n" + "\n".join(f"User update: {text}" for text in updates)
                     diagnostics.record_event(
                         request_id, "user_steering_applied", update_count=len(updates)
@@ -416,9 +472,11 @@ def build_voice_request_graph(
             token = request_id_context.set(request_id)
             history_token = conversation_history_context.set(conversation_history)
             steering_token = steering_context.set(steering_inbox)
+            intent_token = local_intent_context.set(None)
             try:
                 return node(state)
             finally:
+                local_intent_context.reset(intent_token)
                 steering_context.reset(steering_token)
                 conversation_history_context.reset(history_token)
                 request_id_context.reset(token)

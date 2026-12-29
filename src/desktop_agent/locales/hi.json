@@ -679,5 +679,19 @@
   "Retry": "दोबारा कोशिश करें",
   "Installer exit code: {code}.\\nSetup log: {log}": "इंस्टॉलर का एग्ज़िट कोड: {code}।\\nसेटअप लॉग: {log}",
   "Munshi is installed": "Munshi इंस्टॉल हो गया है",
-  "Open Munshi to get started. You can also find it in the Start menu.": "शुरू करने के लिए Munshi खोलें। यह स्टार्ट मेनू में भी मिलेगा।"
+  "Open Munshi to get started. You can also find it in the Start menu.": "शुरू करने के लिए Munshi खोलें। यह स्टार्ट मेनू में भी मिलेगा।",
+  "Desktop": "डेस्कटॉप",
+  "Documents": "दस्तावेज़",
+  "Downloads": "डाउनलोड",
+  "Music": "संगीत",
+  "Pictures": "चित्र",
+  "Videos": "वीडियो",
+  "Opening {application}.": "{application} खोल रहा हूँ।",
+  "Opened {folder}.": "{folder} खोल दिया।",
+  "Switched to {window}.": "{window} पर स्विच कर दिया।",
+  "Scrolled up.": "ऊपर स्क्रॉल किया।",
+  "Scrolled down.": "नीचे स्क्रॉल किया।",
+  "Activated {control}.": "{control} सक्रिय कर दिया।",
+  "Which app should I open?": "कौन सा ऐप खोलूँ?",
+  "Move the pointer over the window you want to scroll, then try again.": "पॉइंटर उस विंडो पर ले जाएँ जिसे स्क्रॉल करना है, फिर दोबारा कोशिश करें।"
 }

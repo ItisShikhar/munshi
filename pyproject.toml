@@ -42,10 +42,14 @@ agent = [
     "openai>=3.51,<4",
     "websockets>=15,<18",
     "numpy>=1.26,<3",
+    "tokenizers>=0.22,<0.23",
     "Pillow>=11.2.1,<14",
     "pyvips[binary]>=3.1,<4",
     "pywinauto>=0.6.8,<1",
     "sounddevice>=0.5,<1",
+]
+local-intent-eval = [
+    "tokenizers>=0.22,<0.23",
 ]
 ui-detection-cpu = [
     "onnxruntime>=1.20,<2",

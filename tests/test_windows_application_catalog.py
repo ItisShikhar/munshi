@@ -2,11 +2,15 @@
 
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from desktop_agent.application.desktop_action_service import DesktopActionService
 from desktop_agent.application.errors import WindowActivationError
+from desktop_agent.application.local_intent import IntentPrediction
+from desktop_agent.domain.voice_request import explicit_local_command
 from desktop_agent.platform.windows.application_catalog import (
     ApplicationLaunchTarget,
     WindowsApplicationCatalog,
@@ -43,6 +47,54 @@ class WindowsApplicationCatalogTests(unittest.TestCase):
         )
 
 
+
+    def test_phrase_fallback_accepts_app_first_launch_commands(self):
+        resolves_app = {"paint", "vs code"}.__contains__
+        for request, expected in (
+            ("paint open", "paint"),
+            ("vs code launch please", "vs code"),
+            ("paint start.", "paint"),
+            ("open paint", "paint"),
+        ):
+            with self.subTest(request=request):
+                command = explicit_local_command(request, resolves_app=resolves_app)
+                self.assertIsNotNone(command)
+                self.assertEqual((command.action, command.application_reference), ("open_app", expected))
+        for request in ("unknown open", "paint open mat karo", "paint open and draw"):
+            with self.subTest(request=request):
+                self.assertIsNone(explicit_local_command(request, resolves_app=resolves_app))
+
+    def test_semantic_launch_extracts_one_trusted_app_and_abstains_on_other_requests(self):
+        catalog = WindowsApplicationCatalog(discover=False)
+        catalog._build_index([
+            ApplicationLaunchTarget("Paint", "shortcut", r"C:\Start\Paint.lnk", r"C:\Apps\mspaint.exe"),
+            ApplicationLaunchTarget("Paint 3D", "shortcut", r"C:\Start\Paint 3D.lnk", r"C:\Apps\paint3d.exe"),
+        ])
+        manager = WindowsWindowManager.__new__(WindowsWindowManager)
+        manager._catalog_lock = threading.RLock()
+        manager._application_catalog = catalog
+        service = DesktopActionService.__new__(DesktopActionService)
+        service._window_manager = manager
+        confident = IntentPrediction("open_app", 0.98, 0.95)
+
+        for request, expected in (
+            ("Fire up MS Paint", "ms paint"),
+            ("Paintを立ち上げて", "paint"),
+            ("Launch Paint 3D", "paint 3d"),
+            ("Paint khol de yaar", "paint"),
+        ):
+            with self.subTest(request=request):
+                self.assertEqual(service.resolve_predicted_launch(request, confident).application_reference, expected)
+
+        for request in (
+            "Paint", "Open Paint and Paint 3D", "Open Paint and draw", "Paint mat kholna",
+            "Open paint settings", "Open Paint 2", "Open repaint", r"Open C:\Work\Paint.exe",
+        ):
+            with self.subTest(request=request):
+                self.assertIsNone(service.resolve_predicted_launch(request, confident))
+        self.assertIsNone(
+            service.resolve_predicted_launch("Fire up Paint", IntentPrediction("open_app", 0.84, 0.75))
+        )
 
     @unittest.skipUnless(os.name == "nt", "Windows shortcut API")
     def test_changed_shortcut_is_rejected_before_dispatch(self):

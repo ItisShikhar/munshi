@@ -20,6 +20,7 @@ from desktop_agent.application.snapshot_tools import read_native_snapshot_text, 
 from desktop_agent.application.tool_registry import ToolDefinition, ToolModel, ToolRegistry
 from desktop_agent.application.window_tool_session import window_tool_session
 from desktop_agent.domain.screen_capture import CapturedScreen
+from desktop_agent.domain.voice_request import explicit_click_label
 
 _icon_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="desktop-agent-icons")
 
@@ -32,8 +33,9 @@ def describe_capture(
     icon_region: tuple[int, int, int, int] | None = None,
     record=None,
     observer=None,
+    prefer_text_label: str | None = None,
 ) -> ScreenTextCapture:
-    """Read OCR and icons independently on the same native frame."""
+    """Read local text and classify icons when the requested label still needs evidence."""
     session = window_tool_session.get()
     if session is None or not screen.snapshot_id:
         return ScreenTextCapture(screen, None)
@@ -53,7 +55,7 @@ def describe_capture(
     read_icons = recognize_icons if registry.is_available("recognize_snapshot_icons") else None
     icon_job = (
         _icon_workers.submit(copy_context().run, read_icons)
-        if ocr_available and read_icons is not None
+        if ocr_available and read_icons is not None and prefer_text_label is None
         else None
     )
 
@@ -111,7 +113,13 @@ def describe_capture(
                 record("screen_text_ocr_failed", error_type=type(exc).__name__)
 
     icons = ()
-    if read_icons is not None:
+    text_matches = 0
+    if prefer_text_label:
+        wanted = " ".join(prefer_text_label.casefold().split())
+        text_matches = sum(" ".join(line.text.casefold().split()) == wanted for line in lines or ())
+        if text_matches == 1 and record:
+            record("screen_map_icons_skipped", reason="unique_ocr_label")
+    if read_icons is not None and text_matches != 1:
         try:
             observed = icon_job.result() if icon_job is not None else read_icons()
             icons = tuple(observed.icons)
@@ -180,7 +188,9 @@ def register_screen_description(registry: ToolRegistry, capture: object, *, obse
             snapshot_screen(snapshot, capture),
             label="Current window" if snapshot.identity is not None else "Captured surface",
         )
-        description = describe_capture(screen, registry, capture, observer=observer)
+        description = describe_capture(
+            screen, registry, capture, observer=observer, prefer_text_label=explicit_click_label(args.goal),
+        )
         screen_map = build_screen_text_map((description,), args.goal)
         validate_snapshot(session, capture, snapshot)
         result = DescribeSnapshotResult(

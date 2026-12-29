@@ -11,11 +11,18 @@ def _words(value: str) -> set[str]:
 
 def assess_sessions(sessions, app, query):
     app_key = "".join(c for c in app.casefold() if c.isalnum())
+    # A browser's Windows media session can use its short product name.
+    app_keys = {
+        "googlechrome": ("googlechrome", "chrome"),
+        "microsoftedge": ("microsoftedge", "msedge"),
+        "mozillafirefox": ("mozillafirefox", "firefox"),
+    }.get(app_key, (app_key,))
     terms = _words(query) - {"by"}
     if len(app_key) < 3 or not terms:
         return {"status": "unavailable", "reason": "missing_app_or_title", "sessions": sessions}
     candidates = [
-        s for s in sessions if app_key in "".join(c for c in s["app_id"].casefold() if c.isalnum())
+        session for session in sessions
+        if any(key in "".join(c for c in session["app_id"].casefold() if c.isalnum()) for key in app_keys)
     ]
     if not candidates:
         return {"status": "unavailable", "reason": "no_matching_app_session", "sessions": sessions}

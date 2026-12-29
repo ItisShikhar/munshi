@@ -91,7 +91,7 @@ def screen_text_completion_tool(*, allow_snapshot_reference: bool = False):
 
     @tool(args_schema=schema)
     def finish_from_screen_text(**_arguments) -> str:
-        """Report completion with the current OCR entries that establish the result."""
+        """Report completion when current OCR text alone establishes the result."""
         return "Completion proposed from OCR evidence."
 
     return finish_from_screen_text
@@ -227,7 +227,8 @@ def finish_from_screen_map(arguments: dict[str, object], screen_text: ScreenText
         completion = _ScreenTextCompletion.model_validate(arguments)
         evidence = tuple(screen_text.find(item) for item in completion.evidence_ids)
         if (
-            not all(row and row.kind == "text" for row in evidence)
+            not all(row is not None and row.kind in {"text", "icon"} for row in evidence)
+            or not any(row is not None and row.kind == "text" for row in evidence)
             or not completion.summary.strip()
         ):
             raise ValueError("completion requires OCR evidence and a summary")

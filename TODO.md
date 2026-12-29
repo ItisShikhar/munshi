@@ -2,6 +2,8 @@
 
 ## Next release
 
+- [ ] Train the multilingual intent model on more Hinglish, slang, spelling variants, and negations, then benchmark against fresh held-out examples across all six UI languages before relying on it for actions.
+
 - [ ] Show a thumbnail of the selected screen area in the prompt box before sending.
 - [ ] Add a Select screen area action to the floating quick input bar.
 - [ ] Replace the conversation delete text button with an archive icon that moves the conversation to an archive, and show an Archived folder in the sidebar with the archived conversations.

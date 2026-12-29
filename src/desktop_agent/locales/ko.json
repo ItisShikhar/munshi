@@ -679,5 +679,19 @@
   "Tool filtering": "도구 필터링",
   "Use screen map first": "화면 맵 먼저 사용",
   "Voice requests send audio for transcription. The selected model can receive request text, screen maps, and screenshots.": "음성 요청의 오디오는 텍스트 변환을 위해 전송됩니다. 선택한 모델은 요청 텍스트, 화면 맵, 스크린샷을 받을 수 있습니다.",
-  "Windows default": "Windows 기본값"
+  "Windows default": "Windows 기본값",
+  "Desktop": "바탕 화면",
+  "Documents": "문서",
+  "Downloads": "다운로드",
+  "Music": "음악",
+  "Pictures": "사진",
+  "Videos": "동영상",
+  "Opening {application}.": "{application} 앱을 여는 중입니다.",
+  "Opened {folder}.": "{folder} 폴더를 열었습니다.",
+  "Switched to {window}.": "{window} 창으로 전환했습니다.",
+  "Scrolled up.": "위로 스크롤했습니다.",
+  "Scrolled down.": "아래로 스크롤했습니다.",
+  "Activated {control}.": "{control} 컨트롤을 실행했습니다.",
+  "Which app should I open?": "어떤 앱을 열까요?",
+  "Move the pointer over the window you want to scroll, then try again.": "스크롤할 창 위로 포인터를 옮긴 다음 다시 시도하세요."
 }

@@ -136,7 +136,9 @@ class _TextProcessWorker(QThread):
     def run(self) -> None:
         token = model_overrides_context.set(self._model_overrides)
         try:
-            profile = self._service.prepare()
+            can_dispatch_local = getattr(type(self._service), "can_dispatch_local_text", None)
+            local_text = self._selection is None and callable(can_dispatch_local) and can_dispatch_local(self._service, self._text)
+            profile = self._service.prepare(local_text=True) if local_text else self._service.prepare()
             if self._target_hint is not None:
                 profile = replace(
                     profile,
@@ -527,10 +529,18 @@ class VoiceRequestController(QObject):
     def _run_next_text(self, target_hint=None, *, floating: bool = False) -> None:
         if not self._queued_text_requests or self._key_prompt_open:
             return
-        first_id = self._queued_text_requests[0][0]
-        allowed, setup_target = self._ensure_request_keys(
-            voice=False, floating=floating or first_id in self._floating_text_ids,
-        )
+        first_id, first_text = self._queued_text_requests[0]
+        can_dispatch_local = getattr(type(self._service), "can_dispatch_local_text", None)
+        if (
+            first_id not in self._queued_selections
+            and callable(can_dispatch_local)
+            and can_dispatch_local(self._service, first_text)
+        ):
+            allowed, setup_target = True, self._service.capture_request_target()
+        else:
+            allowed, setup_target = self._ensure_request_keys(
+                voice=False, floating=floating or first_id in self._floating_text_ids,
+            )
         if not allowed:
             self._auto_run_queue = False
             self._sync_request_ui()

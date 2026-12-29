@@ -18,6 +18,7 @@ function Invoke-BuildTool {
 
 Push-Location (Split-Path -Parent $PSScriptRoot)
 $previousStandard = $env:MUNSHI_BUILD_STANDARD
+$work = $null
 try {
     $Python = (Get-Command $Python -ErrorAction Stop).Source
     $version = Invoke-BuildTool $Python @('-c', "import pathlib, sysconfig, tomllib; assert sysconfig.get_platform() == 'win-amd64', 'Build with x64 Windows Python'; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version'])")
@@ -46,7 +47,7 @@ try {
         Write-Warning "The build drive has less than 2 GB free. Packaging may run out of disk space."
     }
     New-Item -ItemType Directory -Force -Path $output | Out-Null
-    $work = Join-Path $output ('.work-' + [guid]::NewGuid().ToString('N'))
+    $work = Join-Path ([System.IO.Path]::GetTempPath()) ('munshi-build-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $work | Out-Null
     $bundleRoot = Join-Path $work 'payload'
     $env:MUNSHI_BUILD_STANDARD = '1'
@@ -80,7 +81,11 @@ VSVersionInfo(
     $name = "Munshi-Setup-$version-win-x64"
     $source = (Resolve-Path 'src').Path
     $assets = Join-Path $source 'desktop_agent\assets'
+    # Setup uses Qt for its artwork and Pillow for raw-pixel backdrop blur.
+    # Onboarding video modules belong only to the installed app.
     Invoke-BuildTool $Python @('-m', 'PyInstaller', '--noconfirm', '--onefile', '--windowed', '--noupx',
+        '--exclude-module', 'PySide6.QtMultimedia', '--exclude-module', 'PySide6.QtMultimediaWidgets',
+        '--exclude-module', 'numpy', '--exclude-module', 'PIL.AvifImagePlugin', '--exclude-module', 'PIL._avif',
         '--name', $name, '--version-file', $versionInfo, '--paths', $source, '--specpath', $work, '--workpath', (Join-Path $work 'build-setup'),
         '--distpath', $work, '--icon', "$assets\branding\munshi_listening_icon.ico",
         '--add-data', "$work\MunshiInstall.exe;.", '--add-data', "$versionFile;.",
@@ -98,8 +103,19 @@ VSVersionInfo(
     Move-Item -LiteralPath (Join-Path $work "$name.exe") -Destination $artifact -Force
     $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
     Set-Content -LiteralPath "$artifact.sha256" -Value "$hash  $name.exe" -Encoding Ascii
+    Get-ChildItem -LiteralPath $output -File -Filter 'Munshi-Setup-*-win-x64.exe*' |
+        Where-Object { $_.FullName -ne $artifact -and $_.FullName -ne "$artifact.sha256" } |
+        Remove-Item
     Write-Output $artifact
 } finally {
+    if ($work -and -not $PayloadOnly -and (Test-Path -LiteralPath $work)) {
+        $tempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
+        $resolvedWork = (Resolve-Path -LiteralPath $work).Path
+        if ([System.IO.Path]::GetDirectoryName($resolvedWork).TrimEnd('\') -eq $tempRoot.TrimEnd('\') -and
+            [System.IO.Path]::GetFileName($resolvedWork) -match '^munshi-build-[0-9a-f]{32}$') {
+            Remove-Item -LiteralPath $resolvedWork -Recurse -Force
+        }
+    }
     $env:MUNSHI_BUILD_STANDARD = $previousStandard
     Pop-Location
 }

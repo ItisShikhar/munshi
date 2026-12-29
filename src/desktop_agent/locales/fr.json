@@ -679,5 +679,19 @@
   "Tool filtering": "Filtrage des outils",
   "Use screen map first": "Utiliser d’abord la carte de l’écran",
   "Voice requests send audio for transcription. The selected model can receive request text, screen maps, and screenshots.": "Les demandes vocales envoient l’audio pour transcription. Le modèle sélectionné peut recevoir le texte des demandes, les cartes de l’écran et les captures d’écran.",
-  "Windows default": "Valeur par défaut de Windows"
+  "Windows default": "Valeur par défaut de Windows",
+  "Desktop": "Bureau",
+  "Documents": "Documents",
+  "Downloads": "Téléchargements",
+  "Music": "Musique",
+  "Pictures": "Images",
+  "Videos": "Vidéos",
+  "Opening {application}.": "Ouverture de {application}.",
+  "Opened {folder}.": "Le dossier {folder} a été ouvert.",
+  "Switched to {window}.": "La fenêtre {window} est au premier plan.",
+  "Scrolled up.": "Défilement vers le haut.",
+  "Scrolled down.": "Défilement vers le bas.",
+  "Activated {control}.": "La commande {control} a été activée.",
+  "Which app should I open?": "Quelle application voulez-vous ouvrir ?",
+  "Move the pointer over the window you want to scroll, then try again.": "Placez le pointeur sur la fenêtre à faire défiler, puis réessayez."
 }

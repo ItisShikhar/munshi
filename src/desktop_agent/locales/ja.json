@@ -679,5 +679,19 @@
   "Tool filtering": "ツールの絞り込み",
   "Use screen map first": "画面マップを優先する",
   "Voice requests send audio for transcription. The selected model can receive request text, screen maps, and screenshots.": "音声リクエストでは、文字起こしのために音声が送信されます。選択したモデルには、リクエストのテキスト、画面マップ、スクリーンショットが送信されることがあります。",
-  "Windows default": "Windows の既定値"
+  "Windows default": "Windows の既定値",
+  "Desktop": "デスクトップ",
+  "Documents": "ドキュメント",
+  "Downloads": "ダウンロード",
+  "Music": "ミュージック",
+  "Pictures": "ピクチャ",
+  "Videos": "ビデオ",
+  "Opening {application}.": "{application} を開いています。",
+  "Opened {folder}.": "{folder} を開きました。",
+  "Switched to {window}.": "{window} に切り替えました。",
+  "Scrolled up.": "上にスクロールしました。",
+  "Scrolled down.": "下にスクロールしました。",
+  "Activated {control}.": "{control} を実行しました。",
+  "Which app should I open?": "どのアプリを開きますか？",
+  "Move the pointer over the window you want to scroll, then try again.": "スクロールしたいウィンドウにポインターを移動して、もう一度お試しください。"
 }

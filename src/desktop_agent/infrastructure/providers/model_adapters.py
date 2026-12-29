@@ -8,7 +8,7 @@ from desktop_agent.application.usage_context import (
     cancel_requested_context,
     run_cancellable_provider_call,
 )
-from desktop_agent.domain.providers import Provider
+from desktop_agent.domain.providers import Provider, model_metadata
 
 
 @dataclass(frozen=True)
@@ -35,6 +35,13 @@ class ModelAdapter(Protocol):
     def invoke(self, model, messages, *, retry, **options): ...
 
 
+def _supported_reasoning_effort(model_id: str, effort: str) -> str:
+    metadata = model_metadata(model_id)
+    if metadata and metadata.thinking_levels and effort not in metadata.thinking_levels:
+        return metadata.default_effort
+    return effort
+
+
 class OpenAIModelAdapter:
     def invoke(self, model, messages, *, retry, **options):
         from desktop_agent.infrastructure.providers.openai_responses import invoke_responses
@@ -58,7 +65,8 @@ class OpenAIModelAdapter:
             verbosity = "low"
             service_tier = "fast"
         else:
-            reasoning = {"effort": getattr(settings, "openai_reasoning_effort", reasoning_effort)}
+            effort = getattr(settings, "openai_reasoning_effort", reasoning_effort)
+            reasoning = {"effort": _supported_reasoning_effort(model_id, effort)}
             summary = getattr(settings, "openai_reasoning_summary", "none")
             if summary != "none":
                 reasoning["summary"] = summary
@@ -106,7 +114,7 @@ class OpenRouterModelAdapter:
             base_url="https://openrouter.ai/api/v1",
             max_tokens=max_tokens,
             extra_body={
-                "reasoning": {"effort": "low" if text_verification else reasoning_effort},
+                "reasoning": {"effort": "low" if text_verification else _supported_reasoning_effort(model_id, reasoning_effort)},
                 "service_tier": "fast" if text_verification else "default",
                 "usage": {"include": True},
                 "provider": {"require_parameters": True},

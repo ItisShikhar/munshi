@@ -346,6 +346,20 @@ class WindowsPointerInput:
             )
         return origin
 
+    def scroll_at_pointer(self, wheel_delta: int, validate_before_action: Callable[[], None]) -> None:
+        """Perform one approved wheel step on the current surface."""
+        if wheel_delta not in (-120, 120):
+            raise ValueError("invalid_wheel_step")
+        self._approve_action("Scroll", "Up" if wheel_delta > 0 else "Down")
+        self.check_interruption()
+        validate_before_action()
+        scroll_input = (_Input * 1)(
+            _Input(type=self._INPUT_MOUSE,
+                   mi=_MouseInput(0, 0, ctypes.c_uint32(wheel_delta).value, self._WHEEL, 0, 0))
+        )
+        if self._send_input(1, scroll_input, ctypes.sizeof(_Input)) != 1:
+            raise NativePointerUnavailable(self.position(), cursor_movement_failed=False)
+
     def move_to_and_scroll(
         self,
         target: ControlTarget,
