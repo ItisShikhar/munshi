@@ -7,7 +7,7 @@ import sys
 from urllib.parse import urlsplit
 import winreg
 
-from PySide6.QtCore import QByteArray, QEvent, QLockFile, QPoint, QProcess, QRectF, QSize, QTimer, Qt, QUrl
+from PySide6.QtCore import QByteArray, QEvent, QLockFile, QPoint, QProcess, QRectF, QSize, QThread, QTimer, Qt, QUrl
 from PySide6.QtGui import QColor, QCursor, QDesktopServices, QFontMetricsF, QLinearGradient, QPainter, QPen, QPixmap, QTextCharFormat, QTextCursor
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -52,6 +52,87 @@ def version_key(version):
     if not all(part.isdecimal() for part in parts):
         raise ValueError("Expected a numeric Windows release version.")
     return tuple(int(part) for part in parts) + (0,) * (4 - len(parts))
+
+
+class _InvalidInstallDestination(ValueError):
+    pass
+
+
+class _InstallWorker(QThread):
+    """Keep filesystem checks and installer startup off the UI thread."""
+
+    def __init__(self, payload, version, destination, data_dir, *, check_empty, parent):
+        super().__init__(parent)
+        self.payload = payload
+        self.version = version
+        self.destination = destination
+        self.data_dir = data_dir
+        self.check_empty = check_empty
+        self.error = ""
+        self.invalid_destination = False
+        self.backend_started = False
+
+    def run(self):
+        try:
+            if self.check_empty:
+                self._check_destination()
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            lock = QLockFile(str(self.data_dir / "instance.lock"))
+            lock.setStaleLockTime(0)
+            if not lock.tryLock(0):
+                self.error = translate("Exit Munshi from its tray menu or close the other installer, then retry.")
+                return
+            try:
+                self._install()
+            finally:
+                lock.unlock()
+        except _InvalidInstallDestination as error:
+            self.invalid_destination = True
+            self.error = str(error)
+        except (OSError, ValueError, RuntimeError) as error:
+            self.error = str(error)
+
+    def _check_destination(self):
+        try:
+            path = self.destination.resolve()
+            occupied = path.exists() and (not path.is_dir() or any(path.iterdir()))
+            protected = path == Path(path.anchor) or path.is_relative_to(self.data_dir.resolve())
+        except (OSError, ValueError, RuntimeError):
+            occupied = True
+            protected = False
+        if occupied or protected:
+            raise _InvalidInstallDestination(translate("Choose a new or empty folder for Munshi."))
+        self.destination = path
+
+    def _install(self):
+        previous, previous_dir = existing_installation()
+        if previous and version_key(previous) > version_key(self.version):
+            self.error = translate(
+                "Munshi {version} is already installed. Use that version or a newer installer.", version=previous,
+            )
+            return
+        if previous_dir and previous_dir != self.destination:
+            self.error = translate("Munshi was installed in another folder. Reopen Setup to update it there.")
+            return
+        logs = self.data_dir / "setup"
+        logs.mkdir(exist_ok=True)
+        log = logs / f"install-{self.version}.log"
+        process = QProcess()
+        process.setStandardOutputFile(QProcess.nullDevice())
+        process.setStandardErrorFile(QProcess.nullDevice())
+        process.start(str(self.payload), [
+            "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-",
+            f"/DIR={self.destination}", f"/LOG={log}",
+        ])
+        self.backend_started = process.waitForStarted()
+        finished = self.backend_started and process.waitForFinished(-1)
+        # A short-lived process can finish before waitForFinished begins.
+        code = process.exitCode() if self.backend_started else -1
+        if (not finished and process.state() != QProcess.ProcessState.NotRunning) or (
+            not self.backend_started or process.exitStatus() != QProcess.ExitStatus.NormalExit
+            or code != 0 or not (self.destination / "Munshi.exe").is_file()
+        ):
+            self.error = translate("Installer exit code: {code}.\nSetup log: {log}", code=code, log=log)
 
 
 class TermsBrowser(QTextBrowser):
@@ -266,13 +347,10 @@ class SetupTour(WelcomeTour):
         self._installed = False
         self._running = False
         self._data_dir = settings_file_path().parent
-        self._lock = QLockFile(str(self._data_dir / "instance.lock"))
-        self._lock.setStaleLockTime(0)
+        self._worker = None
+        self._installation_started = False
         super().__init__(size, "", "ask", dark=dark)
         self.close_button.setToolTip(translate("Close setup"))
-        self._process = QProcess(self)
-        self._process.finished.connect(self._install_finished)
-        self._process.errorOccurred.connect(self._process_error)
 
     def _make_welcome_art(self, height):
         return SetupArtwork(height)
@@ -506,51 +584,23 @@ class SetupTour(WelcomeTour):
             ))
             self._destination.setFocus()
             return False
-        try:
-            path = path.resolve()
-            occupied = path.exists() and (not path.is_dir() or any(path.iterdir()))
-            protected = path == Path(path.anchor) or path.is_relative_to(self._data_dir.resolve())
-        except (OSError, ValueError, RuntimeError):
-            occupied = True
-            protected = False
-        if occupied or protected:
-            self._destination_error.setText(translate("Choose a new or empty folder for Munshi."))
-            self._destination.setFocus()
-            return False
         self._install_dir = path
+        self._installation_started = False
         self._destination_error.clear()
         return True
 
     def _start_install(self):
+        worker = _InstallWorker(
+            self._payload, self._version, self._install_dir, self._data_dir,
+            check_empty=self._previous_version is None and not self._installation_started,
+            parent=self,
+        )
+        self._worker = worker
+        worker.finished.connect(self._install_finished)
+        worker.finished.connect(worker.deleteLater)
         self._show_page(3)
-        try:
-            self._data_dir.mkdir(parents=True, exist_ok=True)
-            if not self._lock.tryLock(0):
-                self._failed(translate("Exit Munshi from its tray menu or close the other installer, then retry."))
-                return
-            previous, previous_dir = existing_installation()
-            if previous and version_key(previous) > version_key(self._version):
-                self._lock.unlock()
-                self._failed(translate(
-                    "Munshi {version} is already installed. Use that version or a newer installer.", version=previous,
-                ))
-                return
-            if previous_dir and previous_dir != self._install_dir:
-                self._lock.unlock()
-                self._failed(translate("Munshi was installed in another folder. Reopen Setup to update it there."))
-                return
-            logs = self._data_dir / "setup"
-            logs.mkdir(exist_ok=True)
-        except (OSError, ValueError) as error:
-            self._lock.unlock()
-            self._failed(str(error))
-            return
         self._show_install_progress()
-        self._log = logs / f"install-{self._version}.log"
-        self._process.start(str(self._payload), [
-            "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-",
-            f"/DIR={self._install_dir}", f"/LOG={self._log}",
-        ])
+        QTimer.singleShot(0, worker.start)
 
     def _show_install_progress(self):
         self._running = True
@@ -573,22 +623,23 @@ class SetupTour(WelcomeTour):
         self.confirm.set_action_icon("arrow-clockwise", trailing=True)
         self.confirm.setEnabled(True)
 
-    def _process_error(self, error):
-        if error == QProcess.ProcessError.FailedToStart:
-            self._install_finished(-1, QProcess.ExitStatus.CrashExit)
-
-    def _install_finished(self, code, status):
+    def _install_finished(self):
+        worker = self._worker
+        self._worker = None
         self._running = False
-        self._lock.unlock()
+        self._install_dir = worker.destination
+        self._installation_started = self._installation_started or worker.backend_started
         self.close_button.setEnabled(True)
         self.confirm.setEnabled(True)
         self._progress.hide()
-        if status != QProcess.ExitStatus.NormalExit or code != 0 or not (self._install_dir / "Munshi.exe").is_file():
-            self._failed(translate(
-                "Installer exit code: {code}.\nSetup log: {log}", code=code, log=self._log,
-            ))
-            return
-        self._show_installed()
+        if worker.invalid_destination:
+            self._show_page(2)
+            self._destination_error.setText(worker.error)
+            self._destination.setFocus()
+        elif worker.error:
+            self._failed(worker.error)
+        else:
+            self._show_installed()
 
     def _show_installed(self):
         self._installed = True

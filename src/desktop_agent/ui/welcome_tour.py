@@ -3,7 +3,7 @@
 from math import ceil, pi, sin
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractAnimation, QMargins, QPointF, QRectF, QSizeF, Qt, QUrl, QVariantAnimation
+from PySide6.QtCore import QAbstractAnimation, QEvent, QMargins, QPointF, QRectF, QSizeF, Qt, QUrl, QVariantAnimation
 from PySide6.QtGui import QColor, QCursor, QDesktopServices, QFontMetricsF, QPainter, QPen, QTransform
 from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
@@ -251,6 +251,32 @@ class _TourButton(QPushButton):
             self._paint_action_icon(painter, icon_left - self._icon_ink.left())
 
 
+def _tour_surface_path(rect):
+    return _continuous_rect(QRectF(rect).adjusted(.5, .5, -.5, -.5), DIALOG.compact_radius)
+
+
+class _TourOutline(QWidget):
+    """Paint the frame above the full-bleed artwork without taking mouse input."""
+
+    def __init__(self, tour):
+        super().__init__(tour)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._pen = QPen(QColor(feature_color("dialog_border", tour.dark)), DIALOG.compact_border)
+        self.setGeometry(tour.rect())
+        tour.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Resize:
+            self.setGeometry(watched.rect())
+        return super().eventFilter(watched, event)
+
+    def paintEvent(self, event):
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(self._pen)
+            painter.drawPath(_tour_surface_path(self.rect()))
+
+
 class WelcomeTour(CompactDialogContent):
     preferred_width = DIALOG.minimum_width + 96
     preferred_body_height = None
@@ -343,6 +369,7 @@ class WelcomeTour(CompactDialogContent):
         self.cancel.clicked.disconnect()
         self.cancel.clicked.connect(lambda: self._show_page(self._pages.currentIndex() - 1))
         self.confirm.clicked.connect(self._advance)
+        self._outline = _TourOutline(self)
         self._show_page(0)
 
     def _make_welcome_art(self, height):
@@ -367,8 +394,7 @@ class WelcomeTour(CompactDialogContent):
     def paintEvent(self, event):
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            bounds = QRectF(self.rect()).adjusted(.5, .5, -.5, -.5)
-            painter.fillPath(_continuous_rect(bounds, DIALOG.compact_radius), self._surface_color())
+            painter.fillPath(_tour_surface_path(self.rect()), self._surface_color())
 
     @staticmethod
     def _label(text, *, heading=False, centered=False, supporting=False):
@@ -522,6 +548,7 @@ class WelcomeTour(CompactDialogContent):
         self._pages.setFixedHeight(self._body_height - artwork_height)
         self.close_button.set_idle_color(feature_color("dialog_muted", self.dark))
         self.close_button.raise_()
+        self._outline.raise_()
         self._pages.setCurrentIndex(index)
         self.cancel.setVisible(index > 0)
         last_page = index == self._pages.count() - 1
