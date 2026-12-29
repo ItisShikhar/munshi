@@ -33,7 +33,7 @@ class DialogCloseButton(QPushButton):
         self.setFixedSize(DIALOG.compact_close_width, DIALOG.compact_close_height)
         self.setStyleSheet(f"""
             QPushButton {{ background: transparent; border: none; border-radius: 0; padding: 0; }}
-            QPushButton:hover {{ background: {feature_color("close_hover", dark)}; }}
+            QPushButton:hover:enabled {{ background: {feature_color("close_hover", dark)}; }}
         """)
         parent.installEventFilter(self)
         self.move(parent.width() - self.width(), 0)
@@ -46,15 +46,23 @@ class DialogCloseButton(QPushButton):
 
     def set_idle_color(self, color):
         self._idle_color = color
-        if not self.underMouse():
+        if self.isEnabled() and not self.underMouse():
+            self.setIcon(lucide_icon("x", color))
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.EnabledChange:
+            color = self._idle_color if self.isEnabled() else feature_color("brand_button_disabled_text", self._dark)
             self.setIcon(lucide_icon("x", color))
 
     def enterEvent(self, event):
-        self.setIcon(lucide_icon("x", WHITE))
+        if self.isEnabled():
+            self.setIcon(lucide_icon("x", WHITE))
         super().enterEvent(event)
 
     def leaveEvent(self, event):
-        self.setIcon(lucide_icon("x", self._idle_color))
+        if self.isEnabled():
+            self.setIcon(lucide_icon("x", self._idle_color))
         super().leaveEvent(event)
 
 
@@ -67,7 +75,7 @@ class DialogCloseButton(QPushButton):
                 DIALOG.compact_radius,
             ).translated(-self.x(), -self.y())
             painter.setClipPath(outline)
-            if self.underMouse() or self.isDown():
+            if self.isEnabled() and (self.underMouse() or self.isDown()):
                 painter.fillRect(self.rect(), QColor(feature_color("close_hover", self._dark)))
             size = self.iconSize()
             icon_rect = self.rect()
@@ -113,13 +121,17 @@ class CompactDialogContent(QWidget):
                 color: {feature_color("dialog_action_text", dark)};
             }}
             QPushButton:focus {{ border-color: transparent; background: {hover}; }}
-            QPushButton#compactConfirm:focus {{
+            QPushButton#compactConfirm:focus:enabled {{
                 border-color: transparent;
                 background: {feature_color("dialog_action_hover", dark)};
                 color: {feature_color("dialog_action_text", dark)};
             }}
+            QPushButton#compactConfirm:disabled {{
+                background: {feature_color("brand_button_disabled_background", dark)};
+                color: {feature_color("brand_button_disabled_text", dark)};
+            }}
             QPushButton#compactClose {{ background: transparent; padding: 0; border-radius: 0; }}
-            QPushButton#compactClose:hover {{ background: {feature_color("close_hover", dark)}; }}
+            QPushButton#compactClose:hover:enabled {{ background: {feature_color("close_hover", dark)}; }}
         """)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(*([DIALOG.compact_padding + DIALOG.compact_border] * 4))
@@ -189,15 +201,32 @@ class CompactDialogContent(QWidget):
             painter.drawPath(_continuous_rect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), DIALOG.compact_radius))
 
 
+class _DialogDragArea(QWidget):
+    # Use the native title-bar drag behavior on a frameless window.
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            handle = self.window().windowHandle()
+            if handle is not None and handle.startSystemMove():
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+
 class CompactTrayDialog(QDialog):
     """Host a compact dialog on an antialiased acrylic surface."""
 
-    def __init__(self, content, parent=None, anchor=None, initial_focus=None, *, centered=False, live_backdrop=True):
+    def __init__(
+        self, content, parent=None, anchor=None, initial_focus=None, *,
+        centered=False, live_backdrop=True, movable=False,
+    ):
         window_type = Qt.WindowType.Dialog if centered else Qt.WindowType.Tool
         super().__init__(parent, window_type | Qt.WindowType.FramelessWindowHint)
         self.content = content
         self._initial_focus = initial_focus
         self._live_backdrop = live_backdrop
+        self._drag_area = None
+        self._move_backdrop_timer = None
         heading = content.findChild(QLabel, "compactTitle")
         self.setWindowTitle(heading.text() if heading is not None else content.windowTitle())
         # One per-pixel-alpha surface owns the silhouette, as in the floating bar.
@@ -206,6 +235,14 @@ class CompactTrayDialog(QDialog):
         self._backdrop_timer = QTimer(self)
         self._backdrop_timer.setInterval(QUICK_INPUT_BACKDROP_REFRESH_MS)
         self._backdrop_timer.timeout.connect(self._refresh_backdrop)
+        if movable:
+            self._drag_area = _DialogDragArea(content)
+            if not live_backdrop:
+                # Resample once after movement so video playback stays smooth during the drag.
+                self._move_backdrop_timer = QTimer(self)
+                self._move_backdrop_timer.setSingleShot(True)
+                self._move_backdrop_timer.setInterval(160)
+                self._move_backdrop_timer.timeout.connect(self._capture_backdrop)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(content)
@@ -226,32 +263,49 @@ class CompactTrayDialog(QDialog):
             max(bounds.top() + gutter, min(top, bounds.bottom() - self.height() - gutter)),
         ))
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._drag_area is not None:
+            close = self.content.close_button
+            self._drag_area.setGeometry(0, 0, max(0, self.width() - close.width()), close.height())
+            self._drag_area.raise_()
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        if self._move_backdrop_timer is not None and self.isVisible():
+            self._move_backdrop_timer.start()
+
     def showEvent(self, event):
         super().showEvent(event)
-        if sys.platform == "win32" and sys.getwindowsversion().build >= 19041:
-            from desktop_agent.platform.windows.window_backdrop import (
-                allow_desktop_capture,
-                exclude_from_desktop_capture,
-            )
-
-            window_id = int(self.winId())
-            if exclude_from_desktop_capture(window_id):
-                try:
-                    self._refresh_backdrop()
-                finally:
-                    if not self._live_backdrop:
-                        allow_desktop_capture(window_id)
-                if self._live_backdrop:
-                    self._backdrop_timer.start()
-
+        if self._capture_backdrop() and self._live_backdrop:
+            self._backdrop_timer.start()
         if self._initial_focus is not None:
             self._initial_focus.setFocus()
 
-
     def hideEvent(self, event):
         self._backdrop_timer.stop()
+        if self._move_backdrop_timer is not None:
+            self._move_backdrop_timer.stop()
         self._backdrop = QImage()
         super().hideEvent(event)
+
+    def _capture_backdrop(self):
+        if sys.platform != "win32" or sys.getwindowsversion().build < 19041:
+            return False
+        from desktop_agent.platform.windows.window_backdrop import (
+            allow_desktop_capture,
+            exclude_from_desktop_capture,
+        )
+
+        window_id = int(self.winId())
+        if not exclude_from_desktop_capture(window_id):
+            return False
+        try:
+            self._refresh_backdrop()
+        finally:
+            if not self._live_backdrop:
+                allow_desktop_capture(window_id)
+        return True
 
     def _refresh_backdrop(self):
         import pywintypes

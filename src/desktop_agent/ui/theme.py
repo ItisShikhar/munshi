@@ -10,7 +10,7 @@ WHITE = "#ffffff"
 BLACK = "#000000"
 NAV_OVERLAY_ALPHA = {"dark": (16, 24), "light": (12, 22)}
 ACRYLIC_PANEL_RGBA = {"dark": (17, 16, 15, 234), "light": (238, 235, 231, 225)}
-ACRYLIC_SURFACE_ALPHA = 217
+ACRYLIC_SURFACE_ALPHA = 230
 ACRYLIC_TINT_ALPHA = 128
 QUICK_INPUT_SURFACE_ALPHA = 128
 QUICK_INPUT_PANEL_SHADOW_ALPHA = 46
@@ -96,6 +96,8 @@ FEATURE_COLORS = MappingProxyType({
     "dialog_action_background": (BRAND_BLUE, BRAND_BLUE),
     "dialog_action_hover": (BRAND_BLUE_HOVER, BRAND_BLUE_HOVER),
     "dialog_action_text": (WHITE, WHITE),
+    "brand_button_disabled_background": ("#3b3939", "#e5e3e0"),
+    "brand_button_disabled_text": ("#a09d9a", "#73716f"),
     "thinking_fill": ("#0285ff", "#0285ff"),
     "thinking_track": ("#444343", "#dedbd8"),
     "thinking_mark_filled": ("#4eaaff", "#a3d3ff"),
@@ -126,6 +128,8 @@ FEATURE_COLORS = MappingProxyType({
     "approval_button_hover": ("#4380d8", "#4380d8"),
     "warning": ("#ff7b24", "#ff7b24"),
     "link": ("#d1d1d1", "#404040"),
+    "link_icon_hover_background": (WHITE, "#303030"),
+    "link_icon_hover_foreground": ("#303030", WHITE),
     "reorder_selected": ("#3c3c3c", "#e0e0e0"),
     "reorder_hover": ("#353535", "#eaeaea"),
     "reorder_text": ("#eeeeee", "#202020"),

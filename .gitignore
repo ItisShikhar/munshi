@@ -24,4 +24,6 @@ settings.local.json
 /src/desktop_agent/assets/models/mobileclip2-s2-modal-epoch4-vision.onnx
 /src/desktop_agent/assets/models/mobileclip2-s2-modal-epoch4-labels.npz
 /src/desktop_agent/assets/models/dekho-ui-clip-v1.onnx
+/src/desktop_agent/assets/models/dekho_ui_clip_v1.onnx
 /src/desktop_agent/assets/models/dekho-ui-clip-v1-labels.npz
+/src/desktop_agent/assets/models/dekho_ui_clip_v1_labels.npz

@@ -3,11 +3,12 @@
 from functools import lru_cache
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QRectF, Qt
+from PySide6.QtCore import QByteArray, QEasingCurve, QRectF, Qt, QVariantAnimation
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 from desktop_agent.domain.providers import model_company
+from desktop_agent.ui.motion import reduce_motion
 
 _ICON_DIR = Path(__file__).resolve().parent.parent / "assets" / "icons"
 _GENERIC_MODEL_ICON = "cpu"
@@ -32,6 +33,25 @@ _ALIASES = {
 _WEIGHTS = {"regular", "light", "bold", "fill"}
 
 
+class HoverIconAnimation(QVariantAnimation):
+    """Play one short icon motion when a control is hovered."""
+
+    def __init__(self, button):
+        super().__init__(button)
+        self.setDuration(300)
+        self.setEasingCurve(QEasingCurve.Type.InOutSine)
+        self.setKeyValues([(0.0, 0.0), (0.45, 1.0), (1.0, 0.0)])
+        self.valueChanged.connect(lambda _: button.update())
+
+    def play(self):
+        if not reduce_motion():
+            self.start()
+
+    def reset(self):
+        self.stop()
+        self.setCurrentTime(0)
+
+
 def model_icon_name(model_id: str, provider: str = "") -> str:
     company = model_company(model_id, provider)
     return (company.logo_icon if company else None) or _GENERIC_MODEL_ICON
@@ -45,12 +65,12 @@ def _icon_svg(name: str, color: str, weight: str = "regular") -> bytes:
     if not name or Path(name).name != name:
         raise ValueError("Icon name must be a plain asset name")
     asset_name = _ALIASES.get(name, name)
-    collection = "model-companies" if asset_name.startswith("model-") else "lucide"
-    path = _ICON_DIR / collection / f"{asset_name}.svg"
+    collection = "model_companies" if asset_name.startswith("model-") else "lucide"
+    path = _ICON_DIR / collection / f"{asset_name.replace('-', '_')}.svg"
     try:
         data = path.read_bytes()
     except FileNotFoundError:
-        if collection != "model-companies":
+        if collection != "model_companies":
             raise
         return _icon_svg(_GENERIC_MODEL_ICON, color, weight)
     if name in {"stop-fill", "lightning-fill"}:
@@ -71,11 +91,22 @@ def lucide_icon(
     name: str, color: str | QColor, *, size: int = 36, weight: str = "regular",
     device_pixel_ratio: float = 1.0, y_offset: float = 0.0,
 ) -> QIcon:
+    return _rasterized_icon(lucide_renderer(name, color, weight), size, device_pixel_ratio, y_offset)
+
+
+def simple_icon(name: str, color: str, *, size: int, device_pixel_ratio: float = 1.0) -> QIcon:
+    """Render a bundled Simple Icons logo in the active theme color."""
+    data = (_ICON_DIR / "simple_icons" / f"{name}.svg").read_bytes()
+    svg = data.replace(b"<svg ", f'<svg fill="{color}" '.encode("ascii"), 1)
+    return _rasterized_icon(QSvgRenderer(QByteArray(svg)), size, device_pixel_ratio)
+
+
+def _rasterized_icon(renderer, size, device_pixel_ratio, y_offset=0):
     pixels = max(1, round(size * device_pixel_ratio))
     pixmap = QPixmap(pixels, pixels)
     pixmap.setDevicePixelRatio(device_pixel_ratio)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
-    lucide_renderer(name, color, weight).render(painter, QRectF(0, y_offset, size, size))
+    renderer.render(painter, QRectF(0, y_offset, size, size))
     painter.end()
     return QIcon(pixmap)

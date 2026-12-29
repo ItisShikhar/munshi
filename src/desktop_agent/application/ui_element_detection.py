@@ -19,7 +19,7 @@ from desktop_agent.application.tool_registry import ToolDefinition, ToolModel, T
 from desktop_agent.application.window_tool_session import window_tool_session
 
 _MODEL_ASSETS = files("desktop_agent").joinpath("assets", "models")
-_MODEL_RESOURCE = _MODEL_ASSETS.joinpath("uitag-yolo-ui.onnx")
+_MODEL_RESOURCE = _MODEL_ASSETS.joinpath("uitag_yolo_ui.onnx")
 _CLASS_NAMES = (
     "Button",
     "Menu",

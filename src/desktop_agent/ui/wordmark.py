@@ -11,7 +11,7 @@ _BRANDING = Path(__file__).resolve().parent.parent / "assets" / "branding"
 
 def application_icon() -> QIcon:
     """Return the listening mascot for Munshi's windows and tray."""
-    return QIcon(str(_BRANDING / "munshi-listening-icon.svg"))
+    return QIcon(str(_BRANDING / "munshi_listening_icon.svg"))
 
 
 def render_sidebar_wordmark(size: QSize, pixel_ratio: float, color: QColor) -> QPixmap:
@@ -22,7 +22,7 @@ def render_sidebar_wordmark(size: QSize, pixel_ratio: float, color: QColor) -> Q
 
 def render_wordmark(size: QSize, pixel_ratio: float, color: QColor) -> QPixmap:
     """Render the current theme-aware wordmark at the requested size."""
-    return _render_wordmark(size, pixel_ratio, color, "Munshi_Soria_star.svg", tint=True)
+    return _render_wordmark(size, pixel_ratio, color, "munshi_soria_wordmark.svg", tint=True)
 
 
 def _render_wordmark(

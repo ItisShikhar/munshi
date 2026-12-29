@@ -4,7 +4,7 @@ Version 1.0
 
 ## 1. Agreement
 
-These terms govern your use of Munshi, a Windows desktop assistant provided by Shikhar Srivastava. By selecting **Get started** after reviewing the link to these terms, you agree to them. If you use Munshi for an organization, you must have authority to use it on that organization's systems and to share the data involved. If you do not agree, close onboarding and discontinue use.
+These terms govern your use of Munshi, a Windows desktop assistant provided by Shikhar Srivastava. By clicking **Agree and continue** in Setup, you agree to these terms. If you use Munshi for an organization, you must have authority to use it on that organization's systems and to share the data involved. If you do not agree, close Setup and discontinue use.
 
 ## 2. Desktop actions and approvals
 
@@ -30,4 +30,4 @@ These terms do not transfer ownership of your content or alter the licenses gove
 
 ## 6. Contact
 
-For questions about these terms, contact Shikhar Srivastava through [LinkedIn](https://www.linkedin.com/in/ItisShikhar) or [shikhar.dev](https://shikhar.dev). For Munshi issues and feedback, open an issue on [GitHub](https://github.com/ItisShikhar/munshi/issues).
+For questions about these terms, contact Shikhar Srivastava through [LinkedIn](https://www.linkedin.com/in/ItisShikhar). For Munshi issues and feedback, open an issue on [GitHub](https://github.com/ItisShikhar/munshi/issues).

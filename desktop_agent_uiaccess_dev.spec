@@ -1,6 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 import os
+from pathlib import Path
+import subprocess
 import sysconfig
 
 use_uiaccess = os.environ.get("MUNSHI_BUILD_STANDARD") != "1"
@@ -35,17 +37,33 @@ for package in winrt_packages:
 hiddenimports += collect_submodules('winrt.system')
 hiddenimports += ['winrt._winrt', 'winrt.runtime._internals']
 
+assets = [('src/desktop_agent/assets', 'desktop_agent/assets')]
+entry = 'src/desktop_agent/__main__.py'
+if not use_uiaccess:
+    entry = 'scripts/installer/app_entry.py'
+    # Include source assets before their renames are staged. Ignore local model
+    # downloads, animation exports and setup-only artwork.
+    asset_root = 'src/desktop_agent/assets'
+    candidates = subprocess.check_output(
+        ['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', asset_root], text=True, encoding='utf-8'
+    ).split('\0')
+    assets = [
+        (path, Path(path).parent.relative_to('src').as_posix())
+        for path in sorted(set(candidates) - {''})
+        if Path(path).is_file() and '/mascot_exports/' not in path and '/installer/' not in path
+    ]
+
 a = Analysis(
-    ['src/desktop_agent/__main__.py'],
+    [entry],
     pathex=['src'],
     binaries=[],
     datas=[
-        ('src/desktop_agent/assets', 'desktop_agent/assets'),
+        ('src/desktop_agent/THIRD_PARTY_NOTICES.md', 'desktop_agent'),
         ('src/desktop_agent/domain/default_settings.json', 'desktop_agent/domain'),
         ('src/desktop_agent/domain/model_catalog.json', 'desktop_agent/domain'),
         ('src/desktop_agent/locales', 'desktop_agent/locales'),
         ('src/desktop_agent/infrastructure/prompts', 'desktop_agent/infrastructure/prompts'),
-    ] + winrt_data,
+    ] + assets + winrt_data,
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
@@ -72,7 +90,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon='src/desktop_agent/assets/branding/munshi-listening-icon.ico',
+    icon='src/desktop_agent/assets/branding/munshi_listening_icon.ico',
     uac_uiaccess=use_uiaccess,
 )
 coll = COLLECT(

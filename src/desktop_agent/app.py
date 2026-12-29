@@ -92,7 +92,7 @@ class _VisualCursorDispatcher(QObject):
         displayed.set()
 
 
-def main() -> int:
+def main(*, require_elevation: bool = True) -> int:
     """Select platform adapters, compose services, and start the Settings window."""
     adapter = select_platform_adapter()
     if not adapter.supported:
@@ -112,7 +112,7 @@ def main() -> int:
         return 2
 
     adapter.enable_process_dpi_awareness()
-    if not adapter.ensure_elevated():
+    if require_elevation and not adapter.ensure_elevated():
         return 0
 
     os.environ["LANGSMITH_TRACING"] = "false"

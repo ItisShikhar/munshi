@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="src/desktop_agent/assets/branding/munshi-listening-icon.svg" width="112" alt="Munshi mascot">
+<img src="src/desktop_agent/assets/branding/munshi_listening_icon.svg" width="112" alt="Munshi mascot">
 
 <h1>Munshi</h1>
 
@@ -86,7 +86,7 @@ use a compatible NVIDIA driver. Do not install both runtime extras together.
 
 ## Privacy and local data
 
-Review the [Munshi Terms of Service](src/desktop_agent/assets/onboarding/TERMS.md) before using Munshi.
+Review the [Munshi Terms of Service](src/desktop_agent/assets/installer/terms_of_service.md) before using Munshi.
 
 Requests and screen evidence are sent to the configured model provider when needed to process a task. Depending on the request, this can include audio for transcription, text, UI Automation descriptions, or screenshots. The transcription platform can be selected separately in Voice settings and requires its own saved API key. Choose GPT Live Transcribe on OpenAI, or Scribe v3 Live / Scribe v2 Realtime on OpenRouter, to see words while speaking. OpenRouter realtime is an alpha service and may require workspace access; if live transcription fails, Munshi falls back to that platform's recorded-audio model and shows a notice. Live sessions may incur charges even if they later fall back. Read each provider's data terms before use.
 
@@ -150,7 +150,7 @@ production use; simulated tests do not establish that PostgreSQL policies work.
 
 ## Build and release status
 
-The project owner confirms that the public installer has been reviewed and completed. The existing PyInstaller spec is for development UIAccess; link the release installer and validation evidence in the [release checklist](docs/release-checklist.md). Review the [upcoming release notes](docs/release-notes.md) before distribution. The current package metadata version is `0.1.0` and is not a promise that a public release is ready.
+See [Install Munshi on Windows](docs/windows-installer.md) for setup, upgrades, uninstall, and how to build a versioned installer. Track release validation in the [release checklist](docs/release-checklist.md). Review the [upcoming release notes](docs/release-notes.md) before distribution. The current package metadata version is `0.1.0` and is not a promise that a public release is ready.
 
 ## Project documentation
 

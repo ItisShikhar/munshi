@@ -13,7 +13,6 @@ from pathlib import Path
 from time import monotonic
 
 from PySide6.QtCore import (
-    QByteArray,
     QEasingCurve,
     QEvent,
     QObject,
@@ -49,7 +48,6 @@ from PySide6.QtGui import (
     QPixmap,
     QTextCursor,
 )
-from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -99,7 +97,7 @@ from desktop_agent.ui.approval_menu import ApprovalMenu
 from desktop_agent.ui.design_tokens import CONTROL_SIZE, CORNERS, DIALOG, SPACING, TOOLTIP, TYPE, WINDOW
 from desktop_agent.ui.design_tokens import POPOVER
 from desktop_agent.ui.flow_layout import WrappingButtonLayout
-from desktop_agent.ui.icons import lucide_icon, model_icon_name
+from desktop_agent.ui.icons import lucide_icon, model_icon_name, simple_icon
 from desktop_agent.ui.in_app_toast import InAppToast
 from desktop_agent.ui.motion import CHEVRON_DURATION_MS, PANE_TRANSITION_MS, reduce_motion
 from desktop_agent.ui.pane_transition import paint_pane_frames
@@ -1662,16 +1660,19 @@ class _SendButton(QPushButton):
         if self.objectName() == "stopRequestButton":
             super().paintEvent(event)
             return
-        hovered = self._hovered and self.isEnabled()
-        color = WHITE if hovered else BRAND_BLUE
+        if self.isEnabled():
+            color = WHITE if self._hovered else BRAND_BLUE
+            fill = BRAND_BLUE if self._hovered else WHITE
+        else:
+            dark = getattr(self.window(), "_dark", True)
+            color = feature_color("brand_button_disabled_text", dark)
+            fill = feature_color("brand_button_disabled_background", dark)
         if color not in self._arrow_icons:
             self._arrow_icons[color] = self.window()._lucide_icon("arrow-up", color_override=color)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        if not self.isEnabled():
-            painter.setOpacity(0.5)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(BRAND_BLUE if hovered else WHITE))
+        painter.setBrush(QColor(fill))
         painter.drawEllipse(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5))
         size = self.iconSize()
         self._arrow_icons[color].paint(
@@ -2229,7 +2230,7 @@ class ResponseWindow(QDialog):
             QPushButton#queueAction::menu-indicator {{ image: none; width: 0; }}
             QPushButton#sendRequestButton {{ background: {WHITE}; border: none;
                 border-radius: {button_radius}px; padding: {icon_padding}px; }}
-            QPushButton#sendRequestButton:hover {{ background: {BRAND_BLUE}; }}
+            QPushButton#sendRequestButton:hover:enabled {{ background: {BRAND_BLUE}; }}
             QPushButton#stopRequestButton {{ background: {text}; border: none;
                 border-radius: {button_radius}px; padding: 0; }}
             QPushButton#microphoneButton {{ background: transparent; border: none;
@@ -2651,22 +2652,7 @@ class ResponseWindow(QDialog):
             if family == "lucide":
                 icon = self._lucide_icon(icon_name, color_override=link_color)
             else:
-                icon_path = (
-                    Path(__file__).resolve().parent.parent
-                    / "assets"
-                    / "icons"
-                    / family
-                    / f"{icon_name}.svg"
-                )
-                data = icon_path.read_bytes().replace(
-                    b"<svg ", f'<svg fill="{link_color}" '.encode(), 1
-                )
-                image = QImage(36, 36, QImage.Format.Format_ARGB32_Premultiplied)
-                image.fill(Qt.GlobalColor.transparent)
-                painter = QPainter(image)
-                QSvgRenderer(QByteArray(data)).render(painter)
-                painter.end()
-                icon = QIcon(QPixmap.fromImage(image))
+                icon = simple_icon(icon_name, link_color, size=CONTROL_SIZE.about_icon, device_pixel_ratio=self.devicePixelRatioF())
             icon_label.setPixmap(icon.pixmap(16, 16))
             item_layout.addWidget(icon_label)
             label = links(link(url, translate(title)))

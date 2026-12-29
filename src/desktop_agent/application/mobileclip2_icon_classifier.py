@@ -11,8 +11,8 @@ from desktop_agent.application.embedding_icon_classifier import EmbeddingIconCla
 class MobileClip2IconClassifier(EmbeddingIconClassifier):
     backend = "dekho-ui-clip-v1.0.0"
     encoder = IconEncoder(
-        vision_file="dekho-ui-clip-v1.onnx",
-        labels_file="dekho-ui-clip-v1-labels.npz",
+        vision_file="dekho_ui_clip_v1.onnx",
+        labels_file="dekho_ui_clip_v1_labels.npz",
         output="features",
         dimensions=512,
         mean=(0.0, 0.0, 0.0),

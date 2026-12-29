@@ -8,10 +8,10 @@ from PySide6.QtGui import QFont, QFontDatabase
 
 _FONT_DIRECTORY = Path(__file__).resolve().parent.parent / "assets" / "fonts"
 _BUNDLED_FONTS = {
-    "latin": ("NotoSans.ttf", "Noto Sans"),
-    "hi": ("NotoSansDevanagari.ttf", "Noto Sans Devanagari"),
-    "ja": ("NotoSansJP.ttf", "Noto Sans JP"),
-    "ko": ("NotoSansKR.ttf", "Noto Sans KR"),
+    "latin": ("noto_sans.ttf", "Noto Sans"),
+    "hi": ("noto_sans_devanagari.ttf", "Noto Sans Devanagari"),
+    "ja": ("noto_sans_jp.ttf", "Noto Sans JP"),
+    "ko": ("noto_sans_kr.ttf", "Noto Sans KR"),
 }
 _registered_families = set()
 

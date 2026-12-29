@@ -1,23 +1,22 @@
 """First launch tour using Munshi's shared compact dialog styles."""
 
-from html import escape
-from math import pi, sin
+from math import ceil, pi, sin
 from pathlib import Path
 
 from PySide6.QtCore import QAbstractAnimation, QMargins, QPointF, QRectF, QSizeF, Qt, QUrl, QVariantAnimation
-from PySide6.QtGui import QColor, QCursor, QDesktopServices, QPainter, QPen, QTextCharFormat, QTextCursor
+from PySide6.QtGui import QColor, QCursor, QDesktopServices, QFontMetricsF, QPainter, QPen, QTransform
 from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFrame, QGraphicsItem, QGraphicsPathItem, QGraphicsScene, QGraphicsView,
     QGridLayout, QHBoxLayout, QLabel, QLayout, QPushButton,
-    QScrollArea, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget,
+    QScrollArea, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from desktop_agent.i18n import translate
-from desktop_agent.ui.compact_dialog import CompactDialogContent, CompactTrayDialog, present_dialog
+from desktop_agent.ui.compact_dialog import CompactDialogContent, CompactTrayDialog
 from desktop_agent.ui.design_tokens import CORNERS, DIALOG, SPACING, TYPE
-from desktop_agent.ui.icons import lucide_icon, lucide_renderer
+from desktop_agent.ui.icons import HoverIconAnimation, lucide_icon, lucide_renderer
 from desktop_agent.ui.keycap import keycap_style
 from desktop_agent.ui.motion import reduce_motion
 from desktop_agent.ui.settings_controls import _continuous_rect
@@ -139,39 +138,97 @@ class _PermissionIcon(QWidget):
 class _TourButton(QPushButton):
     """Use the shared dialog colors with a continuous corner outline."""
 
-    # The Lucide caret occupies 8 of the 24 units in its viewbox.
-    _chevron_width = DIALOG.compact_icon * 8 / 24
+    _icon_extent = DIALOG.compact_icon
 
     def __init__(self, text, dark):
         super().__init__(text)
         self.setProperty("tourAction", True)
         self._dark = dark
-        self._chevron = None
-        self._chevron_trailing = True
-        self._chevron_visible = False
+        self._icon_name = None
+        self._action_icon = None
+        self._disabled_action_icon = None
+        self._icon_trailing = False
+        self._icon_gap = SPACING.icon_gap
+        self._icon_rotation = 0
+        self._icon_ink = QRectF()
+        self._icon_motion = HoverIconAnimation(self)
 
-    def set_chevron(self, color, *, trailing):
-        self._chevron = lucide_renderer("caret-right", color, parent=self)
-        self._chevron_trailing = trailing
-        self.set_chevron_visible(True)
+    def set_action_icon(self, name, *, trailing=False, gap=SPACING.icon_gap):
+        self._icon_name = name
+        self._icon_trailing = trailing
+        self._icon_gap = gap
+        self._icon_rotation = {"arrow-left": 90, "arrow-right": -90}.get(name, 0)
+        for renderer in (self._action_icon, self._disabled_action_icon):
+            if renderer is not None:
+                renderer.deleteLater()
+        color = "dialog_action_text" if self.objectName() == "compactConfirm" else "dialog_text"
+        # Rotate the same Lucide arrow glyph for consistent shafts and arrowheads.
+        asset = "arrow-down" if self._icon_rotation else name
+        self._action_icon = lucide_renderer(asset, feature_color(color, self._dark), parent=self) if asset else None
+        self._disabled_action_icon = (
+            lucide_renderer(asset, feature_color("brand_button_disabled_text", self._dark), parent=self)
+            if asset and self.objectName() == "compactConfirm" else None
+        )
+        self._icon_ink = self._measure_icon_ink()
+        self._icon_motion.reset()
+        self.updateGeometry()
+        self.update()
 
-    def set_chevron_visible(self, visible):
-        if visible != self._chevron_visible:
-            self._chevron_visible = visible
-            self.updateGeometry()
-            self.update()
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        if self.isEnabled() and self._action_icon is not None:
+            self._icon_motion.play()
 
     def sizeHint(self):
-        size = super().sizeHint()
-        return size.grownBy(QMargins(0, 0, round(self._chevron_span()), 0))
+        return super().sizeHint().grownBy(QMargins(0, 0, ceil(self._icon_span()), 0))
 
-    def _chevron_span(self):
-        return self._chevron_width + SPACING.icon_gap if self._chevron_visible else 0
+    def _measure_icon_ink(self):
+        if self._action_icon is None:
+            return QRectF()
+        view = self._action_icon.viewBoxF()
+        scale = self._icon_extent / max(view.width(), view.height())
+        transform = QTransform().rotate(self._icon_rotation).scale(scale, scale)
+        # Center using the painted strokes. SVG viewboxes include invisible margins.
+        ink = self._action_icon.boundsOnElement("").translated(-view.center())
+        return transform.mapRect(ink)
+
+    def _icon_span(self):
+        return self._icon_ink.width() + self._icon_gap if self._action_icon is not None else 0
+
+    def _paint_action_icon(self, painter, center):
+        if self._action_icon is None:
+            return
+        amount = float(self._icon_motion.currentValue() or 0) if self.isEnabled() else 0
+        extent = self._icon_extent
+        rect = QRectF(-extent / 2, -extent / 2, extent, extent)
+        if self._icon_rotation:
+            direction = -1 if self._icon_rotation > 0 else 1
+            painter.translate(center + direction * 2 * amount, self.height() / 2)
+            painter.rotate(self._icon_rotation)
+        else:
+            lift = -amount if self._icon_name in {"folder-open", "package-plus"} else 0
+            painter.translate(center, self.height() / 2 + lift)
+            angle = {
+                "folder-open": -12,
+                "package-plus": -9,
+                "settings-2": 18,
+                "arrow-clockwise": 45,
+            }.get(self._icon_name, 0)
+            painter.rotate(angle * amount)
+        renderer = self._action_icon
+        if not self.isEnabled() and self._disabled_action_icon is not None:
+            renderer = self._disabled_action_icon
+        renderer.render(painter, rect)
 
     def paintEvent(self, event):
-        highlighted = self.isEnabled() and (self.underMouse() or self.hasFocus())
+        enabled = self.isEnabled()
+        highlighted = enabled and (self.underMouse() or self.hasFocus())
         primary = self.objectName() == "compactConfirm"
-        if primary:
+        color = "dialog_action_text" if primary else "dialog_text"
+        if primary and not enabled:
+            fill = "brand_button_disabled_background"
+            color = "brand_button_disabled_text"
+        elif primary:
             fill = "dialog_action_hover" if highlighted and not self.isDown() else "dialog_action_background"
         elif self.objectName() == "tourMicrophoneSettings":
             fill = "onboarding_settings_button_hover" if highlighted or self.isDown() else "onboarding_settings_button"
@@ -182,78 +239,22 @@ class _TourButton(QPushButton):
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             bounds = QRectF(self.rect()).adjusted(.5, .5, -.5, -.5)
             painter.fillPath(_continuous_rect(bounds, CORNERS.settings_button), QColor(feature_color(fill, self._dark)))
-            color = "dialog_action_text" if primary else "dialog_text"
             painter.setPen(QColor(feature_color(color, self._dark)))
-            metrics = self.fontMetrics()
+            metrics = QFontMetricsF(self.font())
             ink = metrics.tightBoundingRect(self.text())
-            icon_span = self._chevron_span()
+            icon_span = self._icon_span()
             left = (self.width() - ink.width() - icon_span) / 2
-            text_left = left if self._chevron_trailing else left + icon_span
+            text_left = left if self._icon_trailing else left + icon_span
             baseline = (self.height() + metrics.ascent() - metrics.descent()) / 2
             painter.drawText(QPointF(text_left - ink.left(), baseline), self.text())
-            if self._chevron_visible:
-                icon_left = left + ink.width() + SPACING.icon_gap if self._chevron_trailing else left
-                center = icon_left + self._chevron_width / 2
-                extent = DIALOG.compact_icon
-                if not self._chevron_trailing:
-                    painter.translate(2 * center, 0)
-                    painter.scale(-1, 1)
-                self._chevron.render(painter, QRectF(
-                    center - extent / 2, (self.height() - extent) / 2, extent, extent,
-                ))
-
-
-class _TermsReaderSurface(QWidget):
-    """Paint the reader's frame independently of its transparent viewport."""
-
-    def __init__(self, dark):
-        super().__init__()
-        self._theme = theme_for(dark)
-        self._link_color = QColor(feature_color("dialog_document_link", dark))
-        self.reader = QTextBrowser()
-        self.reader.setFrameShape(QFrame.Shape.NoFrame)
-        text_color = feature_color("dialog_text", dark)
-        self.reader.setStyleSheet(f"QTextBrowser {{ background: transparent; border: 0; color: {text_color}; }}")
-        self.reader.viewport().setAutoFillBackground(False)
-        self.reader.document().setDocumentMargin(0)
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(*([SPACING.medium] * 4))
-        layout.addWidget(self.reader)
-
-    def set_markdown(self, markdown):
-        self.reader.setMarkdown(markdown)
-        document = self.reader.document()
-        anchors = []
-        block = document.begin()
-        while block.isValid():
-            fragments = block.begin()
-            while not fragments.atEnd():
-                fragment = fragments.fragment()
-                if fragment.charFormat().isAnchor():
-                    anchors.append((fragment.position(), fragment.length()))
-                fragments += 1
-            block = block.next()
-
-        link_style = QTextCharFormat()
-        link_style.setForeground(self._link_color)
-        link_style.setFontUnderline(True)
-        cursor = QTextCursor(document)
-        for start, length in anchors:
-            cursor.setPosition(start)
-            cursor.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
-            cursor.mergeCharFormat(link_style)
-
-    def paintEvent(self, event):
-        with QPainter(self) as painter:
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setBrush(QColor(self._theme.field))
-            painter.setPen(QPen(QColor(self._theme.panel_border), DIALOG.compact_border))
-            bounds = QRectF(self.rect()).adjusted(.5, .5, -.5, -.5)
-            painter.drawPath(_continuous_rect(bounds, CORNERS.settings_button))
+            icon_left = left + ink.width() + self._icon_gap if self._icon_trailing else left
+            self._paint_action_icon(painter, icon_left - self._icon_ink.left())
 
 
 class WelcomeTour(CompactDialogContent):
+    preferred_width = DIALOG.minimum_width + 96
+    preferred_body_height = None
+
     """Introduce the controls without requesting capture or changing permissions."""
 
     def __init__(self, available_size, activation_hotkey, approval_mode, *, dark):
@@ -263,7 +264,7 @@ class WelcomeTour(CompactDialogContent):
             auto_accept=False,
         )
         theme = theme_for(dark)
-        self.setFixedWidth(min(DIALOG.minimum_width + 96, max(1, available_size.width() - 32)))
+        self.setFixedWidth(min(self.preferred_width, max(1, available_size.width() - 32)))
         self.findChild(QLabel, "compactTitle").hide()
         self.findChild(QLabel, "compactDetail").hide()
         card_layout = self.layout()
@@ -284,34 +285,13 @@ class WelcomeTour(CompactDialogContent):
         dots.setContentsMargins(0, 0, 0, 0)
         dots.setSpacing(SPACING.compact)
         footer.addWidget(self._paginator, 1, 1, Qt.AlignmentFlag.AlignCenter)
-        self._terms_notice = QLabel()
-        self._terms_notice.setObjectName("tourTermsNotice")
-        self._terms_notice.setWordWrap(True)
-        notice_policy = self._terms_notice.sizePolicy()
-        notice_policy.setRetainSizeWhenHidden(True)
-        self._terms_notice.setSizePolicy(notice_policy)
-        self._terms_notice.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._terms_notice.setTextFormat(Qt.TextFormat.RichText)
-        self._terms_notice.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
-        self._terms_notice.setOpenExternalLinks(False)
-        terms_link = (
-            f'<a href="terms" style="color: {feature_color("dialog_footnote", dark)};">'
-            f'{escape(translate("Terms of Service"))}</a>'
-        )
-        self._terms_notice.setText(translate(
-            "By clicking {action}, you agree to the {terms}.",
-            action=escape(translate("Get started")),
-            terms=terms_link,
-        ))
-        self._terms_notice.linkActivated.connect(self._open_terms)
-        footer.addWidget(self._terms_notice, 0, 0, 1, 3)
         card_layout.addLayout(footer)
-        self.cancel.set_chevron(theme.text, trailing=False)
-        self.confirm.set_chevron(feature_color("dialog_action_text", dark), trailing=True)
+        self.cancel.set_action_icon("arrow-left", gap=SPACING.icon_gap + SPACING.micro)
         body_height_limit = max(100, available_size.height() - 96)
-        self._body_height = min(round(self.width() * 2 / 3) + 104, body_height_limit)
+        preferred_body_height = self.preferred_body_height or round(self.width() * 2 / 3) + 104
+        self._body_height = min(preferred_body_height, body_height_limit)
         art_height = max(1, self._body_height - 104)
-        self._welcome_art = _OnboardingVideo("Munshi_Launch_Synced_GIF.mp4", art_height)
+        self._welcome_art = self._make_welcome_art(art_height)
         card_layout.insertWidget(0, self._welcome_art)
         self._shortcut_art = self._make_shortcut_art(activation_hotkey)
         if self._shortcut_art is not None:
@@ -328,17 +308,12 @@ class WelcomeTour(CompactDialogContent):
             QPushButton[tourAction=true] {{ padding-left: {SPACING.standard}px; padding-right: {SPACING.standard}px; }}
             QLabel#tourTitle {{ font-size: {TYPE.dialog_heading}px; font-weight: {TYPE.semibold}; }}
             QLabel#tourSupporting {{ color: {feature_color("dialog_muted", dark)}; }}
-            QLabel#tourTermsNotice {{ color: {feature_color("dialog_footnote", dark)}; }}
             {keycap_style("QLabel[tourKey=true]", dark=dark)}
             QLabel[tourActivationKey=true] {{ border-color: {feature_color("dialog_action_background", dark)}; }}
         """)
 
         self._pages = QStackedWidget()
-        for page in (
-            self._welcome_page(theme.text),
-            self._access_page(theme.text, approval_mode),
-            self._shortcut_page(activation_hotkey),
-        ):
+        for page in self._tour_pages(theme.text, approval_mode, activation_hotkey):
             scroll = QScrollArea()
             scroll.setObjectName("tourScroll")
             scroll.viewport().setObjectName("tourViewport")
@@ -369,6 +344,16 @@ class WelcomeTour(CompactDialogContent):
         self.cancel.clicked.connect(lambda: self._show_page(self._pages.currentIndex() - 1))
         self.confirm.clicked.connect(self._advance)
         self._show_page(0)
+
+    def _make_welcome_art(self, height):
+        return _OnboardingVideo("munshi_launch.mp4", height)
+
+    def _tour_pages(self, foreground, approval_mode, gesture):
+        return (
+            self._welcome_page(foreground),
+            self._access_page(foreground, approval_mode),
+            self._shortcut_page(gesture),
+        )
 
     def _make_action_button(self, text):
         return _TourButton(text, self.dark)
@@ -476,6 +461,7 @@ class WelcomeTour(CompactDialogContent):
             "that turns your speech into text. You can manage mic access in Windows.",
         )
         microphone_settings = self._make_action_button(translate("Open microphone settings"))
+        microphone_settings.set_action_icon("settings-2")
         microphone_settings.setObjectName("tourMicrophoneSettings")
         microphone_settings.clicked.connect(
             lambda: QDesktopServices.openUrl(QUrl("ms-settings:privacy-microphone"))
@@ -539,9 +525,8 @@ class WelcomeTour(CompactDialogContent):
         self._pages.setCurrentIndex(index)
         self.cancel.setVisible(index > 0)
         last_page = index == self._pages.count() - 1
-        self._terms_notice.setVisible(last_page)
         self.confirm.setText(translate("Get started" if last_page else "Next"))
-        self.confirm.set_chevron_visible(not last_page)
+        self.confirm.set_action_icon("arrow-right", trailing=True, gap=SPACING.icon_gap + SPACING.micro)
         self._paginator.setAccessibleName(f"{index + 1} / {len(self._page_dots)}")
         for page, dot in enumerate(self._page_dots):
             color = theme_for(self.dark).text if page == index else feature_color("dialog_muted", self.dark)
@@ -553,31 +538,6 @@ class WelcomeTour(CompactDialogContent):
         self.layout().activate()
         self.setFixedHeight(self.layout().sizeHint().height())
         self.confirm.setFocus(Qt.FocusReason.OtherFocusReason)
-
-    def _open_terms(self, link):
-        if link != "terms":
-            return
-        content = CompactDialogContent(
-            translate("Terms of Service"), "", dark=self.dark, icon=None,
-            confirm_text=translate("Close"),
-        )
-        content.setFixedWidth(min(DIALOG.minimum_width, max(1, self.width() - 2 * SPACING.standard)))
-        content.findChild(QLabel, "compactDetail").hide()
-        surface = _TermsReaderSurface(self.dark)
-        reader = surface.reader
-        reader.setAccessibleName(translate("Terms of Service"))
-        reader.setOpenExternalLinks(True)
-        surface.set_markdown((_ONBOARDING_ASSETS / "TERMS.md").read_text(encoding="utf-8"))
-        surface.setFixedHeight(self.height() * 3 // 5)
-        content.layout().insertWidget(content.layout().count() - 2, surface)
-        if self._shortcut_art is not None:
-            self._shortcut_art.player.pause()
-        try:
-            present_dialog(self, content, initial_focus=reader, corner_radius=DIALOG.compact_radius)
-        finally:
-            if self._shortcut_art is not None:
-                self._shortcut_art.player.play()
-            self._terms_notice.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _advance(self):
         index = self._pages.currentIndex() + 1
@@ -600,7 +560,7 @@ def show_welcome_tour(activation_hotkey, approval_mode, appearance):
 
     tour = WelcomeTour(bounds.size(), activation_hotkey, approval_mode, dark=dark)
     # Resampling the desktop blur on the GUI thread interrupts video presentation.
-    dialog = CompactTrayDialog(tour, initial_focus=tour.confirm, centered=True, live_backdrop=False)
+    dialog = CompactTrayDialog(tour, initial_focus=tour.confirm, centered=True, live_backdrop=False, movable=True)
     dialog.layout().setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
     quit_on_close = application.quitOnLastWindowClosed()
     application.setQuitOnLastWindowClosed(False)

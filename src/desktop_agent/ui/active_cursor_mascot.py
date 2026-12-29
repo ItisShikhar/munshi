@@ -24,7 +24,7 @@ from desktop_agent.ui.motion import reduce_motion
 from desktop_agent.ui.theme import BRAND_BLUE, WHITE, feature_color
 
 
-_LISTENING_DETAIL = Path(__file__).resolve().parent.parent / "assets/branding/munshi-listening-detail.svg"
+_LISTENING_DETAIL = Path(__file__).resolve().parent.parent / "assets/branding/munshi_listening_detail.svg"
 # Map the 512px Figma frame to the animated face diameter.
 _LISTENING_ART_SIZE = 512 * 182 / (2 * 242.6624)
 

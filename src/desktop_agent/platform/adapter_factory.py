@@ -83,7 +83,7 @@ def _module_available(name: str) -> bool:
 def _ui_model_available() -> bool:
     try:
         assets = files("desktop_agent").joinpath("assets", "models")
-        return assets.joinpath("uitag-yolo-ui.onnx").is_file()
+        return assets.joinpath("uitag_yolo_ui.onnx").is_file()
     except (ImportError, OSError, TypeError, ModuleNotFoundError):
         return False
 

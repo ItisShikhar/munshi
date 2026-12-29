@@ -802,7 +802,7 @@
     const url = URL.createObjectURL(new Blob([svg], {type: 'image/svg+xml'}));
     const link = document.createElement('a');
     link.href = url;
-    link.download = `munshi-${state}-frame.svg`;
+    link.download = `munshi_${state.replaceAll('-', '_')}_frame.svg`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });

@@ -37,8 +37,8 @@ def main() -> None:
         stream.seek(start, 1)
         vectors = np.frombuffer(stream.read(end - start), dtype="<f4").reshape(len(labels), 512)
     target = Path(__file__).resolve().parents[1] / "src/desktop_agent/assets/models"
-    shutil.copyfile(source / "onnx/dekho-ui-clip.onnx", target / "dekho-ui-clip-v1.onnx")
-    np.savez_compressed(target / "dekho-ui-clip-v1-labels.npz", labels=labels, vectors=vectors)
+    shutil.copyfile(source / "onnx/dekho-ui-clip.onnx", target / "dekho_ui_clip_v1.onnx")
+    np.savez_compressed(target / "dekho_ui_clip_v1_labels.npz", labels=labels, vectors=vectors)
     print(f"Installed Dekho UI CLIP to {target}")
 
 

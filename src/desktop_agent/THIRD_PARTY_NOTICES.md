@@ -6,7 +6,7 @@
 
 ## UI-TAG YOLO11s UI detector
 
-Munshi uses an ONNX export of `uitag-yolo11s-ui-detect-v1`. The [model publisher](https://huggingface.co/swaynehales/uitag-yolo11s-ui-detect-v1) identifies the weights as AGPL-3.0, correcting an earlier MIT label. The base Ultralytics YOLO11 weights are AGPL-3.0. See `assets/models/uitag-yolo-ui-license.txt` for the license text. The training dataset is GroundCUA, listed as MIT by the model publisher.
+Munshi uses an ONNX export of `uitag-yolo11s-ui-detect-v1`. The [model publisher](https://huggingface.co/swaynehales/uitag-yolo11s-ui-detect-v1) identifies the weights as AGPL-3.0, correcting an earlier MIT label. The base Ultralytics YOLO11 weights are AGPL-3.0. See `assets/models/uitag_yolo_ui_license.txt` for the license text. The training dataset is GroundCUA, listed as MIT by the model publisher.
 
 The model was trained on the GroundCUA dataset. Please cite:
 
@@ -20,19 +20,19 @@ The model was trained on the GroundCUA dataset. Please cite:
 
 ## MobileNet app readiness classifiers
 
-- MobileNet-v4 Conv-Small uses the [timm ImageNet checkpoint](https://huggingface.co/timm/mobilenetv4_conv_small.e2400_r224_in1k) by Ross Wightman. Munshi exports the weights to ONNX and adds input normalization. See `assets/models/mobilenet-v4-small-license.txt` for the Apache 2.0 license.
+- MobileNet-v4 Conv-Small uses the [timm ImageNet checkpoint](https://huggingface.co/timm/mobilenetv4_conv_small.e2400_r224_in1k) by Ross Wightman. Munshi exports the weights to ONNX and adds input normalization. See `assets/models/mobilenet_v4_small_license.txt` for the Apache 2.0 license.
 
 ## Noto fonts
 
-Munshi bundles Noto Sans, Noto Sans Devanagari, Noto Sans JP and Noto Sans KR, distributed under the SIL Open Font License 1.1. Copyright and license texts are included in `assets/fonts/OFL-*.txt`.
+Munshi bundles Noto Sans, Noto Sans Devanagari, Noto Sans JP and Noto Sans KR, distributed under the SIL Open Font License 1.1. Copyright and license texts are included in `assets/fonts/ofl_*.txt`.
 
 ## Simple Icons
 
-The GitHub, Hugging Face and LinkedIn icons come from [Simple Icons](https://simpleicons.org/), distributed under CC0 1.0. See `assets/icons/simple-icons/LICENSE.txt`.
+The GitHub, Hugging Face and LinkedIn icons come from [Simple Icons](https://simpleicons.org/), distributed under CC0 1.0. See `assets/icons/simple_icons/simple_icons_license.txt`.
 
 ## Lucide
 
-Munshi's interface icons come from [Lucide](https://lucide.dev/), distributed under the ISC license. See `assets/icons/lucide/LICENSE.txt`.
+Munshi's interface icons come from [Lucide](https://lucide.dev/), distributed under the ISC license. See `assets/icons/lucide/lucide_license.txt`.
 
 ## PySide6-Shadcn-Widgets
 

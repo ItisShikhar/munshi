@@ -23,7 +23,7 @@ class WindowsSystemCursor:
     _IMAGE_HOTSPOT = (3, 3)
     _GLOW_CENTER = (27, 27)
     _POINTER_IMAGE = (
-        Path(__file__).resolve().parents[2] / "assets" / "cursors" / "glowing-pointer.png"
+        Path(__file__).resolve().parents[2] / "assets" / "cursors" / "glowing_pointer.png"
     )
 
     def __init__(self) -> None:

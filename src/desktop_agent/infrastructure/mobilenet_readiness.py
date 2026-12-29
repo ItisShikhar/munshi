@@ -48,12 +48,13 @@ def _load_model_cached(model):
     if model not in MODEL_NAMES:
         raise ValueError("Unsupported MobileNet model")
     assets = files("desktop_agent").joinpath("assets", "models")
+    asset_name = model.replace("-", "_")
     options = ort.SessionOptions()
     options.intra_op_num_threads = 4
     options.inter_op_num_threads = 1
-    with as_file(assets.joinpath(f"{model}.onnx")) as path:
+    with as_file(assets.joinpath(f"{asset_name}.onnx")) as path:
         session = ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
-    with assets.joinpath(f"{model}-readiness.npz").open("rb") as handle:
+    with assets.joinpath(f"{asset_name}_readiness.npz").open("rb") as handle:
         with np.load(handle, allow_pickle=False) as archive:
             references = archive["centroids"]
     if references.shape != (2, 1000) or not np.isfinite(references).all():
