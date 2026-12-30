@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from importlib.resources import files
 from importlib.util import find_spec
 from logging import getLogger
 from threading import Lock
@@ -17,9 +16,9 @@ from desktop_agent.application.onnx_sessions import session_options
 from desktop_agent.application.snapshot_store import validate_snapshot
 from desktop_agent.application.tool_registry import ToolDefinition, ToolModel, ToolRegistry
 from desktop_agent.application.window_tool_session import window_tool_session
+from desktop_agent.infrastructure.model_packs import model_directory
 
-_MODEL_ASSETS = files("desktop_agent").joinpath("assets", "models")
-_MODEL_RESOURCE = _MODEL_ASSETS.joinpath("uitag_yolo_ui.onnx")
+_MODEL_RESOURCE = model_directory("ui_tag") / "uitag_yolo_ui.onnx"
 _CLASS_NAMES = (
     "Button",
     "Menu",

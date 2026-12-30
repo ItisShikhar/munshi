@@ -3,7 +3,12 @@ param(
     [string]$Python = '.venv\Scripts\python.exe',
     [string]$Iscc,
     [string]$OutputDirectory = 'dist\windows-installer',
-    [switch]$PayloadOnly
+    [switch]$PayloadOnly,
+    [string]$SigningCertificateThumbprint,
+    [string]$SignTool = 'signtool.exe',
+    [switch]$ModelOnly,
+    [int]$ModelSequence = 0,
+    [string[]]$RetireModel = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,6 +23,9 @@ function Invoke-BuildTool {
 
 Push-Location (Split-Path -Parent $PSScriptRoot)
 $previousStandard = $env:MUNSHI_BUILD_STANDARD
+$previousUpdateSigner = $env:MUNSHI_UPDATE_SIGNER_FILE
+$previousModelRequirements = $env:MUNSHI_MODEL_REQUIREMENTS
+$previousFullSetupScratch = $env:MUNSHI_FULL_SETUP_SCRATCH
 $work = $null
 try {
     $Python = (Get-Command $Python -ErrorAction Stop).Source
@@ -26,7 +34,7 @@ try {
         throw 'Windows installer builds require a three-part release version in pyproject.toml.'
     }
 
-    if (-not $PayloadOnly) {
+    if (-not $PayloadOnly -and -not $ModelOnly) {
         if (-not $Iscc) {
             $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
             if ($compiler) {
@@ -49,6 +57,46 @@ try {
     New-Item -ItemType Directory -Force -Path $output | Out-Null
     $work = Join-Path ([System.IO.Path]::GetTempPath()) ('munshi-build-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $work | Out-Null
+    Write-Output "Build scratch: $work"
+    Remove-Item Env:MUNSHI_UPDATE_SIGNER_FILE -ErrorAction SilentlyContinue
+    if ($SigningCertificateThumbprint) {
+        if ($SigningCertificateThumbprint -notmatch '^[0-9a-fA-F]{40}$') {
+            throw 'Pass the Windows certificate store thumbprint of the code-signing certificate.'
+        }
+        $SignTool = (Get-Command $SignTool -ErrorAction Stop).Source
+        $certificate = Get-Item -LiteralPath "Cert:\CurrentUser\My\$SigningCertificateThumbprint"
+        if (-not $certificate.HasPrivateKey) { throw 'The selected code-signing certificate has no private key.' }
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try {
+            $pin = [BitConverter]::ToString($sha.ComputeHash($certificate.RawData)).Replace('-', '')
+        } finally {
+            $sha.Dispose()
+        }
+        $env:MUNSHI_UPDATE_SIGNER_FILE = Join-Path $work 'update_signer_sha256.txt'
+        Set-Content -LiteralPath $env:MUNSHI_UPDATE_SIGNER_FILE -Value $pin -Encoding Ascii
+    } else {
+        Write-Warning 'Unsigned build: background updates are disabled for this installer.'
+    }
+    if (-not $PayloadOnly) {
+        if ($ModelOnly -and (-not $SigningCertificateThumbprint -or $ModelSequence -lt 1)) {
+            throw 'Model-only releases need a code-signing certificate and a positive model sequence.'
+        }
+        Invoke-BuildTool $Python (@('scripts/build_model_packs.py', 'packs', $work,
+            '--version', $version, '--sequence', $ModelSequence, '--retire') + $RetireModel)
+        $env:MUNSHI_MODEL_REQUIREMENTS = Join-Path $work 'model_requirements.json'
+    }
+    if ($ModelOnly) {
+        Copy-Item -Path (Join-Path $work 'model_packs\*.zip') -Destination $output -Force
+        Invoke-BuildTool $Python @('scripts/build_model_packs.py', 'manifest', $work,
+            '--output', $output, '--tag', "v$version-models.$ModelSequence", '--model-only')
+        $manifest = Join-Path $output 'munshi_release_manifest.ps1'
+        Set-AuthenticodeSignature -FilePath $manifest -Certificate $certificate -HashAlgorithm SHA256 -TimestampServer 'http://timestamp.digicert.com' | Out-Null
+        if ((Get-AuthenticodeSignature -FilePath $manifest).Status -ne 'Valid') {
+            throw 'The release manifest signature failed verification.'
+        }
+        Write-Output $manifest
+        return
+    }
     $bundleRoot = Join-Path $work 'payload'
     $env:MUNSHI_BUILD_STANDARD = '1'
     Invoke-BuildTool $Python @('-m', 'PyInstaller', '--noconfirm', '--clean', '--distpath', $bundleRoot,
@@ -61,6 +109,15 @@ try {
 
     $repositoryUrl = Invoke-BuildTool $Python @('-c', "import sys; sys.path.insert(0, 'src'); from desktop_agent.product_metadata import REPOSITORY_URL; print(REPOSITORY_URL)")
     Invoke-BuildTool $Iscc @("/DAppVersion=$version", "/DRepositoryUrl=$repositoryUrl", "/DBundleDir=$bundle", "/O$work", 'scripts\installer\munshi.iss')
+    # Inno has the app payload now. Free the onedir build before packaging two wrappers.
+    $scratchRoot = (Resolve-Path -LiteralPath $work).Path
+    foreach ($scratch in @($bundleRoot, (Join-Path $work 'build-app'))) {
+        $resolvedScratch = (Resolve-Path -LiteralPath $scratch).Path
+        if ([IO.Path]::GetDirectoryName($resolvedScratch) -ne $scratchRoot) {
+            throw 'Unexpected build scratch directory.'
+        }
+        Remove-Item -LiteralPath $resolvedScratch -Recurse -Force
+    }
     $versionFile = Join-Path $work 'setup-version.txt'
     Set-Content -LiteralPath $versionFile -Value $version -Encoding Ascii
     $versionInfo = Join-Path $work 'setup-version-info.txt'
@@ -78,36 +135,69 @@ VSVersionInfo(
 )
 "@ | Set-Content -LiteralPath $versionInfo -Encoding Ascii
 
-    $name = "Munshi-Setup-$version-win-x64"
     $source = (Resolve-Path 'src').Path
     $assets = Join-Path $source 'desktop_agent\assets'
     # Setup uses the shared Windows Composition backdrop.
-    # Onboarding video modules belong only to the installed app.
-    Invoke-BuildTool $Python @('-m', 'PyInstaller', '--noconfirm', '--onefile', '--windowed', '--noupx',
-        '--exclude-module', 'PySide6.QtMultimedia', '--exclude-module', 'PySide6.QtMultimediaWidgets',
-        '--exclude-module', 'numpy', '--exclude-module', 'PIL.AvifImagePlugin', '--exclude-module', 'PIL._avif',
-        '--name', $name, '--version-file', $versionInfo, '--paths', $source, '--specpath', $work, '--workpath', (Join-Path $work 'build-setup'),
-        '--distpath', $work, '--icon', "$assets\branding\munshi_listening_icon.ico",
-        '--add-binary', "$source\desktop_agent\platform\windows\host_backdrop.dll;desktop_agent/platform/windows",
-        '--add-data', "$work\MunshiInstall.exe;.", '--add-data', "$versionFile;.",
-        '--add-data', "$assets\installer\munshi_setup_welcome.png;desktop_agent/assets/installer",
-        '--add-data', "$assets\installer\terms_of_service.md;desktop_agent/assets/installer",
-        '--add-data', "$assets\installer\hand_wave.svg;desktop_agent/assets/installer",
-        '--add-data', "$assets\branding\munshi_listening_icon.svg;desktop_agent/assets/branding",
-        '--add-data', "$assets\icons;desktop_agent/assets/icons",
-        '--add-data', "$source\desktop_agent\locales;desktop_agent/locales",
-        '--add-data', "$source\desktop_agent\domain\model_catalog.json;desktop_agent/domain",
-        '--add-data', "$source\desktop_agent\domain\default_settings.json;desktop_agent/domain",
-        'scripts\installer\setup_entry.py')
+    Remove-Item Env:MUNSHI_FULL_SETUP_SCRATCH -ErrorAction SilentlyContinue
+    foreach ($slim in @($true, $false)) {
+        $name = "Munshi-Setup-$version-win-x64"
+        $packArgs = @()
+        if ($slim) {
+            $name += '-slim'
+        } else {
+            $env:MUNSHI_FULL_SETUP_SCRATCH = $work
+            $packArgs = @('--add-data', "$work\model_packs;model_packs")
+        }
+        Invoke-BuildTool $Python (@('scripts/installer/build_setup.py', '--noconfirm', '--onefile', '--windowed', '--noupx',
+            '--exclude-module', 'PySide6.QtMultimedia', '--exclude-module', 'PySide6.QtMultimediaWidgets',
+            '--exclude-module', 'numpy', '--exclude-module', 'PIL.AvifImagePlugin', '--exclude-module', 'PIL._avif',
+            '--name', $name, '--version-file', $versionInfo, '--paths', $source, '--specpath', $work, '--workpath', (Join-Path $work 'build-setup'),
+            '--distpath', $work, '--icon', "$assets\branding\munshi_listening_icon.ico",
+            '--add-binary', "$source\desktop_agent\platform\windows\host_backdrop.dll;desktop_agent/platform/windows",
+            '--add-data', "$work\MunshiInstall.exe;.", '--add-data', "$versionFile;.",
+            '--add-data', "$assets\installer\munshi_setup_welcome.png;desktop_agent/assets/installer",
+            '--add-data', "$assets\installer\terms_of_service.md;desktop_agent/assets/installer",
+            '--add-data', "$assets\installer\hand_wave.svg;desktop_agent/assets/installer",
+            '--add-data', "$assets\branding\munshi_listening_icon.svg;desktop_agent/assets/branding",
+            '--add-data', "$assets\icons;desktop_agent/assets/icons",
+            '--add-data', "$source\desktop_agent\locales;desktop_agent/locales",
+            '--add-data', "$source\desktop_agent\domain\model_catalog.json;desktop_agent/domain",
+            '--add-data', "$source\desktop_agent\domain\default_settings.json;desktop_agent/domain",
+            '--add-data', "$work\model_requirements.json;.",
+            'scripts\installer\setup_entry.py') + $packArgs)
 
-    $artifact = Join-Path $output "$name.exe"
-    Move-Item -LiteralPath (Join-Path $work "$name.exe") -Destination $artifact -Force
-    $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
-    Set-Content -LiteralPath "$artifact.sha256" -Value "$hash  $name.exe" -Encoding Ascii
-    Get-ChildItem -LiteralPath $output -File -Filter 'Munshi-Setup-*-win-x64.exe*' |
-        Where-Object { $_.FullName -ne $artifact -and $_.FullName -ne "$artifact.sha256" } |
-        Remove-Item
-    Write-Output $artifact
+        if ($SigningCertificateThumbprint) {
+            $setupExe = Join-Path $work "$name.exe"
+            Invoke-BuildTool $SignTool @('sign', '/sha1', $SigningCertificateThumbprint, '/fd', 'SHA256',
+                '/tr', 'http://timestamp.digicert.com', '/td', 'SHA256', $setupExe)
+            Invoke-BuildTool $SignTool @('verify', '/pa', $setupExe)
+        }
+        $artifact = Join-Path $output "$name.exe"
+        Move-Item -LiteralPath (Join-Path $work "$name.exe") -Destination $artifact -Force
+        $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+        Set-Content -LiteralPath "$artifact.sha256" -Value "$hash  $name.exe" -Encoding Ascii
+        Write-Output $artifact
+        $package = Join-Path $work "build-setup\$name\$name.pkg"
+        if (Test-Path -LiteralPath $package -PathType Leaf) {
+            Remove-Item -LiteralPath $package -Force
+        }
+    }
+    # Re-create deterministic release archives after packaging. Moving them
+    # into place avoids leaving a second copy in the build scratch directory.
+    Invoke-BuildTool $Python (@('scripts/build_model_packs.py', 'packs', $work,
+        '--version', $version, '--sequence', $ModelSequence, '--retire') + $RetireModel)
+    Move-Item -Path (Join-Path $work 'model_packs\*.zip') -Destination $output -Force
+
+    if ($SigningCertificateThumbprint) {
+        Invoke-BuildTool $Python @('scripts/build_model_packs.py', 'manifest', $work,
+            '--output', $output, '--tag', "v$version")
+        $manifest = Join-Path $output 'munshi_release_manifest.ps1'
+        Set-AuthenticodeSignature -FilePath $manifest -Certificate $certificate -HashAlgorithm SHA256 -TimestampServer 'http://timestamp.digicert.com' | Out-Null
+        if ((Get-AuthenticodeSignature -FilePath $manifest).Status -ne 'Valid') {
+            throw 'The release manifest signature failed verification.'
+        }
+        Write-Output $manifest
+    }
 } finally {
     if ($work -and -not $PayloadOnly -and (Test-Path -LiteralPath $work)) {
         $tempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
@@ -118,5 +208,8 @@ VSVersionInfo(
         }
     }
     $env:MUNSHI_BUILD_STANDARD = $previousStandard
+    $env:MUNSHI_UPDATE_SIGNER_FILE = $previousUpdateSigner
+    $env:MUNSHI_MODEL_REQUIREMENTS = $previousModelRequirements
+    $env:MUNSHI_FULL_SETUP_SCRATCH = $previousFullSetupScratch
     Pop-Location
 }

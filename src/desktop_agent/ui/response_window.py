@@ -1715,6 +1715,11 @@ class _TitleBar(QWidget):
         self.menu_bar.setNativeMenuBar(False)
         layout.addWidget(self.menu_bar, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addStretch(1)
+        self.update_button = QPushButton(self)
+        self.update_button.setObjectName("titleControl")
+        self.update_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.update_button.hide()
+        layout.addWidget(self.update_button)
         self.controls = []
         for name, icon, callback in (
             ("Minimize", "minus", window.showMinimized),
@@ -1737,6 +1742,7 @@ class _TitleBar(QWidget):
         self.menu_bar.setFixedHeight(max(1, height - CONTROL_SIZE.title_bar_button_inset))
         self.refresh_menu_width()
         self.sidebar_button.setFixedSize(CONTROL_SIZE.title_bar_sidebar_width, height - CONTROL_SIZE.title_bar_button_inset)
+        self.update_button.setFixedSize(height, height)
         for button, _ in self.controls:
             button.setFixedSize(CONTROL_SIZE.title_bar_button_width, height)
 
@@ -2345,6 +2351,7 @@ class ResponseWindow(QDialog):
             icon_color = WHITE if button.objectName() == "titleClose" and button.underMouse() else None
             button.setIcon(self._lucide_icon(icon_name, color_override=icon_color))
             button.setIconSize(QSize(icon_size, icon_size))
+        self._title_bar.update_button.setIcon(self._lucide_icon("download", muted=True))
         self._title_bar.sidebar_button.setIcon(self._lucide_icon("sidebar-simple", muted=True))
         self._title_bar.sidebar_button.setIconSize(QSize(16, 16))
         self.setProperty("lightAppearance", not dark)

@@ -1,7 +1,7 @@
 """Estimate app readiness from tiled MobileNet image features."""
 
 from functools import lru_cache
-from importlib.resources import as_file, files
+from importlib.resources import as_file
 from logging import getLogger
 from threading import Lock
 
@@ -47,7 +47,9 @@ def _load_model_cached(model):
 
     if model not in MODEL_NAMES:
         raise ValueError("Unsupported MobileNet model")
-    assets = files("desktop_agent").joinpath("assets", "models")
+    from desktop_agent.infrastructure.model_packs import model_directory
+
+    assets = model_directory("mobilenet")
     asset_name = model.replace("-", "_")
     options = ort.SessionOptions()
     options.intra_op_num_threads = 4

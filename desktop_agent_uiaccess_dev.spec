@@ -39,6 +39,7 @@ hiddenimports += ['winrt._winrt', 'winrt.runtime._internals']
 
 assets = [('src/desktop_agent/assets', 'desktop_agent/assets')]
 entry = 'src/desktop_agent/__main__.py'
+model_requirements = os.environ.get('MUNSHI_MODEL_REQUIREMENTS')
 if not use_uiaccess:
     entry = 'scripts/installer/app_entry.py'
     # Include source assets before their renames are staged. Ignore local model
@@ -51,16 +52,26 @@ if not use_uiaccess:
         (path, Path(path).parent.relative_to('src').as_posix())
         for path in sorted(set(candidates) - {''})
         if Path(path).is_file() and '/mascot_exports/' not in path and '/installer/' not in path
+        and (not model_requirements or '/models/' not in path)
     ]
+    # The installed app shares this artwork with the standalone updater.
+    assets.append((f"{asset_root}/installer/munshi_setup_welcome.png", "desktop_agent/assets/installer"))
 
-# Intent weights are downloaded separately and explicitly packaged.
-intent_assets = Path('src/desktop_agent/assets/models/local_intent')
-for asset in ('encoder.onnx', 'tokenizer.json', 'intent_head.npz', 'benchmark.json'):
-    source = intent_assets / asset
-    if not source.is_file():
-        raise RuntimeError(f'Missing local intent asset: {source}')
-    if not use_uiaccess:
-        assets.append((str(source), 'desktop_agent/assets/models/local_intent'))
+# The release build supplies the SHA-256 fingerprint of the selected code-signing certificate.
+update_pin = os.environ.get("MUNSHI_UPDATE_SIGNER_FILE")
+if not use_uiaccess and update_pin:
+    assets.append((update_pin, "desktop_agent"))
+
+if not use_uiaccess:
+    if model_requirements:
+        assets.append((model_requirements, "desktop_agent"))
+    else:
+        intent_assets = Path("src/desktop_agent/assets/models/local_intent")
+        for asset in ("encoder.onnx", "tokenizer.json", "intent_head.npz", "benchmark.json"):
+            source = intent_assets / asset
+            if not source.is_file():
+                raise RuntimeError(f"Missing local intent asset: {source}")
+            assets.append((str(source), "desktop_agent/assets/models/local_intent"))
 
 a = Analysis(
     [entry],

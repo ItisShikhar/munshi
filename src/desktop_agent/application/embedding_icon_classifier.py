@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import lru_cache
-from importlib.resources import as_file, files
+from importlib.resources import as_file
 from pathlib import Path
 from threading import Lock
 
@@ -13,8 +13,7 @@ from PIL import Image, ImageOps
 
 from desktop_agent.application.icon_classifier import IconMatch
 from desktop_agent.application.onnx_sessions import session_options
-
-_MODELS = files("desktop_agent").joinpath("assets", "models")
+from desktop_agent.infrastructure.model_packs import model_directory
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,7 +50,7 @@ def _load(encoder: IconEncoder, cpu_threads: int):
 def _load_cached(encoder: IconEncoder, cpu_threads: int):
     import onnxruntime as ort
 
-    root = Path(encoder.model_dir) if encoder.model_dir else _MODELS
+    root = Path(encoder.model_dir) if encoder.model_dir else model_directory("dekho")
     with as_file(root.joinpath(encoder.vision_file)) as model:
         session = ort.InferenceSession(
             str(model),
@@ -115,7 +114,7 @@ class EmbeddingIconClassifier:
     @classmethod
     def available(cls) -> bool:
         return all(
-            _MODELS.joinpath(name).is_file()
+            model_directory("dekho").joinpath(name).is_file()
             for name in (
                 cls.encoder.vision_file,
                 cls.encoder.labels_file,

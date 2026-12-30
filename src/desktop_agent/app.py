@@ -2,6 +2,8 @@
 
 import logging
 import os
+from pathlib import Path
+import subprocess
 import sys
 import time
 from threading import Event, Thread
@@ -544,6 +546,30 @@ def main(*, require_elevation: bool = True) -> int:
         request_controller=request_controller,
     )
 
+    from desktop_agent.ui.update_controller import UpdateController
+
+    restart_models = False
+
+    def restart_after_model_update():
+        nonlocal restart_models
+        restart_models = True
+
+    updater = UpdateController.for_installation(
+        response_window, preferences_path.parent, settings_repository.load,
+        response_window.close_for_exit,
+        lambda: request_controller.is_busy(include_queued=False), application.quit,
+        restart_after_model_update,
+    )
+    if updater is not None:
+        response_window._title_bar.update_button.clicked.connect(updater.open_dialog)
+        response_window._system_tray.update_action.triggered.connect(updater.open_dialog)
+        window.auto_download_updates_saved.connect(updater.preference_changed)
+        application.aboutToQuit.connect(updater.stop)
+        window.set_model_pack_controls(updater)
+        if updater.model_plan is not None:
+            Thread(target=updater.retry_retired_cleanup, daemon=True,
+                   name="munshi-model-cleanup").start()
+
     def replace_existing_instance():
         if request_controller.is_busy():
             request_controller.handle_cancel_activation()
@@ -693,4 +719,10 @@ def main(*, require_elevation: bool = True) -> int:
     QTimer.singleShot(0, reveal_startup_controls)
     exit_code = application.exec()
     instance.release()
+    if restart_models:
+        try:
+            subprocess.Popen([sys.executable], cwd=Path(sys.executable).parent,
+                             env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"})
+        except OSError:
+            logging.getLogger(__name__).exception("Could not reopen Munshi after model update")
     return exit_code

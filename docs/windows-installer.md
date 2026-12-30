@@ -18,10 +18,12 @@ Use x64 Windows Python with the `agent,ui-detection-cpu,dev` extras installed in
 .\scripts\build_windows_installer.ps1 -Iscc 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
 ```
 
-The script reads the version from `pyproject.toml` and writes the installer and SHA-256 file to `dist/windows-installer`. Use `-PayloadOnly` to build the runnable app bundle without the installer compiler. The installer uses the Terms of Service linked from the repository root. Setup logs are written to `%LOCALAPPDATA%\munshi\setup`.
+The script reads the version from `pyproject.toml` and writes the full and slim installers, their SHA-256 files, and the four model archives to `dist/windows-installer`. Use `-PayloadOnly` to build the runnable app bundle without the installer compiler. The installer uses the Terms of Service linked from the repository root. Setup logs are written to `%LOCALAPPDATA%\munshi\setup`.
 
 Before publishing, sign the installer and regenerate its checksum after signing. Validate clean install, first launch, upgrade, uninstall and retained data as a standard user on a clean Windows 11 x64 machine.
 
 ## Automatic updates
 
-The first installer supports manual upgrades. The next phase needs a release feed with a published version and release notes, a SHA-256 digest, and a signed installer. The app should verify the download and expected signer, then install after the user opts in and the app is idle. Reuse the install engine and preserve local state across the update.
+Use the full installer on a new PC or to repair missing model files. Signed installations receive slim updates through Munshi. Model packs live alongside local app data and survive app upgrades. In Settings, open **Models & providers > Local model packs** to manage optional packs individually.
+
+See [Windows update releases](windows_update_releases.md) for signing, publishing and model-only releases.

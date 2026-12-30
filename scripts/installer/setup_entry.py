@@ -5,7 +5,6 @@ from pathlib import Path
 import subprocess
 import sys
 from urllib.parse import urlsplit
-import winreg
 
 from PySide6.QtCore import QByteArray, QEvent, QLockFile, QPoint, QProcess, QRectF, QSize, QThread, QTimer, Qt, QUrl
 from PySide6.QtGui import QColor, QCursor, QDesktopServices, QFontMetricsF, QLinearGradient, QPainter, QPen, QPixmap, QTextCharFormat, QTextCursor
@@ -17,34 +16,19 @@ from PySide6.QtWidgets import (
 )
 
 from desktop_agent.i18n import install_translation, translate
+from desktop_agent.infrastructure.model_packs import REQUIRED, ModelStore, read_plan
 from desktop_agent.infrastructure.paths import settings_file_path
+from desktop_agent.infrastructure.windows_installation import existing_installation
 from desktop_agent.product_metadata import AUTHOR_NAME, GITHUB_PROFILE_URL, LINKEDIN_URL, repository_links
 from desktop_agent.ui.compact_dialog import CompactTrayDialog
 from desktop_agent.ui.design_tokens import CONTROL_SIZE, CORNERS, DIALOG, SPACING, TYPE
 from desktop_agent.ui.icons import lucide_icon, simple_icon
+from desktop_agent.ui.installer_artwork import INSTALLER_ASSETS, SetupArtwork
 from desktop_agent.ui.settings_controls import _continuous_rect
 from desktop_agent.ui.theme import feature_color, theme_for
 from desktop_agent.ui.typography import medium_ui_font
-from desktop_agent.ui.welcome_tour import WelcomeTour, _ONBOARDING_ASSETS
+from desktop_agent.ui.welcome_tour import WelcomeTour
 from desktop_agent.ui.wordmark import application_icon
-
-
-_INSTALLER_ASSETS = _ONBOARDING_ASSETS.with_name("installer")
-
-
-def existing_installation():
-    key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Munshi.Desktop_is1"
-    try:
-        registry = winreg.OpenKey(winreg.HKEY_CURRENT_USER, key, access=winreg.KEY_READ | winreg.KEY_WOW64_64KEY)
-    except FileNotFoundError:
-        return None, None
-    with registry:
-        version = winreg.QueryValueEx(registry, "DisplayVersion")[0]
-        try:
-            location = winreg.QueryValueEx(registry, "InstallLocation")[0]
-        except FileNotFoundError:
-            location = ""
-    return version, Path(location) if location else None
 
 
 def version_key(version):
@@ -61,13 +45,14 @@ class _InvalidInstallDestination(ValueError):
 class _InstallWorker(QThread):
     """Keep filesystem checks and installer startup off the UI thread."""
 
-    def __init__(self, payload, version, destination, data_dir, *, check_empty, parent):
+    def __init__(self, payload, version, destination, data_dir, *, check_empty, parent, update_from=None):
         super().__init__(parent)
         self.payload = payload
         self.version = version
         self.destination = destination
         self.data_dir = data_dir
         self.check_empty = check_empty
+        self.update_from = update_from
         self.error = ""
         self.invalid_destination = False
         self.backend_started = False
@@ -79,7 +64,7 @@ class _InstallWorker(QThread):
             self.data_dir.mkdir(parents=True, exist_ok=True)
             lock = QLockFile(str(self.data_dir / "instance.lock"))
             lock.setStaleLockTime(0)
-            if not lock.tryLock(0):
+            if not lock.tryLock(45000 if self.update_from else 0):
                 self.error = translate("Exit Munshi from its tray menu or close the other installer, then retry.")
                 return
             try:
@@ -106,6 +91,13 @@ class _InstallWorker(QThread):
 
     def _install(self):
         previous, previous_dir = existing_installation()
+        if self.update_from is not None and (
+            previous != self.update_from or previous_dir is None
+            or previous_dir.resolve() != self.destination.resolve()
+            or version_key(self.version) <= version_key(previous)
+        ):
+            self.error = translate("The installed version changed. Open Munshi and check for updates again.")
+            return
         if previous and version_key(previous) > version_key(self.version):
             self.error = translate(
                 "Munshi {version} is already installed. Use that version or a newer installer.", version=previous,
@@ -114,6 +106,18 @@ class _InstallWorker(QThread):
         if previous_dir and previous_dir != self.destination:
             self.error = translate("Munshi was installed in another folder. Reopen Setup to update it there.")
             return
+        requirements = self.payload.with_name("model_requirements.json")
+        plan = read_plan(requirements) if requirements.is_file() else None
+        store = ModelStore(self.data_dir / "models")
+        if plan is not None:
+            if plan.app_version != self.version:
+                raise ValueError("Model requirements do not match Setup.")
+            for pack in plan.packs:
+                archive = requirements.parent / "model_packs" / pack.name
+                if archive.is_file():
+                    store.stage(archive, pack)
+                elif (pack.model_id in REQUIRED or store.has_model(pack.model_id)) and not store.valid(pack):
+                    raise ValueError(translate("A required model is missing. Use the full Munshi installer."))
         logs = self.data_dir / "setup"
         logs.mkdir(exist_ok=True)
         log = logs / f"install-{self.version}.log"
@@ -133,6 +137,13 @@ class _InstallWorker(QThread):
             or code != 0 or not (self.destination / "Munshi.exe").is_file()
         ):
             self.error = translate("Installer exit code: {code}.\nSetup log: {log}", code=code, log=log)
+        elif plan is not None or self.update_from is not None:
+            installed, directory = existing_installation()
+            if installed != self.version or directory is None or directory.resolve() != self.destination.resolve():
+                self.error = translate("Could not verify the installed update. Setup log: {log}", log=log)
+            elif plan is not None:
+                legacy_root = self.destination / "_internal" / "desktop_agent" / "assets" / "models"
+                store.retire(store.active_plan(plan), legacy_root=legacy_root)
 
 
 class TermsBrowser(QTextBrowser):
@@ -240,30 +251,6 @@ class TermsReaderSurface(QWidget):
             painter.setPen(QPen(QColor(self._theme.panel_border), DIALOG.compact_border))
             bounds = QRectF(self.rect()).adjusted(.5, .5, -.5, -.5)
             painter.drawPath(_continuous_rect(bounds, CORNERS.settings_button))
-
-
-class SetupArtwork(QWidget):
-    def __init__(self, height):
-        super().__init__()
-        self._image = QPixmap(str(_INSTALLER_ASSETS / "munshi_setup_welcome.png"))
-        self.setFixedHeight(height)
-
-    def set_active(self, active):
-        self.setVisible(active)
-
-    def paintEvent(self, event):
-        if self._image.isNull():
-            return
-        bounds = QRectF(self.rect())
-        clip = bounds.adjusted(0, 0, 0, DIALOG.compact_radius)
-        with QPainter(self) as painter:
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            painter.setClipPath(_continuous_rect(clip, DIALOG.compact_radius))
-            size = self._image.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding)
-            target = QRectF(0, 0, size.width(), size.height())
-            target.moveCenter(bounds.center())
-            painter.drawPixmap(target, self._image, QRectF(self._image.rect()))
 
 
 class SetupLinkButton(QToolButton):
@@ -390,7 +377,7 @@ class SetupTour(WelcomeTour):
         pixmap = QPixmap(pixels, pixels)
         pixmap.setDevicePixelRatio(dpr)
         pixmap.fill(Qt.GlobalColor.transparent)
-        svg = (_INSTALLER_ASSETS / "hand_wave.svg").read_bytes()
+        svg = (INSTALLER_ASSETS / "hand_wave.svg").read_bytes()
         renderer = QSvgRenderer(QByteArray(svg.replace(b"currentColor", foreground.encode("ascii"))))
         with QPainter(pixmap) as painter:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -455,7 +442,7 @@ class SetupTour(WelcomeTour):
         terms.reader.setAccessibleName(translate("Terms of Service"))
         terms.reader.setOpenExternalLinks(True)
         terms.setMinimumHeight(132)
-        terms.set_markdown((_INSTALLER_ASSETS / "terms_of_service.md").read_text(encoding="utf-8"))
+        terms.set_markdown((INSTALLER_ASSETS / "terms_of_service.md").read_text(encoding="utf-8"))
         layout.addWidget(terms, 1)
         return page
 
@@ -656,6 +643,87 @@ class SetupDialog(CompactTrayDialog):
             super().reject()
 
 
+def run_update(bundle, version, previous, *, dark, launch=subprocess.Popen):
+    from desktop_agent.ui.update_dialog import UpdateCard, UpdateDialog
+
+    card = UpdateCard(dark=dark)
+    card.heading.setText(translate("Updating Munshi"))
+    card.set_version(version)
+    card.action_row.hide()
+    dialog = UpdateDialog(card, centered=True, movable=True)
+    dialog.setWindowIcon(application_icon())
+    worker = None
+    installed = False
+    log_button = card._make_action_button(translate("Open setup log"))
+    log_button.hide()
+    card.body_layout.insertWidget(card.body_layout.count() - 1, log_button)
+
+    def open_log():
+        log = settings_file_path().parent / "setup" / f"install-{version}.log"
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(log)))
+
+    log_button.clicked.connect(open_log)
+
+    def reopen():
+        try:
+            launch([str(destination / "Munshi.exe")], cwd=destination)
+        except OSError:
+            card.detail.setText(translate("The update is installed. Open Munshi from the Start menu."))
+            card.confirm.setText(translate("Open Munshi"))
+            card.action_row.show()
+            return
+        dialog.accept()
+
+    def finish():
+        nonlocal worker, installed
+        error = worker.error
+        worker.deleteLater()
+        worker = None
+        dialog.busy = False
+        card.close_button.setEnabled(True)
+        card.progress.hide()
+        if error:
+            card.action_row.show()
+            card.heading.setText(translate("Could not install the update"))
+            card.detail.setText(error)
+            card.confirm.setText(translate("Retry"))
+            log_button.setVisible((settings_file_path().parent / "setup" / f"install-{version}.log").is_file())
+            return
+        installed = True
+        reopen()
+
+    registered, destination = existing_installation()
+    def start():
+        nonlocal worker
+        if installed:
+            reopen()
+            return
+        if registered != previous or destination is None or version_key(version) <= version_key(previous):
+            card.heading.setText(translate("Could not install the update"))
+            card.detail.setText(translate("The installed version changed. Open Munshi and check for updates again."))
+            card.confirm.setEnabled(False)
+            card.action_row.show()
+            return
+        dialog.busy = True
+        log_button.hide()
+        card.action_row.hide()
+        card.close_button.setEnabled(False)
+        card.heading.setText(translate("Updating Munshi"))
+        card.detail.setText(translate("This may take a moment.\nMunshi will reopen when the update completes."))
+        card.progress.show()
+        worker = _InstallWorker(
+            bundle / "MunshiInstall.exe", version, destination, settings_file_path().parent,
+            check_empty=False, update_from=previous, parent=dialog,
+        )
+        worker.finished.connect(finish)
+        worker.start()
+
+    card.confirm.clicked.connect(start)
+    QTimer.singleShot(0, start)
+    dialog.exec()
+    return 0 if installed else 1
+
+
 def main():
     application = QApplication(sys.argv[:1])
     install_translation(application)
@@ -668,7 +736,14 @@ def main():
         scheme == Qt.ColorScheme.Unknown and application.palette().window().color().lightness() < 128
     )
     bundle = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
-    setup = SetupTour(screen.availableGeometry().size(), (bundle / "setup-version.txt").read_text().strip(),
+    version = (bundle / "setup-version.txt").read_text().strip()
+    if len(sys.argv) == 3 and sys.argv[1] == "--update-from":
+        try:
+            version_key(sys.argv[2])
+        except ValueError:
+            return 2
+        return run_update(bundle, version, sys.argv[2], dark=dark)
+    setup = SetupTour(screen.availableGeometry().size(), version,
                       bundle / "MunshiInstall.exe", dark=dark)
     dialog = SetupDialog(setup, initial_focus=setup.confirm, centered=True, movable=True)
     dialog.layout().setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)

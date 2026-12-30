@@ -412,6 +412,7 @@ class SettingsWindow(QMainWindow):
     mouse_trail_saved = Signal(bool)
     local_diagnostics_saved = Signal(bool)
     activation_hotkey_saved = Signal(str)
+    auto_download_updates_saved = Signal(bool)
     approval_mode_saved = Signal(str)
     decision_model_status = Signal(str, str, str)
     model_warmup_status = Signal(str, str)
@@ -1324,6 +1325,8 @@ class SettingsWindow(QMainWindow):
             self.appearance_combo.findData(self._settings.appearance)
         )
         preferences.addRow(translate("Appearance"), self.appearance_combo)
+        self.auto_download_updates_checkbox = _SettingsSwitch(translate("Auto-download updates"))
+        preferences.addRow(self.auto_download_updates_checkbox)
         self.reduce_motion_combo = SettingsComboBox()
         for label, value in (("System", "system"), ("On", "on"), ("Off", "off")):
             self.reduce_motion_combo.addItem(translate(label), value)
@@ -1538,6 +1541,9 @@ class SettingsWindow(QMainWindow):
         usage_list.addWidget(usage_note)
         usage_list.addWidget(self.token_usage_label)
         page_layouts["Models & providers"].addLayout(usage_list)
+        self._model_packs_panel = QWidget()
+        self._model_packs_panel.hide()
+        page_layouts["Models & providers"].addWidget(self._model_packs_panel)
 
         self._custom_model_fields = {}
         for form, combo, editor, page_index in (
@@ -2256,6 +2262,7 @@ class SettingsWindow(QMainWindow):
         hotkey_index = self.hotkey_combo.findData(self._settings.activation_hotkey)
         if hotkey_index >= 0:
             self.hotkey_combo.setCurrentIndex(hotkey_index)
+        self.auto_download_updates_checkbox.setChecked(self._settings.auto_download_updates)
         self.sounds_enabled_checkbox.setChecked(self._settings.sounds_enabled)
         self.sound_checkbox.setChecked(self._settings.activation_sound_enabled)
         self.sound_checkbox.setEnabled(self._settings.sounds_enabled)
@@ -2909,6 +2916,77 @@ class SettingsWindow(QMainWindow):
         Thread(target=run, name="icon-model-download", daemon=True).start()
 
     @Slot(bool, str)
+    def set_model_pack_controls(self, updater):
+        from desktop_agent.infrastructure.model_packs import REQUIRED
+
+        if updater.model_plan is None:
+            return
+        panel = self._model_packs_panel
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, _SETTINGS_SECTION_GAP, 0, 0)
+        layout.setSpacing(_SETTINGS_ROW_GAP)
+        heading = QLabel(translate("Local model packs"))
+        heading.setObjectName("settingsRowTitle")
+        layout.addWidget(heading)
+        rows = {}
+        for model_id, name in (
+            ("local_intent", translate("Local intent")),
+            ("dekho", "Dekho"),
+            ("ui_tag", "UI-TAG"),
+            ("mobilenet", "MobileNet"),
+        ):
+            row = QHBoxLayout()
+            row.addWidget(QLabel(name))
+            status = QLabel()
+            status.setObjectName("settingsNote")
+            row.addWidget(status)
+            row.addStretch()
+            download = SettingsButton(translate("Download"))
+            download.clicked.connect(lambda _, item=model_id: updater.download_model(item))
+            row.addWidget(download)
+            remove = SettingsButton(translate("Remove"))
+            remove.clicked.connect(lambda _, item=model_id: updater.remove_model(item))
+            row.addWidget(remove)
+            rows[model_id] = status, download, remove
+            layout.addLayout(row)
+        footer = QHBoxLayout()
+        message = QLabel()
+        message.setObjectName("settingsNote")
+        message.setWordWrap(True)
+        footer.addWidget(message, 1)
+        check = SettingsButton(translate("Check for updates"))
+        check.clicked.connect(updater.check)
+        footer.addWidget(check)
+        layout.addLayout(footer)
+
+        def refresh():
+            busy = updater.model_controls_busy
+            for model_id, (status, download, remove) in rows.items():
+                present, available = updater.model_state(model_id)
+                if model_id in updater.model_plan.retired:
+                    label = "Retired"
+                elif present:
+                    label = "Update available" if available else "Installed"
+                else:
+                    label = "Not installed"
+                status.setText(translate(label))
+                download.setText(translate("Update" if present else "Download"))
+                download.setVisible(available)
+                download.setEnabled(not busy)
+                remove.setVisible(present and model_id not in REQUIRED)
+                remove.setEnabled(not busy)
+            check.setEnabled(not busy)
+            if updater.model_error:
+                message.setText(translate("Could not update local models. Try again."))
+            elif updater.model_restart_needed:
+                message.setText(translate("Restart Munshi to apply model changes."))
+            else:
+                message.clear()
+
+        updater.models_changed.connect(refresh)
+        refresh()
+        panel.show()
+
     def _on_icon_model_downloaded(self, success: bool, repo: str) -> None:
         self.icon_model_download_button.setEnabled(True)
         if self.icon_model_repository.text().strip() != repo:
@@ -3103,6 +3181,7 @@ class SettingsWindow(QMainWindow):
                     "llm_retry_count": self.llm_retry_count.value(),
                     "llm_retry_delay_seconds": self.llm_retry_delay.value(),
                     "activation_hotkey": self.hotkey_combo.currentData(),
+                    "auto_download_updates": self.auto_download_updates_checkbox.isChecked(),
                     "sounds_enabled": self.sounds_enabled_checkbox.isChecked(),
                     "activation_sound_enabled": self.sound_checkbox.isChecked(),
                     "auto_correct_spelling": self.auto_correct_checkbox.isChecked(),
@@ -3172,6 +3251,7 @@ class SettingsWindow(QMainWindow):
         self.mouse_trail_saved.emit(updated.mouse_trail_enabled)
         self.local_diagnostics_saved.emit(updated.local_diagnostics_enabled)
         self.activation_hotkey_saved.emit(updated.activation_hotkey)
+        self.auto_download_updates_saved.emit(updated.auto_download_updates)
         self.approval_mode_saved.emit(updated.approval_mode)
         self._update_microphone_status()
         self._set_save_error("settings")

@@ -1,7 +1,6 @@
 """Select one platform adapter set without importing an OS backend eagerly."""
 
 import sys
-from importlib.resources import files
 from importlib.util import find_spec
 from typing import Protocol
 
@@ -82,7 +81,9 @@ def _module_available(name: str) -> bool:
 
 def _ui_model_available() -> bool:
     try:
-        assets = files("desktop_agent").joinpath("assets", "models")
+        from desktop_agent.infrastructure.model_packs import model_directory
+
+        assets = model_directory("ui_tag")
         return assets.joinpath("uitag_yolo_ui.onnx").is_file()
     except (ImportError, OSError, TypeError, ModuleNotFoundError):
         return False

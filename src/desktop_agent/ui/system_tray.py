@@ -29,6 +29,8 @@ class MunshiSystemTray(QObject):
         )
         self.menu.aboutToShow.connect(self._refresh_actions)
         self._refresh_actions()
+        self.update_action = self.menu.addAction(translate("Munshi update available"))
+        self.update_action.setVisible(False)
         self.menu.addSeparator()
         self.exit_action = self.menu.addAction(translate("Exit"))
         self.exit_action.triggered.connect(self.exit)

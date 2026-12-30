@@ -166,9 +166,9 @@ def _predict_loaded(model_directory: str, text: str) -> IntentPrediction | None:
 
 def predict_local_intent(text: str, *, warm_only: bool = False) -> IntentPrediction | None:
     """Use the bundled checkpoint, with an optional evaluation path override."""
-    directory = os.environ.get("MUNSHI_INTENT_MODEL_PATH") or str(
-        Path(__file__).resolve().parent.parent / "assets" / "models" / "local_intent"
-    )
+    from desktop_agent.infrastructure.model_packs import model_directory
+
+    directory = os.environ.get("MUNSHI_INTENT_MODEL_PATH") or str(model_directory("local_intent"))
     try:
         if directory not in _loaded_models:
             if warm_only:
