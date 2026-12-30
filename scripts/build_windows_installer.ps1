@@ -81,13 +81,14 @@ VSVersionInfo(
     $name = "Munshi-Setup-$version-win-x64"
     $source = (Resolve-Path 'src').Path
     $assets = Join-Path $source 'desktop_agent\assets'
-    # Setup uses Qt for its artwork and Pillow for raw-pixel backdrop blur.
+    # Setup uses the shared Windows Composition backdrop.
     # Onboarding video modules belong only to the installed app.
     Invoke-BuildTool $Python @('-m', 'PyInstaller', '--noconfirm', '--onefile', '--windowed', '--noupx',
         '--exclude-module', 'PySide6.QtMultimedia', '--exclude-module', 'PySide6.QtMultimediaWidgets',
         '--exclude-module', 'numpy', '--exclude-module', 'PIL.AvifImagePlugin', '--exclude-module', 'PIL._avif',
         '--name', $name, '--version-file', $versionInfo, '--paths', $source, '--specpath', $work, '--workpath', (Join-Path $work 'build-setup'),
         '--distpath', $work, '--icon', "$assets\branding\munshi_listening_icon.ico",
+        '--add-binary', "$source\desktop_agent\platform\windows\host_backdrop.dll;desktop_agent/platform/windows",
         '--add-data', "$work\MunshiInstall.exe;.", '--add-data', "$versionFile;.",
         '--add-data', "$assets\installer\munshi_setup_welcome.png;desktop_agent/assets/installer",
         '--add-data', "$assets\installer\terms_of_service.md;desktop_agent/assets/installer",

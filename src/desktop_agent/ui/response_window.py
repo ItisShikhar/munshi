@@ -1811,6 +1811,7 @@ class ResponseWindow(QDialog):
         self._ui_zoom = 1.0
         self._acrylic_enabled = False
         self._acrylic_hwnd = None
+        self._system_moving = False
         self.setObjectName("munshiWindow")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, sys.platform != "win32")
         self.setWindowTitle(PRODUCT_NAME)
@@ -2830,6 +2831,14 @@ class ResponseWindow(QDialog):
         if sys.platform == "win32":
             try:
                 msg = ctypes.cast(int(message), ctypes.POINTER(wintypes.MSG)).contents
+                if msg.message == 0x0231:  # WM_ENTERSIZEMOVE
+                    self._system_moving = True
+                    self.repaint()
+                elif msg.message == 0x0232:  # WM_EXITSIZEMOVE
+                    self._system_moving = False
+                    QTimer.singleShot(0, self._refresh_acrylic_backdrop)
+                elif msg.message in (0x001A, 0x031E):  # Settings or DWM composition changed.
+                    QTimer.singleShot(0, self._refresh_acrylic_backdrop)
                 if self._native_snap_enabled and msg.message == 0x0083:  # WM_NCCALCSIZE
                     return True, 0
                 if self._native_snap_enabled and msg.message in (0x00A0, 0x02A2):
@@ -3478,22 +3487,33 @@ class ResponseWindow(QDialog):
             )
             if self._acrylic_hwnd != hwnd:
                 self._acrylic_hwnd = hwnd
-                self._refresh_acrylic_backdrop()
+            self._refresh_acrylic_backdrop()
 
     def _refresh_acrylic_backdrop(self) -> None:
+        if self._system_moving:
+            return
         if sys.platform != "win32" or not self.isVisible() or self.isMinimized():
             return
-        from desktop_agent.platform.windows.window_backdrop import enable_acrylic_backdrop
-
-        enabled = enable_acrylic_backdrop(
-            int(self.winId()), tint_color=theme_for(self._dark).sidebar,
-            tint_alpha=ACRYLIC_TINT_ALPHA,
+        from desktop_agent.platform.windows.window_backdrop import (
+            desktop_transparency_enabled, disable_accent_backdrop, enable_acrylic_backdrop,
         )
+
+        hwnd = int(self.winId())
+        enabled = desktop_transparency_enabled() and enable_acrylic_backdrop(
+            hwnd, tint_color=theme_for(self._dark).sidebar, tint_alpha=ACRYLIC_TINT_ALPHA,
+            allow_system_fallback=False,
+        )
+        if not enabled:
+            disable_accent_backdrop(hwnd)
         if enabled != self._acrylic_enabled:
             self._acrylic_enabled = enabled
             self._apply_appearance()
             self._sync_settings_backdrop()
-            self.update()
+        self.update()
+
+    def hideEvent(self, event) -> None:
+        self._system_moving = False
+        super().hideEvent(event)
 
     def _sync_settings_backdrop(self) -> None:
         if self._settings_page is None:
@@ -3609,7 +3629,7 @@ class ResponseWindow(QDialog):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
         background = QColor(workspace_surfaces(getattr(self, "_dark", True))[0])
-        if self._acrylic_enabled:
+        if self._acrylic_enabled and not self._system_moving:
             background.setAlpha(0)
         painter.setBrush(background)
         radius = 0 if self.isMaximized() or self.isFullScreen() else CORNERS.window

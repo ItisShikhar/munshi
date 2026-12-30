@@ -65,7 +65,7 @@ for asset in ('encoder.onnx', 'tokenizer.json', 'intent_head.npz', 'benchmark.js
 a = Analysis(
     [entry],
     pathex=['src'],
-    binaries=[],
+    binaries=[('src/desktop_agent/platform/windows/host_backdrop.dll', 'desktop_agent/platform/windows')],
     datas=[
         ('src/desktop_agent/THIRD_PARTY_NOTICES.md', 'desktop_agent'),
         ('src/desktop_agent/domain/default_settings.json', 'desktop_agent/domain'),

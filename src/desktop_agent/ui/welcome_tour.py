@@ -18,7 +18,7 @@ from desktop_agent.ui.icons import HoverIconAnimation, lucide_icon, lucide_rende
 from desktop_agent.ui.keycap import keycap_style
 from desktop_agent.ui.motion import reduce_motion
 from desktop_agent.ui.settings_controls import _continuous_rect
-from desktop_agent.ui.theme import ACRYLIC_SURFACE_ALPHA, feature_color, theme_for
+from desktop_agent.ui.theme import WELCOME_TOUR_ACRYLIC_ALPHA, feature_color, theme_for
 from desktop_agent.ui.wordmark import application_icon, render_wordmark
 
 
@@ -389,7 +389,7 @@ class WelcomeTour(CompactDialogContent):
     def _surface_color(self):
         surface = QColor(theme_for(self.dark).panel)
         if self.acrylic:
-            surface.setAlpha(ACRYLIC_SURFACE_ALPHA)
+            surface.setAlpha(WELCOME_TOUR_ACRYLIC_ALPHA)
         return surface
 
     def paintEvent(self, event):
@@ -587,8 +587,7 @@ def show_welcome_tour(activation_hotkey, approval_mode, appearance):
     dark = appearance == "dark" or (appearance == "system" and system_dark)
 
     tour = WelcomeTour(bounds.size(), activation_hotkey, approval_mode, dark=dark)
-    # Resampling the desktop blur on the GUI thread interrupts video presentation.
-    dialog = CompactTrayDialog(tour, initial_focus=tour.confirm, centered=True, live_backdrop=False, movable=True)
+    dialog = CompactTrayDialog(tour, initial_focus=tour.confirm, centered=True, movable=True)
     dialog.layout().setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
     quit_on_close = application.quitOnLastWindowClosed()
     application.setQuitOnLastWindowClosed(False)

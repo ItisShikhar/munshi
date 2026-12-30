@@ -3,7 +3,7 @@
 import sys
 
 from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QGuiApplication, QImage, QPainter, QPen
+from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication, QDialog, QHBoxLayout, QLabel, QMessageBox,
     QPlainTextEdit, QPushButton, QVBoxLayout, QWidget,
@@ -13,7 +13,6 @@ from desktop_agent.i18n import translate
 from desktop_agent.ui.design_tokens import CORNERS, DIALOG, SPACING, TYPE
 from desktop_agent.ui.icons import lucide_icon
 from desktop_agent.ui.modal_overlay import ModalOverlay
-from desktop_agent.ui.motion import QUICK_INPUT_BACKDROP_REFRESH_MS
 from desktop_agent.ui.settings_controls import _continuous_rect
 from desktop_agent.ui.theme import ACRYLIC_SURFACE_ALPHA, WHITE, feature_color, theme_for
 
@@ -218,31 +217,25 @@ class CompactTrayDialog(QDialog):
 
     def __init__(
         self, content, parent=None, anchor=None, initial_focus=None, *,
-        centered=False, live_backdrop=True, movable=False,
+        centered=False, movable=False,
     ):
         window_type = Qt.WindowType.Dialog if centered else Qt.WindowType.Tool
         super().__init__(parent, window_type | Qt.WindowType.FramelessWindowHint)
         self.content = content
         self._initial_focus = initial_focus
-        self._live_backdrop = live_backdrop
         self._drag_area = None
-        self._move_backdrop_timer = None
+        self._host_backdrop = None
+        self._system_moving = False
+        self._backdrop_retry = QTimer(self)
+        self._backdrop_retry.setSingleShot(True)
+        self._backdrop_retry.setInterval(100)
+        self._backdrop_retry.timeout.connect(self._restore_backdrop)
         heading = content.findChild(QLabel, "compactTitle")
         self.setWindowTitle(heading.text() if heading is not None else content.windowTitle())
         # One per-pixel-alpha surface owns the silhouette, as in the floating bar.
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self._backdrop = QImage()
-        self._backdrop_timer = QTimer(self)
-        self._backdrop_timer.setInterval(QUICK_INPUT_BACKDROP_REFRESH_MS)
-        self._backdrop_timer.timeout.connect(self._refresh_backdrop)
         if movable:
             self._drag_area = _DialogDragArea(content)
-            if not live_backdrop:
-                # Resample once after movement so video playback stays smooth during the drag.
-                self._move_backdrop_timer = QTimer(self)
-                self._move_backdrop_timer.setSingleShot(True)
-                self._move_backdrop_timer.setInterval(160)
-                self._move_backdrop_timer.timeout.connect(self._capture_backdrop)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(content)
@@ -269,74 +262,92 @@ class CompactTrayDialog(QDialog):
             close = self.content.close_button
             self._drag_area.setGeometry(0, 0, max(0, self.width() - close.width()), close.height())
             self._drag_area.raise_()
+        if self._host_backdrop is not None:
+            self._sync_backdrop()
+
+    def nativeEvent(self, event_type, message):
+        if sys.platform == "win32" and event_type == b"windows_generic_MSG":
+            from ctypes.wintypes import MSG
+
+            code = MSG.from_address(int(message)).message
+            if code == 0x0231:  # WM_ENTERSIZEMOVE
+                self._system_moving = True
+                if self._host_backdrop is not None:
+                    self._host_backdrop.hide()
+                self._sync_backdrop()
+                # Paint the solid surface before Windows starts its move loop.
+                self.content.repaint()
+            elif code == 0x0232:  # WM_EXITSIZEMOVE
+                self._system_moving = False
+                # Qt updates the final geometry after processing this message.
+                QTimer.singleShot(0, self._restore_backdrop)
+        return super().nativeEvent(event_type, message)
+
+    def _restore_backdrop(self):
+        if self.isVisible() and not self.isMinimized() and not self._system_moving:
+            self._ensure_backdrop()
+            self._sync_backdrop(restack=True)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
+            QTimer.singleShot(0, self._restore_backdrop)
+        if event.type() == QEvent.Type.WindowStateChange:
+            backdrop = getattr(self, "_host_backdrop", None)
+            if self.isMinimized():
+                if backdrop is not None:
+                    backdrop.hide()
+            else:
+                QTimer.singleShot(0, self._restore_backdrop)
 
     def moveEvent(self, event):
         super().moveEvent(event)
-        if self._move_backdrop_timer is not None and self.isVisible():
-            self._move_backdrop_timer.start()
+        self._sync_backdrop()
+        if self._host_backdrop is None and self.isVisible() and not self._system_moving:
+            self._backdrop_retry.start()
 
     def showEvent(self, event):
         super().showEvent(event)
-        if self._capture_backdrop() and self._live_backdrop:
-            self._backdrop_timer.start()
+        self._restore_backdrop()
+        if self._host_backdrop is None:
+            self._backdrop_retry.start()
         if self._initial_focus is not None:
             self._initial_focus.setFocus()
 
+    def _ensure_backdrop(self):
+        if sys.platform == "win32" and self._host_backdrop is None:
+            from desktop_agent.platform.windows.host_backdrop import HostBackdrop
+
+            try:
+                self._host_backdrop = HostBackdrop(
+                    topmost=bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint),
+                )
+            except OSError:
+                pass
+
     def hideEvent(self, event):
-        self._backdrop_timer.stop()
-        if self._move_backdrop_timer is not None:
-            self._move_backdrop_timer.stop()
-        self._backdrop = QImage()
+        self._backdrop_retry.stop()
+        self._system_moving = False
+        if self._host_backdrop is not None:
+            self._host_backdrop.close()
+            self._host_backdrop = None
         super().hideEvent(event)
 
-    def _capture_backdrop(self):
-        if sys.platform != "win32" or sys.getwindowsversion().build < 19041:
-            return False
-        from desktop_agent.platform.windows.window_backdrop import (
-            allow_desktop_capture,
-            exclude_from_desktop_capture,
-        )
-
-        window_id = int(self.winId())
-        if not exclude_from_desktop_capture(window_id):
-            return False
-        try:
-            self._refresh_backdrop()
-        finally:
-            if not self._live_backdrop:
-                allow_desktop_capture(window_id)
-        return True
-
-    def _refresh_backdrop(self):
-        import pywintypes
-        import win32ui
-        from desktop_agent.platform.windows.window_backdrop import sample_layered_window_backdrop
-
-        radius = max(1, round(DIALOG.backdrop_blur_radius * self.devicePixelRatioF()))
-        try:
-            sample = sample_layered_window_backdrop(int(self.winId()), radius, saturation=DIALOG.backdrop_saturation)
-        except (ImportError, OSError, pywintypes.error, win32ui.error):
-            sample = None
-        self._backdrop = QImage()
-        if sample is not None:
-            self._backdrop = QImage(
-                sample.tobytes(), sample.width, sample.height, sample.width * 3,
-                QImage.Format.Format_RGB888,
-            ).copy()
-        if isinstance(self.content, CompactDialogContent):
-            self.content.acrylic = not self._backdrop.isNull()
-        elif hasattr(self.content, "_background"):
-            self.content._background.setAlpha(ACRYLIC_SURFACE_ALPHA if sample is not None else 255)
-        self.update()
-        self.content.update()
-
-    def paintEvent(self, event):
-        if self._backdrop.isNull():
+    def _sync_backdrop(self, *, restack=False):
+        if self.isMinimized():
             return
-        with QPainter(self) as painter:
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setClipPath(_continuous_rect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), DIALOG.compact_radius))
-            painter.drawImage(QRectF(self.rect()), self._backdrop)
+        if self._host_backdrop is not None and not self._system_moving:
+            outline = _continuous_rect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5),
+                                       DIALOG.compact_radius)
+            if not self._host_backdrop.present(self, outline, restack=restack):
+                self._host_backdrop.close()
+                self._host_backdrop = None
+        enabled = self._host_backdrop is not None and not self._system_moving
+        if isinstance(self.content, CompactDialogContent):
+            self.content.acrylic = enabled
+        elif hasattr(self.content, "_background"):
+            self.content._background.setAlpha(ACRYLIC_SURFACE_ALPHA if enabled else 255)
+        self.content.update()
 
 
 def configure_dialogs(window, *anchors):

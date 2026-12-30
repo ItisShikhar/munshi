@@ -5,7 +5,7 @@ from math import cos, exp, sin
 from time import monotonic
 
 from PySide6.QtCore import QEasingCurve, QEvent, QEventLoop, QPoint, QRectF, Qt, QTimer, Signal, QVariantAnimation
-from PySide6.QtGui import QBrush, QColor, QCursor, QGuiApplication, QImage, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient, QShortcut, QTransform
+from PySide6.QtGui import QBrush, QColor, QCursor, QGuiApplication, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient, QShortcut, QTransform
 from PySide6.QtWidgets import QHBoxLayout, QPlainTextEdit, QToolButton, QVBoxLayout, QWidget
 
 from desktop_agent.i18n import translate
@@ -13,7 +13,6 @@ from desktop_agent.ui.design_tokens import CORNERS, SPACING
 from desktop_agent.ui.icons import lucide_icon
 from desktop_agent.ui.motion import (
     PANE_TRANSITION_MS,
-    QUICK_INPUT_BACKDROP_REFRESH_MS,
     QUICK_INPUT_FLING_LOOKAHEAD_SECONDS,
     QUICK_INPUT_FLING_SAMPLE_SECONDS,
     QUICK_INPUT_RELEASE_MS,
@@ -23,7 +22,7 @@ from desktop_agent.ui.motion import (
 )
 from desktop_agent.ui.settings_controls import _continuous_rect
 from desktop_agent.ui.theme import (
-    BLACK, QUICK_INPUT_PANEL_SHADOW_ALPHA, QUICK_INPUT_SURFACE_ALPHA, WHITE, feature_color, theme_for,
+    BLACK, QUICK_INPUT_PANEL_SHADOW_ALPHA, WHITE, feature_color, theme_for,
 )
 
 
@@ -117,10 +116,11 @@ class QuickInput(QWidget):
         self._owner = owner
         self.setObjectName("munshiQuickInput")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self._backdrop = QImage()
-        self._backdrop_timer = QTimer(self)
-        self._backdrop_timer.setInterval(QUICK_INPUT_BACKDROP_REFRESH_MS)
-        self._backdrop_timer.timeout.connect(self._refresh_backdrop)
+        self._host_backdrop = None
+        self._backdrop_retry = QTimer(self)
+        self._backdrop_retry.setSingleShot(True)
+        self._backdrop_retry.setInterval(100)
+        self._backdrop_retry.timeout.connect(self._restore_host_backdrop)
         self.setCursor(Qt.CursorShape.ArrowCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self.setAccessibleName(translate("Ask with text"))
@@ -199,7 +199,7 @@ class QuickInput(QWidget):
             "QWidget#munshiQuickInput { background: transparent; }"
             f"QPlainTextEdit {{ color: {theme.text}; background: transparent; border: none; "
             f"selection-background-color: {theme.dropdown_selected}; }}"
-            f"QToolButton {{ border: none; border-radius: {CORNERS.window}px; }}"
+            f"QToolButton {{ border: none; border-radius: {SPACING.quick_input_button // 2}px; }}"
             f"QToolButton:hover, QToolButton:focus {{ background: {theme.hover}; }}"
         )
         self.editor.setPlaceholderText(translate("Double press Ctrl to activate"))
@@ -346,43 +346,47 @@ class QuickInput(QWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        if sys.platform == "win32" and sys.getwindowsversion().build >= 19041:
-            from desktop_agent.platform.windows.window_backdrop import exclude_from_desktop_capture
+        self._restore_host_backdrop()
+        if self._host_backdrop is None:
+            self._backdrop_retry.start()
 
-            if exclude_from_desktop_capture(int(self.winId())):
-                self._refresh_backdrop()
-                self._backdrop_timer.start()
+    def _restore_host_backdrop(self) -> None:
+        if self._host_backdrop is not None or not self.isVisible():
+            return
+        if sys.platform == "win32" and sys.getwindowsversion().build >= 22621:
+            from desktop_agent.platform.windows.host_backdrop import HostBackdrop
+
+            try:
+                backdrop = HostBackdrop()
+            except OSError:
+                return
+            if backdrop.present(self, self._backdrop_outline()[0]):
+                self._host_backdrop = backdrop
+                self.update()
+            else:
+                backdrop.close()
+
+    def moveEvent(self, event) -> None:
+        super().moveEvent(event)
+        if self._host_backdrop is not None:
+            if not self._host_backdrop.present(self, self._backdrop_outline()[0]):
+                self._host_backdrop.close()
+                self._host_backdrop = None
+                self.update()
+        if self._host_backdrop is None and self.isVisible():
+            self._backdrop_retry.start()
 
     def hideEvent(self, event) -> None:
+        self._backdrop_retry.stop()
+        if self._host_backdrop is not None:
+            self._host_backdrop.close()
+            self._host_backdrop = None
         if self._panel is not None:
             self._panel.finished.emit(self._panel.dismiss_result)
         self._spring.stop()
         self._last_drag = None
         self.setCursor(Qt.CursorShape.ArrowCursor)
-        self._backdrop_timer.stop()
-        self._backdrop = QImage()
         super().hideEvent(event)
-
-    def _refresh_backdrop(self) -> None:
-        import pywintypes
-        import win32ui
-
-        from desktop_agent.platform.windows.window_backdrop import sample_layered_window_backdrop
-
-        radius = max(1, round(SPACING.quick_input_blur_radius * self.devicePixelRatioF()))
-        try:
-            sample = sample_layered_window_backdrop(int(self.winId()), radius)
-        except (ImportError, OSError, pywintypes.error, win32ui.error):
-            sample = None
-        if sample is None:
-            if not self._backdrop.isNull():
-                self._backdrop = QImage()
-                self.update()
-            return
-        self._backdrop = QImage(
-            sample.tobytes(), sample.width, sample.height, sample.width * 3, QImage.Format.Format_RGB888,
-        ).copy()
-        self.update()
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton and event.position().y() < self._composer.height():
@@ -519,33 +523,39 @@ class QuickInput(QWidget):
             self.hide()
             self.microphone_requested.emit()
 
+    def _backdrop_outline(self):
+        clip = lip = None
+        bounds = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        bar = QRectF(bounds)
+        bar.setBottom(self._composer.height() - .5)
+        bar_outline = _continuous_rect(bar, CORNERS.squircle)
+        outline = bar_outline
+        lip_outline = None
+        if self._panel is not None and self._panel_viewport.height():
+            inset = SPACING.quick_input_panel_inset
+            lip = QRectF(bounds).adjusted(inset, 0, -inset, 0)
+            lip.setTop(bar.bottom() + self._panel.y() - CORNERS.squircle)
+            lip_outline = _continuous_rect(lip, CORNERS.squircle)
+            clip = QRectF(self.rect())
+            clip.setTop(bar.bottom())
+            painter_path = QPainterPath()
+            painter_path.addRect(clip)
+            outline = outline.united(lip_outline.intersected(painter_path))
+        return outline, bar_outline, lip_outline, bar, lip, clip
+
     def paintEvent(self, event) -> None:
+        outline, bar_outline, lip_outline, bar, lip, clip = self._backdrop_outline()
+        if self._host_backdrop is not None:
+            if not self._host_backdrop.present(self, outline):
+                self._host_backdrop.close()
+                self._host_backdrop = None
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            bounds = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-            bar = QRectF(bounds)
-            bar.setBottom(self._composer.height() - .5)
-            bar_outline = _continuous_rect(bar, CORNERS.squircle)
-            outline = bar_outline
-            lip_outline = None
-            if self._panel is not None and self._panel_viewport.height():
-                inset = SPACING.quick_input_panel_inset
-                lip = QRectF(bounds).adjusted(inset, 0, -inset, 0)
-                lip.setTop(bar.bottom() + self._panel.y() - CORNERS.squircle)
-                lip_outline = _continuous_rect(lip, CORNERS.squircle)
-                clip = QRectF(self.rect())
-                clip.setTop(bar.bottom())
-                painter_path = QPainterPath()
-                painter_path.addRect(clip)
-                outline = outline.united(lip_outline.intersected(painter_path))
             painter.save()
             painter.setClipPath(outline)
-            if not self._backdrop.isNull():
-                ratio = self.devicePixelRatioF()
-                sample = QRectF(0, 0, self._backdrop.width() / ratio, self._backdrop.height() / ratio)
-                painter.drawImage(sample, self._backdrop)
             fill = QColor(self._theme.composer)
-            fill.setAlpha(QUICK_INPUT_SURFACE_ALPHA)
+            if self._host_backdrop is not None:
+                fill.setAlpha(92)
             painter.fillPath(outline, fill)
             painter.restore()
             border = QPen(QColor(self._theme.composer_border), 1)

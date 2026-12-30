@@ -670,7 +670,7 @@ def main():
     bundle = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
     setup = SetupTour(screen.availableGeometry().size(), (bundle / "setup-version.txt").read_text().strip(),
                       bundle / "MunshiInstall.exe", dark=dark)
-    dialog = SetupDialog(setup, initial_focus=setup.confirm, centered=True, live_backdrop=False, movable=True)
+    dialog = SetupDialog(setup, initial_focus=setup.confirm, centered=True, movable=True)
     dialog.layout().setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
     dialog.exec()
     return 0 if setup._installed else 1

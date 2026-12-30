@@ -671,66 +671,53 @@ class WindowsPointerInput:
             route = route or [destination]
             points = [origin, *route]
             lengths = [self._distance(a, b) for a, b in zip(points, points[1:], strict=False)]
-            total_length = max(1, sum(lengths))
+            segments = [
+                (start, end, length, arc_control_point(start, end, monitors, bend=0.4 if curved else 0))
+                for start, end, length in zip(points, points[1:], lengths, strict=False)
+                if length
+            ]
+            if not segments:
+                return
+            total_length = sum(lengths)
+            if animate:
+                refresh = max(refresh_rate_at(((a[0] + b[0]) // 2, (a[1] + b[1]) // 2))
+                              for a, b, _, _ in segments)
+                steps = min(720, max(1, ceil(total_length / self._MAX_STEP_PIXELS),
+                                     ceil(duration * refresh)))
+            else:
+                steps = 1
             previous = origin
             interrupted = False
-            for start, end, length in zip(points, points[1:], lengths, strict=False):
-                segment_duration = duration * length / total_length
-                midpoint = ((start[0] + end[0]) // 2, (start[1] + end[1]) // 2)
-                refresh = refresh_rate_at(midpoint) if animate else 60.0
-                steps = (
-                    max(
-                        1,
-                        min(
-                            720,
-                            max(
-                                ceil(length / self._MAX_STEP_PIXELS),
-                                ceil(segment_duration * refresh),
-                            ),
-                        ),
-                    )
-                    if animate
-                    else 1
-                )
-                control = (
-                    arc_control_point(start, end, monitors)
-                    if curved and animate
-                    else (
-                        (start[0] + end[0]) / 2,
-                        (start[1] + end[1]) / 2,
-                    )
-                )
-                segment_started = time.perf_counter()
-                for step in range(1, steps + 1):
-                    self._raise_if_escape_pressed()
-                    current = self._read_position_or_fail(destination, previous)
-                    if self._distance(current, previous) > self._USER_MOVE_TOLERANCE_PIXELS:
-                        origin = self._wait_for_pointer_idle(destination, timing_callback)
-                        interrupted = True
-                        break
-                    ratio = easing_value(easing, step / steps)
-                    point = point_on_arc(start, end, control, ratio)
-                    if not self._set_cursor_pos(*point):
-                        raise NativePointerUnavailable(
-                            destination, cursor_movement_failed=True, origin_position=previous
-                        )
-                    # Windows can clamp requests in monitor gaps. Do not mistake its own
-                    # actual cursor position for user movement on the next iteration.
-                    previous = self._read_position_or_fail(destination, previous)
-                    callback = getattr(self, "_movement_feedback", None)
-                    if animate and callback is not None and previous != current:
-                        try:
-                            callback(current, previous)
-                        except Exception:
-                            pass  # Optional visual feedback must not interrupt input.
-                    if animate and length:
-                        remaining = (
-                            segment_started + segment_duration * step / steps - time.perf_counter()
-                        )
-                        if remaining > 0:
-                            time.sleep(remaining)
-                if interrupted:
+            started = time.perf_counter()
+            for step in range(1, steps + 1):
+                remaining = started + duration * step / steps - time.perf_counter()
+                if animate and remaining > 0:
+                    time.sleep(remaining)
+                self._raise_if_escape_pressed()
+                current = self._read_position_or_fail(destination, previous)
+                if self._distance(current, previous) > self._USER_MOVE_TOLERANCE_PIXELS:
+                    origin = self._wait_for_pointer_idle(destination, timing_callback)
+                    interrupted = True
                     break
+                # Apply easing to the full route so monitor crossings do not restart it.
+                distance = total_length * easing_value(easing, step / steps)
+                for start, end, length, control in segments:
+                    if distance <= length:
+                        break
+                    distance -= length
+                point = destination if step == steps else point_on_arc(start, end, control, distance / length)
+                if not self._set_cursor_pos(*point):
+                    raise NativePointerUnavailable(
+                        destination, cursor_movement_failed=True, origin_position=previous
+                    )
+                # Track the actual cursor position in case Windows clamps a move.
+                previous = self._read_position_or_fail(destination, previous)
+                callback = getattr(self, "_movement_feedback", None)
+                if animate and callback is not None and previous != current:
+                    try:
+                        callback(current, previous)
+                    except Exception:
+                        pass  # Optional visual feedback must not interrupt input.
             if not interrupted:
                 return
 

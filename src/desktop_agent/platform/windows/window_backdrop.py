@@ -45,7 +45,49 @@ def prefer_rounded_corners(window_id: int) -> bool:
         return False
 
 
-def enable_acrylic_backdrop(window_id: int, *, tint_color: str | None = None, tint_alpha: int = 128) -> bool:
+def desktop_transparency_enabled() -> bool:
+    """Respect Windows transparency and high-contrast settings."""
+    import winreg
+
+    class HighContrast(ctypes.Structure):
+        _fields_ = [("size", wintypes.UINT), ("flags", wintypes.DWORD),
+                    ("scheme", wintypes.LPWSTR)]
+
+    try:
+        enabled = wintypes.BOOL()
+        if ctypes.windll.dwmapi.DwmIsCompositionEnabled(ctypes.byref(enabled)) != 0 or not enabled.value:
+            return False
+        contrast = HighContrast()
+        contrast.size = ctypes.sizeof(contrast)
+        if ctypes.windll.user32.SystemParametersInfoW(0x0042, contrast.size, ctypes.byref(contrast), 0):
+            if contrast.flags & 1:  # HCF_HIGHCONTRASTON
+                return False
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
+            return bool(winreg.QueryValueEx(key, "EnableTransparency")[0])
+    except FileNotFoundError:
+        return True  # Windows defaults to allowing transparency.
+    except (AttributeError, OSError):
+        return False
+
+
+def _set_accent_policy(window_id: int, state: int, color: int = 0) -> bool:
+    policy = _AccentPolicy(state, 0, color, 0)
+    data = _AccentData(_WCA_ACCENT_POLICY, ctypes.cast(ctypes.pointer(policy), ctypes.c_void_p), ctypes.sizeof(policy))
+    setter = ctypes.windll.user32.SetWindowCompositionAttribute
+    setter.argtypes = (wintypes.HWND, ctypes.POINTER(_AccentData))
+    setter.restype = wintypes.BOOL
+    return bool(setter(wintypes.HWND(window_id), ctypes.byref(data)))
+
+
+def disable_accent_backdrop(window_id: int) -> None:
+    try:
+        _set_accent_policy(window_id, 0)
+    except (AttributeError, OSError):
+        pass
+
+
+def enable_acrylic_backdrop(window_id: int, *, tint_color: str | None = None, tint_alpha: int = 128, allow_system_fallback: bool = True) -> bool:
     """Enable a tinted compositor backdrop, falling back to the system backdrop."""
     try:
         if tint_color is not None:
@@ -54,15 +96,12 @@ def enable_acrylic_backdrop(window_id: int, *, tint_color: str | None = None, ti
             if len(rgb) != 3 or not 0 <= tint_alpha <= 255:
                 raise ValueError("Invalid acrylic tint")
             color = (tint_alpha << 24) | int.from_bytes(rgb, "little")
-            policy = _AccentPolicy(_ACCENT_ENABLE_ACRYLIC, 0, color, 0)
-            data = _AccentData(_WCA_ACCENT_POLICY, ctypes.cast(ctypes.pointer(policy), ctypes.c_void_p), ctypes.sizeof(policy))
-            setter = ctypes.windll.user32.SetWindowCompositionAttribute
-            setter.argtypes = (wintypes.HWND, ctypes.POINTER(_AccentData))
-            setter.restype = wintypes.BOOL
-            if setter(wintypes.HWND(window_id), ctypes.byref(data)):
+            if _set_accent_policy(window_id, _ACCENT_ENABLE_ACRYLIC, color):
                 return True
     except (AttributeError, OSError, TypeError, ValueError):
         pass
+    if not allow_system_fallback:
+        return False
     window = wintypes.HWND(window_id)
     try:
         dwm = ctypes.windll.dwmapi
@@ -85,6 +124,31 @@ def enable_acrylic_backdrop(window_id: int, *, tint_color: str | None = None, ti
         extend_frame(window, ctypes.byref(_Margins()))
     except (AttributeError, OSError):
         pass
+    return False
+
+
+def set_backdrop_region(window_id: int, points: tuple[tuple[int, int], ...]) -> bool:
+    """Set the window shape from a polygon in physical window pixels."""
+    gdi = ctypes.windll.gdi32
+    user = ctypes.windll.user32
+    create_region = gdi.CreatePolygonRgn
+    create_region.argtypes = (ctypes.POINTER(wintypes.POINT), ctypes.c_int, ctypes.c_int)
+    create_region.restype = wintypes.HANDLE
+    set_region = user.SetWindowRgn
+    set_region.argtypes = (wintypes.HWND, wintypes.HANDLE, wintypes.BOOL)
+    set_region.restype = ctypes.c_int
+    delete_region = gdi.DeleteObject
+    delete_region.argtypes = (wintypes.HANDLE,)
+    delete_region.restype = wintypes.BOOL
+    if not points:
+        return bool(set_region(window_id, None, True))
+    vertices = (wintypes.POINT * len(points))(*(wintypes.POINT(*point) for point in points))
+    region = create_region(vertices, len(points), 2)  # WINDING
+    if not region:
+        return False
+    if set_region(window_id, region, True):
+        return True  # Windows owns the region after a successful call.
+    delete_region(region)
     return False
 
 
