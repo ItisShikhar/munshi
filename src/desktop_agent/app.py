@@ -534,7 +534,7 @@ def main(*, require_elevation: bool = True) -> int:
     response_window.set_close_guard(save_pending_on_exit)
     hotkey_started = False
     quick_input.text_submitted.connect(lambda text: request_controller.handle_text_request(text, floating=True))
-    quick_input.microphone_requested.connect(lambda: request_controller.handle_activation(voice_only=True, floating=True))
+    quick_input.microphone_requested.connect(request_controller.handle_floating_microphone_request)
     application.aboutToQuit.connect(quick_input.close)
     response_window._system_tray = MunshiSystemTray(
         application,
@@ -618,6 +618,7 @@ def main(*, require_elevation: bool = True) -> int:
         lambda: settings_repository.load().activation_hotkey if hotkey_started else "disabled"
     )
     window.activation_hotkey_saved.connect(response_window.refresh_activation_gesture)
+    window.activation_hotkey_saved.connect(quick_input.refresh_activation_gesture)
     if hotkey is not None:
         application.aboutToQuit.connect(hotkey.stop)
     if settings.activation_hotkey == "hold-left-ctrl":

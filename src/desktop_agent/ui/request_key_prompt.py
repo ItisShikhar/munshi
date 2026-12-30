@@ -14,11 +14,13 @@ from desktop_agent.ui.tertiary_button import TertiaryButton
 from desktop_agent.ui.theme import feature_color
 
 
-def prompt_for_request_keys(window, settings, providers, *, voice: bool, floating: bool, quick_input=None) -> bool:
+def prompt_for_request_keys(
+    window, settings, providers, *, voice: bool, floating: bool, quick_input=None, keep_bar_open: bool = False,
+) -> bool:
     host = dialog_host(window)
     dark = getattr(host, "_dark", window._dark)
     app_visible = host is not None and host.isVisible() and not host.isMinimized()
-    attached = floating and quick_input is not None and not app_visible
+    attached = floating and quick_input is not None and (keep_bar_open or not app_visible)
     inline_save = attached and len(providers) == 1
     title = translate("Add an API key") if len(providers) == 1 else translate("Add API keys")
     if attached:
@@ -111,7 +113,7 @@ def prompt_for_request_keys(window, settings, providers, *, voice: bool, floatin
     save.clicked.connect(save_keys)
     try:
         if attached:
-            return bool(quick_input.exec_panel(surface, initial_focus=first_field))
+            return bool(quick_input.exec_panel(surface, initial_focus=first_field, hide_on_accept=not keep_bar_open))
         return bool(present_dialog(window, surface, initial_focus=first_field))
     finally:
         for field in fields.values():

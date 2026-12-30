@@ -1343,7 +1343,7 @@ class SettingsWindow(QMainWindow):
         preferences.addRow("Messages during a task", self.busy_message_combo)
         self.approval_mode_combo = ApprovalModeComboBox()
         self.approval_mode_combo.addItem(translate("Ask for approval"), "ask")
-        self.approval_mode_combo.addItem(translate("Full access"), "autonomous")
+        self.approval_mode_combo.addItem(translate("Auto Approve"), "autonomous")
         self.approval_mode_combo.setCurrentIndex(
             self.approval_mode_combo.findData(self._settings.approval_mode)
         )

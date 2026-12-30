@@ -4,7 +4,7 @@ import types
 import unittest
 from unittest.mock import patch
 
-os.environ['QT_QPA_PLATFORM'] = 'offscreen'
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QPushButton
 from desktop_agent.ui.approval_menu import ApprovalMenu, ApprovalModeComboBox
@@ -62,7 +62,7 @@ class ApprovalTests(unittest.TestCase):
         for answer in (False, True):
             combo.approval_menu.configure("ask", True)
             full = next(button for button in combo.approval_menu.findChildren(QPushButton, "approvalOption")
-                        if button.accessibleName() == "Full access")
+                        if button.accessibleName() == "Auto Approve")
             with patch("desktop_agent.ui.full_access_dialog.confirm_full_access", return_value=answer), patch(
                 "desktop_agent.ui.approval_menu.QTimer.singleShot", side_effect=lambda _delay, callback: callback()
             ):
@@ -89,9 +89,11 @@ class ApprovalTests(unittest.TestCase):
         window = ResponseWindow()
         events = []
         window.approval_mode_selected.connect(events.append)
+        self.assertEqual(window.approval_mode_button.text(), "Auto Approve")
         window.set_approval_mode('ask')
+        ask_style = window.approval_mode_button.styleSheet()
         options = window.approval_menu.findChildren(QPushButton, 'approvalOption')
-        full = next(button for button in options if button.accessibleName() == 'Full access')
+        full = next(button for button in options if button.accessibleName() == 'Auto Approve')
         with patch('desktop_agent.ui.full_access_dialog.confirm_full_access', return_value=False):
             full.click()
             app.processEvents()
@@ -101,7 +103,8 @@ class ApprovalTests(unittest.TestCase):
             app.processEvents()
         self.assertEqual(events, ['autonomous'])
         window.set_approval_mode('autonomous')
-        self.assertIn('#ff7b24', window.approval_mode_button.styleSheet())
+        self.assertEqual(window.approval_mode_button.text(), "Auto Approve")
+        self.assertEqual(window.approval_mode_button.styleSheet(), ask_style)
         window.close()
 
 

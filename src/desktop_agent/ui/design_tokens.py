@@ -39,9 +39,12 @@ class Spacing:
     keycap_vertical: int = 1
     input_horizontal: int = 9
     input_vertical: int = 6
+    quick_input_idle_width: int = 233
     quick_input_width: int = 310
-    quick_input_left_padding: int = 7
-    quick_input_padding: int = 5
+    quick_input_expanded_width: int = 356
+    quick_input_wrap_headroom: int = 12
+    quick_input_left_padding: int = 8
+    quick_input_padding: int = 6
     quick_input_panel_inset: int = 10
     quick_input_panel_shadow: int = 8
     quick_input_panel_glow_height: int = 64
@@ -52,7 +55,6 @@ class Spacing:
     quick_input_max_fling: int = 360
     quick_input_edge_rebound: int = 18
     quick_input_blur_radius: int = 14
-    quick_input_max_lines: int = 5
 
 
 @dataclass(frozen=True)

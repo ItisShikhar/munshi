@@ -24,7 +24,7 @@
   "language": "system",
   "reduce_motion": "system",
   "busy_message_behavior": "queue",
-  "approval_mode": "ask",
+  "approval_mode": "autonomous",
   "toast_monitor_mode": "all",
   "transcription_model": "elevenlabs/scribe-v3-live",
   "openai_transcription_model": "gpt-live-transcribe",

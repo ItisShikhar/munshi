@@ -27,7 +27,7 @@ These items are recorded based on the project owner’s confirmation; release ar
 - [ ] Confirm first-run guidance explains provider setup and unavailable features.
 - [ ] Configure and remove provider credentials. Confirm keys stay in Windows Credential Manager and never appear in logs or diagnostics.
 - [ ] Exercise a text task and a voice task, including no-speech, microphone denial, provider errors, cancellation, and retry.
-- [ ] Verify Ask for approval and Full access, including denial, allow-once, persistent selection, and safe stopping.
+- [ ] Verify Ask for approval and Auto Approve, including denial, allow-once, persistent selection, and safe stopping.
 - [x] Compatibility matrix verified, per project owner confirmation. Record the tested applications, capabilities, and evidence.
 - [ ] Verify conversations, queued and steered messages, archive behavior, tray behavior, menus, resize/snap, and Settings navigation.
 - [x] Translation review completed, per project owner confirmation. Record reviewer and build details.

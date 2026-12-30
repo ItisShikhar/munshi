@@ -1,15 +1,17 @@
 """Small multiline request bar docked to the top of a display."""
 
 import sys
-from math import cos, exp, sin
+from html import escape
+from math import cos, exp, floor, sin
 from time import monotonic
 
-from PySide6.QtCore import QEasingCurve, QEvent, QEventLoop, QPoint, QRectF, Qt, QTimer, Signal, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QEvent, QEventLoop, QPoint, QRectF, QSignalBlocker, QSize, Qt, QTimer, Signal, QVariantAnimation
 from PySide6.QtGui import QBrush, QColor, QCursor, QGuiApplication, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient, QShortcut, QTransform
-from PySide6.QtWidgets import QHBoxLayout, QPlainTextEdit, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QBoxLayout, QHBoxLayout, QToolButton, QToolTip, QVBoxLayout, QWidget
 
 from desktop_agent.i18n import translate
 from desktop_agent.ui.design_tokens import CORNERS, SPACING
+from desktop_agent.ui.dictation_input import DictationInput
 from desktop_agent.ui.icons import lucide_icon
 from desktop_agent.ui.motion import (
     PANE_TRANSITION_MS,
@@ -20,14 +22,31 @@ from desktop_agent.ui.motion import (
     QUICK_INPUT_SPRING_FREQUENCY,
     reduce_motion,
 )
+from desktop_agent.ui.send_button import SendButton
 from desktop_agent.ui.settings_controls import _continuous_rect
 from desktop_agent.ui.theme import (
     BLACK, QUICK_INPUT_PANEL_SHADOW_ALPHA, WHITE, feature_color, theme_for,
 )
 
 
-class _QuickEditor(QPlainTextEdit):
+class _QuickEditor(DictationInput):
     send_requested = Signal()
+    focus_changed = Signal()
+    viewport_resized = Signal()
+
+    def viewportEvent(self, event) -> bool:
+        handled = super().viewportEvent(event)
+        if event.type() == QEvent.Type.Resize:
+            self.viewport_resized.emit()
+        return handled
+
+    def focusInEvent(self, event) -> None:
+        super().focusInEvent(event)
+        self.focus_changed.emit()
+
+    def focusOutEvent(self, event) -> None:
+        super().focusOutEvent(event)
+        self.focus_changed.emit()
 
     def keyPressEvent(self, event) -> None:
         if (
@@ -126,6 +145,15 @@ class QuickInput(QWidget):
         self.setAccessibleName(translate("Ask with text"))
         self._theme = theme_for(owner._dark)
         self._dock_screen = None
+        self._dock_center_x: float | None = None
+        self._width_target = 0
+        self._hold_single_line = False
+        self._draft_can_scroll = False
+        self._width_animation = QVariantAnimation(self)
+        self._width_animation.setDuration(PANE_TRANSITION_MS)
+        self._width_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._width_animation.valueChanged.connect(self._apply_width)
+        self._width_animation.finished.connect(self._place_panel)
         self._drag_offset = 0
         self._last_drag = None
         self._velocity = 0.0
@@ -135,6 +163,7 @@ class QuickInput(QWidget):
         self._spring.setEndValue(QUICK_INPUT_RELEASE_MS / 1000)
         self._fling_origin = self._fling_destination = self._fling_velocity = 0
         self._spring.valueChanged.connect(self._animate_release)
+        self._spring.finished.connect(self._update_editor)
         QGuiApplication.instance().screenRemoved.connect(self._screen_removed)
 
         self.editor = _QuickEditor(self)
@@ -143,15 +172,33 @@ class QuickInput(QWidget):
         self.editor.viewport().setCursor(Qt.CursorShape.IBeamCursor)
         self.editor.setTabChangesFocus(True)
         self.editor.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.editor.document().setDocumentMargin(SPACING.micro)
+        self.editor.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.editor.document().setDocumentMargin(0)
+        self.editor.setViewportMargins(*([SPACING.micro] * 4))
+        self._reveal_editor_end = QTimer(self, interval=0, singleShot=True)
+        self._reveal_editor_end.timeout.connect(self._ensure_editor_end_visible)
+        self.editor.textChanged.connect(self._reveal_editor_end.start)
         self.editor.send_requested.connect(self._submit)
-        self._send = self._button(self._submit)
+        self.editor.verticalScrollBar().valueChanged.connect(self._keep_draft_at_top)
+        self._send = SendButton(transparent_idle=True)
+        self._send.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._send.setFixedSize(*([SPACING.quick_input_button] * 2))
+        self._send.setIconSize(QSize(16, 16))
+        self._send.clicked.connect(self._submit)
         self._text_pending = False
+        self._dictating = False
+        self._recording = False
+        self._transcribing = False
         self._spinner = _SendSpinner(self)
         self._spinner.hide()
         self._mic = self._button(self._start_voice)
         self._close = self._button(self.hide)
-        self._owner._tooltip_controller.register(self._close, translate("Minimize"))
+        for button, label in (
+            (self._send, "Send message"),
+            (self._mic, "Ask with voice"),
+            (self._close, "Minimize"),
+        ):
+            self._owner._tooltip_controller.register(button, translate(label))
         self._panel = None
         self._panel_progress = 0.0
         self._panel_animation = QVariantAnimation(self)
@@ -166,7 +213,7 @@ class QuickInput(QWidget):
         self._panel_viewport.setFixedHeight(0)
         self._panel_viewport.hide()
         self._root_layout.addWidget(self._panel_viewport)
-        layout = QHBoxLayout(self._composer)
+        layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, self._composer)
         layout.setContentsMargins(
             SPACING.quick_input_left_padding,
             SPACING.quick_input_padding,
@@ -174,13 +221,25 @@ class QuickInput(QWidget):
             SPACING.quick_input_padding,
         )
         layout.setSpacing(SPACING.related)
-        layout.addWidget(self.editor, 1, Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.editor, 1)
+        self._controls = QWidget(self._composer)
+        self._controls.setFixedHeight(SPACING.quick_input_button)
+        controls = QHBoxLayout(self._controls)
+        controls.setContentsMargins(0, 0, 0, 0)
+        controls.setSpacing(SPACING.related)
         for button in (self._send, self._spinner, self._mic, self._close):
-            layout.addWidget(button, 0, Qt.AlignmentFlag.AlignBottom)
+            controls.addWidget(button)
+        layout.addWidget(self._controls, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
         self._escape = QShortcut(QKeySequence("Escape"), self)
         self._escape.activated.connect(self._dismiss_panel_or_hide)
         self.editor.textChanged.connect(self._update_editor)
         self.editor.document().documentLayout().documentSizeChanged.connect(self._update_editor)
+        self._settle_wrap_layout = QTimer(self, interval=0, singleShot=True)
+        self._settle_wrap_layout.timeout.connect(self._update_editor)
+        # A viewport resize can rewrap text while the widget layout is still settling.
+        self.editor.viewport_resized.connect(self._settle_wrap_layout.start)
+        self.editor.textChanged.connect(self._settle_wrap_layout.start)
+        self.editor.focus_changed.connect(self._settle_wrap_layout.start)
 
     def _button(self, handler):
         button = _QuickButton(self)
@@ -192,32 +251,30 @@ class QuickInput(QWidget):
         self._theme = theme_for(self._owner._dark)
         theme = self._theme
         self._spinner.color = QColor(theme.text)
+        selection = feature_color("quick_input_selection", self._owner._dark)
         self.setProperty("lightAppearance", not self._owner._dark)
-        self._owner._tooltip_controller.update_tooltip(self._close, translate("Minimize"))
         self.setFont(self._owner.font())
         self.setStyleSheet(
             "QWidget#munshiQuickInput { background: transparent; }"
             f"QPlainTextEdit {{ color: {theme.text}; background: transparent; border: none; "
-            f"selection-background-color: {theme.dropdown_selected}; }}"
+            f"selection-background-color: {selection}; selection-color: {theme.text}; }}"
             f"QToolButton {{ border: none; border-radius: {SPACING.quick_input_button // 2}px; }}"
             f"QToolButton:hover, QToolButton:focus {{ background: {theme.hover}; }}"
         )
-        self.editor.setPlaceholderText(translate("Double press Ctrl to activate"))
-        for button, icon, label in (
-            (self._send, "arrow-up", "Send message"),
-            (self._mic, "microphone", "Ask with voice"),
-            (self._close, "x", "Minimize"),
-        ):
-            button.set_icon_colors(icon, theme.sidebar_text, WHITE if self._owner._dark else BLACK)
-            button.setAccessibleName(translate(label))
+        self._close.set_icon_colors("x", theme.text, WHITE if self._owner._dark else BLACK)
+        for button, label in ((self._send, "Send message"), (self._close, "Minimize")):
+            localized_label = translate(label)
+            button.setAccessibleName(localized_label)
+            self._owner._tooltip_controller.update_tooltip(button, localized_label)
         self._mic.setVisible(self._owner._microphone_available)
+        self.refresh_activation_gesture()
         screens = QGuiApplication.screens()
         if self._dock_screen not in screens:
             screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
             if screen is not None:
                 self._dock(screen)
         elif self._dock_screen is not None:
-            self._dock(self._dock_screen, self.x())
+            self._redock()
         self._update_editor()
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, not activate)
         self.show()
@@ -227,7 +284,7 @@ class QuickInput(QWidget):
             if self._panel is None:
                 self.editor.setFocus()
 
-    def exec_panel(self, content: QuickInputPanel, *, initial_focus=None) -> bool:
+    def exec_panel(self, content: QuickInputPanel, *, initial_focus=None, hide_on_accept: bool = True) -> bool:
         """Show generic input below the composer and return its submitted outcome."""
         if self._panel is not None:
             content.deleteLater()
@@ -271,7 +328,7 @@ class QuickInput(QWidget):
         self._panel_viewport.hide()
         content.deleteLater()
         self._update_editor()
-        if result:
+        if result and hide_on_accept:
             self.hide()
         elif self.isVisible():
             self.editor.setFocus()
@@ -302,8 +359,62 @@ class QuickInput(QWidget):
         self._panel_viewport.setFixedHeight(revealed)
         if self._panel is not None:
             self._panel.move((self.width() - self._panel.width()) // 2, revealed - height)
+        hold_single_line = self._hold_single_line and self._width_animation.state() == QVariantAnimation.State.Running
+        buttons_below = not hold_single_line and self._needs_button_row(self.width())
+        layout = self._composer.layout()
+        direction = QBoxLayout.Direction.TopToBottom if buttons_below else QBoxLayout.Direction.LeftToRight
+        if layout.direction() != direction:
+            layout.setDirection(direction)
+            layout.setContentsMargins(
+                SPACING.quick_input_left_padding,
+                SPACING.quick_input_padding,
+                SPACING.quick_input_left_padding if buttons_below else SPACING.quick_input_padding,
+                SPACING.quick_input_padding,
+            )
+            layout.setSpacing(SPACING.micro if buttons_below else SPACING.related)
+            layout.activate()
+        padding = 2 * SPACING.quick_input_padding
+        footer_height = self._controls.height() + layout.spacing() if buttons_below else 0
+        rows = 1 if hold_single_line else max(1, int(self.editor.document().size().height()))
+        line_height = self.editor.fontMetrics().lineSpacing()
+        text_padding = SPACING.micro
+        draft_height = rows * line_height + 2 * text_padding
+        editor_height = draft_height
+        if self._dock_screen is not None:
+            available = self._dock_area(self._dock_screen).height() - revealed - padding - footer_height
+            editor_height = min(draft_height, max(1, available))
+        was_scrollable = self._draft_can_scroll
+        self._draft_can_scroll = draft_height > editor_height
+        text_height = editor_height - 2 * text_padding
+        bottom_padding = text_padding
+        if self._draft_can_scroll and text_height >= line_height:
+            # A scrolled Qt document can start its first visible line at y=1.
+            bottom_padding += text_height % line_height - 1
+        if self.editor.viewportMargins().bottom() != bottom_padding:
+            self.editor.setViewportMargins(text_padding, text_padding, text_padding, bottom_padding)
+        self.editor.setFixedHeight(editor_height)
+        content_height = editor_height + footer_height if buttons_below else max(SPACING.quick_input_button, editor_height)
+        self._composer.setFixedHeight(content_height + padding)
         self.setFixedHeight(self._composer.height() + revealed)
+        # Qt tries to reveal the caret before the viewport has finished growing.
+        if self._draft_can_scroll and not was_scrollable:
+            self._reveal_editor_end.start()
+        else:
+            self._keep_draft_at_top()
         self.update()
+
+    def _ensure_editor_end_visible(self) -> None:
+        if self._draft_can_scroll and self.editor.textCursor().atEnd():
+            self.editor.ensureCursorVisible()
+            if self.editor.cursorRect().bottom() >= self.editor.viewport().height():
+                scroll = self.editor.verticalScrollBar()
+                scroll.setValue(scroll.value() + 1)
+
+    def _keep_draft_at_top(self) -> None:
+        if not self._draft_can_scroll:
+            scrollbar = self.editor.verticalScrollBar()
+            if scrollbar.value() != scrollbar.minimum():
+                scrollbar.setValue(scrollbar.minimum())
 
     def eventFilter(self, watched, event) -> bool:
         if watched is self._panel and event.type() == QEvent.Type.LayoutRequest:
@@ -311,10 +422,12 @@ class QuickInput(QWidget):
         return super().eventFilter(watched, event)
 
     def _dismiss_panel_or_hide(self) -> None:
-        if self._panel is None:
-            self.hide()
-        else:
+        if self._panel is not None:
             self._panel.finished.emit(self._panel.dismiss_result)
+        elif self._recording:
+            self.microphone_requested.emit()
+        elif not self._dictating:
+            self.hide()
 
     @staticmethod
     def _dock_area(screen):
@@ -322,23 +435,84 @@ class QuickInput(QWidget):
         gutter = min(SPACING.quick_input_side_gutter, max(0, (bounds.width() - SPACING.quick_input_width) // 2))
         return bounds.adjusted(gutter, SPACING.quick_input_top_gutter, -gutter, 0)
 
-    def _dock(self, screen, x: int | None = None) -> None:
-        self._dock_screen = screen
-        bounds = self._dock_area(screen)
-        width = min(SPACING.quick_input_width, bounds.width())
-        if self.width() != width:
-            self.setFixedWidth(width)
-            self._update_editor()
-        if x is None:
-            x = bounds.left() + (bounds.width() - width) // 2
-        self.move(
-            max(bounds.left(), min(x, bounds.right() + 1 - width)),
-            bounds.top(),
+    def _needs_button_row(self, width: int) -> bool:
+        text = self.editor.toPlainText()
+        if not text.strip():
+            return False
+        first_line, newline, _ = text.partition("\n")
+        chrome = (
+            SPACING.quick_input_left_padding + SPACING.quick_input_padding + SPACING.related
+            + self._controls.layout().sizeHint().width() + 2 * SPACING.micro
         )
+        return bool(newline) or self.editor.fontMetrics().horizontalAdvance(first_line) >= width - chrome
+
+    def _desired_width(self, available_width: int) -> int:
+        width = SPACING.quick_input_width
+        if self._needs_button_row(min(width, available_width) - SPACING.quick_input_wrap_headroom):
+            width = SPACING.quick_input_expanded_width
+        elif not (self.editor.hasFocus() or self._dictating or self._panel is not None or self.editor.toPlainText().strip()):
+            width = SPACING.quick_input_idle_width
+        return min(width, available_width)
+
+    def _update_width(self, available_width: int, *, animate: bool = True) -> None:
+        if self._last_drag is not None or self._spring.state() == QVariantAnimation.State.Running:
+            if self.width() > available_width:
+                self._apply_width(available_width)
+            return
+        target = self._desired_width(available_width)
+        if self.width() == target or not animate or not self.isVisible() or reduce_motion():
+            self._width_target = target
+            self._width_animation.stop()
+            self._apply_width(target)
+        elif target != self._width_target or self._width_animation.state() != QVariantAnimation.State.Running:
+            self._width_target = target
+            self._hold_single_line = (
+                target > self.width()
+                and self.editor.height() <= self.editor.fontMetrics().lineSpacing() + 2 * SPACING.micro
+            )
+            self._width_animation.stop()
+            with QSignalBlocker(self._width_animation):
+                self._width_animation.setStartValue(self.width())
+                self._width_animation.setEndValue(target)
+                self._width_animation.setCurrentTime(0)
+            self._width_animation.start()
+
+    def _apply_width(self, width: int) -> None:
+        if self._dock_screen is None or self.width() == width:
+            return
+        center = self._dock_center_x
+        if center is None:
+            center = self.x() + self.width() / 2
+        self.setFixedWidth(width)
+        self._move_within(self._dock_area(self._dock_screen), floor(center - width / 2))
+
+    def _move_within(self, bounds, x: int) -> None:
+        self.move(max(bounds.left(), min(x, bounds.right() + 1 - self.width())), bounds.top())
+
+    def _dock(self, screen, x: int | None = None) -> None:
+        if self._dock_screen != screen:
+            if self._dock_screen is not None:
+                self._dock_screen.availableGeometryChanged.disconnect(self._redock)
+            self._dock_screen = screen
+            screen.availableGeometryChanged.connect(self._redock)
+            self._redock()
+        bounds = self._dock_area(screen)
+        if x is None:
+            x = bounds.left() + (bounds.width() - self.width()) // 2
+        self._move_within(bounds, x)
+        self._dock_center_x = self.x() + self.width() / 2
+
+    def _redock(self) -> None:
+        bounds = self._dock_area(self._dock_screen)
+        self._update_width(bounds.width(), animate=False)
+        center = self._dock_center_x
+        self._move_within(bounds, self.x() if center is None else floor(center - self.width() / 2))
+        self._place_panel()
 
     def _screen_removed(self, screen) -> None:
         if self._dock_screen == screen:
             self._spring.stop()
+            self._width_animation.stop()
             self._dock_screen = None
             available = QGuiApplication.primaryScreen()
             if available is not None and available != screen:
@@ -384,6 +558,7 @@ class QuickInput(QWidget):
         if self._panel is not None:
             self._panel.finished.emit(self._panel.dismiss_result)
         self._spring.stop()
+        self._width_animation.stop()
         self._last_drag = None
         self.setCursor(Qt.CursorShape.ArrowCursor)
         super().hideEvent(event)
@@ -413,6 +588,7 @@ class QuickInput(QWidget):
 
     def _begin_drag(self, point: QPoint) -> None:
         self._spring.stop()
+        self._width_animation.stop()
         self._drag_offset = point.x() - self.x()
         self._last_drag = (point.x(), monotonic())
         self._velocity = 0.0
@@ -443,12 +619,14 @@ class QuickInput(QWidget):
         self._last_drag = None
         screen = self._dock_screen
         if screen is None or not recent or reduce_motion():
+            self._update_editor()
             return
         bounds = self._dock_area(screen)
         maximum = bounds.right() + 1 - self.width()
         limit = SPACING.quick_input_max_fling
         travel = max(-limit, min(limit, round(self._velocity * QUICK_INPUT_FLING_LOOKAHEAD_SECONDS)))
         if abs(travel) < SPACING.icon_gap:
+            self._update_editor()
             return
         self._fling_origin = self.x()
         self._fling_destination = max(bounds.left(), min(self.x() + travel, maximum))
@@ -484,21 +662,60 @@ class QuickInput(QWidget):
             self._text_pending = pending
             self._update_editor()
 
+    def begin_voice_dictation(self) -> None:
+        self.editor.begin_dictation()
+
+    def set_voice_state(self, *, active: bool, recording: bool, transcribing: bool) -> None:
+        previous = self._dictating, self._recording, self._transcribing
+        self._dictating, self._recording, self._transcribing = active, recording, transcribing
+        if previous[0] and not active:
+            self.editor.end_dictation(keep=False)
+        if previous != (active, recording, transcribing):
+            self.refresh_activation_gesture()
+        self._update_editor()
+
+    def set_voice_transcript(self, text: str) -> None:
+        self.editor.update_dictation(text)
+
+    def finish_voice_transcript(self, text: str) -> None:
+        self.set_voice_transcript(text)
+        self.editor.end_dictation(keep=True)
+
+    def show_voice_notice(self, message: str) -> None:
+        if self.isVisible():
+            QToolTip.showText(
+                self.mapToGlobal(QPoint(0, self.height())), f"<qt>{escape(translate(message))}</qt>", self,
+            )
+
+    def refresh_activation_gesture(self) -> None:
+        label = "Ask with voice"
+        shortcut = ""
+        if self._recording:
+            label = "Stop dictation"
+            shortcut = translate("Esc")
+        elif self._transcribing:
+            label = "Transcribing…"
+        elif not self._dictating:
+            shortcut = self._owner._activation_gesture_label()
+        icon = "stop-fill" if self._recording or self._transcribing else "microphone"
+        self._mic.set_icon_colors(icon, self._theme.text, WHITE if self._owner._dark else BLACK)
+        localized_label = translate(label)
+        self._mic.setAccessibleName(localized_label)
+        self._owner._tooltip_controller.update_tooltip(self._mic, localized_label, shortcut)
+        self.editor.setPlaceholderText(translate("Transcribing…" if self._transcribing else "Control your computer"))
+
     def _update_editor(self) -> None:
         composer_available = self._panel is None
         show_spinner = composer_available and self._text_pending
+        has_draft = bool(self.editor.toPlainText().strip())
         self._spinner.setVisible(show_spinner)
-        self._send.setVisible(not show_spinner)
-        self._send.setEnabled(composer_available and not self._text_pending and bool(self.editor.toPlainText().strip()))
-        self._mic.setEnabled(composer_available and not self._owner._task_active and not self._owner._stopping)
-        rows = max(1, int(self.editor.document().size().height()))
-        lines = min(SPACING.quick_input_max_lines, rows)
-        editor_height = lines * self.editor.fontMetrics().lineSpacing() + 2 * SPACING.micro
-        self.editor.setFixedHeight(editor_height)
-        content_height = max(SPACING.quick_input_button, editor_height)
-        bar_height = content_height + 2 * SPACING.quick_input_padding
-        self._composer.setFixedHeight(bar_height)
-        panel_height = 0
+        self._send.setVisible(has_draft and not show_spinner)
+        self._send.setEnabled(composer_available and not self._dictating and not self._text_pending and has_draft)
+        self._mic.setEnabled(composer_available and (
+            self._recording if self._dictating else not self._owner._task_active and not self._owner._stopping
+        ))
+        if self._dock_screen is not None:
+            self._update_width(self._dock_area(self._dock_screen).width())
         if self._panel is not None:
             width = max(1, self.width() - 2 * SPACING.quick_input_panel_inset)
             if self._panel.width() != width:
@@ -511,7 +728,7 @@ class QuickInput(QWidget):
 
     def _submit(self) -> None:
         text = self.editor.toPlainText()
-        if text.strip() and self._panel is None and not self._text_pending:
+        if text.strip() and self._panel is None and not self._dictating and not self._text_pending:
             self.editor.clear()
             self.hide()
             self.text_submitted.emit(text)
@@ -520,7 +737,6 @@ class QuickInput(QWidget):
 
     def _start_voice(self) -> None:
         if self._panel is None:
-            self.hide()
             self.microphone_requested.emit()
 
     def _backdrop_outline(self):
@@ -549,6 +765,7 @@ class QuickInput(QWidget):
             if not self._host_backdrop.present(self, outline):
                 self._host_backdrop.close()
                 self._host_backdrop = None
+        focused = self.editor.hasFocus()
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.save()
@@ -557,6 +774,8 @@ class QuickInput(QWidget):
             if self._host_backdrop is not None:
                 fill.setAlpha(92)
             painter.fillPath(outline, fill)
+            if focused:
+                painter.fillPath(bar_outline, QColor(feature_color("quick_input_focus_tint", self._owner._dark)))
             painter.restore()
             border = QPen(QColor(self._theme.composer_border), 1)
             if lip_outline is not None:
@@ -584,4 +803,6 @@ class QuickInput(QWidget):
                 painter.setClipRect(clip)
                 painter.strokePath(lip_outline, border)
                 painter.restore()
+            if focused:
+                border.setColor(QColor(feature_color("quick_input_focus_border", self._owner._dark)))
             painter.strokePath(bar_outline, border)

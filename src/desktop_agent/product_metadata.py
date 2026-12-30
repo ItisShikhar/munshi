@@ -14,6 +14,7 @@ SOCIAL_LINKS = (
 DEKHO_MODEL_URL = "https://huggingface.co/shikhar-cs-eng/dekho-ui-clip"
 READINESS_MODEL_URL = "https://huggingface.co/timm/mobilenetv4_conv_small.e2400_r224_in1k"
 UI_TAG_MODEL_URL = "https://huggingface.co/swaynehales/uitag-yolo11s-ui-detect-v1"
+INTENT_MODEL_URL = "https://huggingface.co/intfloat/multilingual-e5-small"
 
 REPOSITORY_URL = "https://github.com/ItisShikhar/munshi"
 

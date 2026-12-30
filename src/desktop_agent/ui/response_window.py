@@ -7,7 +7,6 @@ import sys
 from collections import deque
 from ctypes import wintypes
 from datetime import datetime
-from difflib import SequenceMatcher
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from time import monotonic
@@ -80,12 +79,14 @@ from shiboken6 import isValid
 from pyside6_shadcn_widgets.components import Switch as ShadcnSwitch
 
 from desktop_agent.application.conversation_store import HistoryStorageError
+from desktop_agent.domain.settings import AppSettings
 from desktop_agent.domain.text_limits import MAX_REQUEST_CHARACTERS
 from desktop_agent.domain.voice_request import VoiceAnswer
 from desktop_agent.infrastructure.paths import diagnostics_root_path
 from desktop_agent.product_metadata import (
-    DEKHO_MODEL_URL, READINESS_MODEL_URL, SOCIAL_LINKS, UI_TAG_MODEL_URL, repository_links,
+    DEKHO_MODEL_URL, INTENT_MODEL_URL, READINESS_MODEL_URL, SOCIAL_LINKS, UI_TAG_MODEL_URL, repository_links,
 )
+from desktop_agent.ui.dictation_input import DictationInput
 from desktop_agent.ui.compact_dialog import (
     AppMessageBox as QMessageBox, CompactDialogContent, edit_dialog_text, present_dialog,
 )
@@ -107,6 +108,7 @@ from desktop_agent.ui.settings_controls import (
     _paint_control_surface,
     _paint_lucide,
 )
+from desktop_agent.ui.send_button import SendButton
 from desktop_agent.ui.sidebar_mascot import SidebarBrand
 from desktop_agent.ui.sidebar_metrics import sidebar_item_height
 from desktop_agent.ui.surfaces import panel_border_color, workspace_surfaces
@@ -606,7 +608,7 @@ class _TitleMenu(QMenu):
         painter.end()
 
 
-class _ComposerInput(QPlainTextEdit):
+class _ComposerInput(DictationInput):
     submitted = Signal()
 
     def __init__(self) -> None:
@@ -615,12 +617,6 @@ class _ComposerInput(QPlainTextEdit):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._transcribing = False
-        self._dictation_range: tuple[int, int] | None = None
-        self._last_transcript = ""
-        self._edited_transcript = ""
-        self._dictation_edited = False
-        self._updating_dictation = False
-        self.document().contentsChange.connect(self._track_dictation_edit)
 
     def set_transcribing(self, transcribing: bool) -> None:
         self._transcribing = transcribing
@@ -641,151 +637,6 @@ class _ComposerInput(QPlainTextEdit):
     def focusOutEvent(self, event) -> None:
         super().focusOutEvent(event)
         self._refresh_placeholder(focused=False)
-
-    def begin_dictation(self) -> None:
-        end = self.document().characterCount() - 1
-        self._dictation_range = (end, end)
-        self._last_transcript = ""
-        self._edited_transcript = ""
-        self._dictation_edited = False
-
-    def _track_dictation_edit(self, position: int, removed: int, added: int) -> None:
-        if self._dictation_range is None or self._updating_dictation:
-            return
-        start, end = self._dictation_range
-        if position + removed <= start:
-            delta = added - removed
-            self._dictation_range = (start + delta, end + delta)
-        elif position < end:
-            self._dictation_edited = True
-            if position >= start and position + removed <= end:
-                self._dictation_range = (start, end + added - removed)
-            else:
-                # An edit straddled the draft and the dictation. Keep it intact
-                # and append subsequent speech in a new range.
-                self._edited_transcript = self._last_transcript
-                end = self.document().characterCount() - 1
-                self._dictation_range = (end, end)
-
-    def update_dictation(self, text: str) -> None:
-        if self._dictation_range is None or text == self._last_transcript:
-            return
-        previous = self._last_transcript
-        self._last_transcript = text
-        if self._edited_transcript:
-            original = self._edited_transcript.split()
-            words = text.split()
-            # Only append speech beyond the edited words. Provider corrections
-            # to the earlier text must not overwrite what the user typed.
-            operation, _, _, start, end = SequenceMatcher(
-                None, original, words, autojunk=False,
-            ).get_opcodes()[-1]
-            text = " ".join(words[start:end]) if operation == "insert" else ""
-        elif self._dictation_edited:
-            start, end = self._dictation_range
-            cursor = QTextCursor(self.document())
-            cursor.setPosition(start)
-            cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
-            current = cursor.selectedText().replace("\u2029", "\n")
-            text = self._merge_dictation_revision(previous, current, text)
-        self._replace_dictation(text)
-
-    @staticmethod
-    def _merge_dictation_revision(previous: str, current: str, revised: str) -> str:
-        def tokens(text):
-            return re.findall(r"\w+|[^\w\s]+|\s+", text)
-
-        base = tokens(previous.lstrip())
-
-        def changes(text):
-            updated = tokens(text.lstrip())
-            return [
-                (start, end, updated[new_start:new_end])
-                for kind, start, end, new_start, new_end in
-                SequenceMatcher(None, base, updated, autojunk=False).get_opcodes()
-                if kind != "equal"
-            ]
-
-        manual = changes(current)
-        accepted = [
-            (start, end, replacement)
-            for start, end, replacement in changes(revised)
-            if not any(
-                (start < manual_end and manual_start < end)
-                or (start == manual_start and (start == end or manual_start == manual_end))
-                for manual_start, manual_end, _ in manual
-            )
-        ]
-        for start, end, replacement in sorted(manual + accepted, key=lambda change: change[:2], reverse=True):
-            base[start:end] = replacement
-        return "".join(base)
-
-    def end_dictation(self, *, keep: bool) -> None:
-        if not keep and not self._dictation_edited:
-            self._replace_dictation("")
-        self._dictation_range = None
-
-    def _replace_dictation(self, text: str) -> None:
-        if self._dictation_range is None:
-            return
-        start, end = self._dictation_range
-        cursor = QTextCursor(self.document())
-        cursor.setPosition(start)
-        if text and start:
-            cursor.movePosition(QTextCursor.MoveOperation.PreviousCharacter, QTextCursor.MoveMode.KeepAnchor)
-            if not cursor.selectedText().isspace():
-                text = " " + text
-            cursor.setPosition(start)
-        cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
-        current = cursor.selectedText().replace("\u2029", "\n")
-        if current == text:
-            return
-
-        # Edit only the changed span. In Qt, cursor offsets count UTF-16 units.
-        prefix = 0
-        for old_char, new_char in zip(current, text):
-            if old_char != new_char:
-                break
-            prefix += 1
-        suffix = 0
-        for old_char, new_char in zip(reversed(current[prefix:]), reversed(text[prefix:])):
-            if old_char != new_char:
-                break
-            suffix += 1
-        change_start = start + len(current[:prefix].encode("utf-16-le")) // 2
-        change_end = end - len(current[len(current) - suffix:].encode("utf-16-le")) // 2
-        replacement = text[prefix:len(text) - suffix]
-
-        user_cursor = self.textCursor()
-        position, anchor = user_cursor.position(), user_cursor.anchor()
-        cursor.setPosition(change_start)
-        cursor.setPosition(change_end, QTextCursor.MoveMode.KeepAnchor)
-        self._updating_dictation = True
-        try:
-            if replacement:
-                cursor.insertText(replacement)
-            else:
-                cursor.removeSelectedText()
-            new_end = cursor.position()
-            delta = new_end - change_end
-            self._dictation_range = (start, end + delta)
-
-            def remap(offset: int) -> int:
-                if offset < change_start:
-                    return offset
-                if offset >= change_end:
-                    return offset + delta
-                return new_end
-
-            # Restore a real caret, not a tracked Qt cursor whose anchor can
-            # move independently during insertion.
-            selection_overlaps = min(position, anchor) < change_end and max(position, anchor) > change_start
-            caret = QTextCursor(self.document())
-            caret.setPosition(remap(position) if selection_overlaps else remap(anchor))
-            caret.setPosition(remap(position), QTextCursor.MoveMode.KeepAnchor)
-            self.setTextCursor(caret)
-        finally:
-            self._updating_dictation = False
 
     def configure_text_viewport(self) -> None:
         self.setViewportMargins(8, 4, 8, 2)
@@ -1632,56 +1483,6 @@ class _ModelSelectorButton(QPushButton):
         painter.end()
 
 
-class _SendButton(QPushButton):
-    """Paint the hoverable send button or the standard stop control."""
-
-    def __init__(self):
-        super().__init__()
-        self._hovered = False
-        self._arrow_icons = {}
-        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
-        self.setMouseTracking(True)
-
-    def enterEvent(self, event):
-        self._hovered = True
-        self.update()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event):
-        self._hovered = False
-        self.update()
-        super().leaveEvent(event)
-
-    def hideEvent(self, event):
-        self._hovered = False
-        super().hideEvent(event)
-
-    def paintEvent(self, event):
-        if self.objectName() == "stopRequestButton":
-            super().paintEvent(event)
-            return
-        if self.isEnabled():
-            color = WHITE if self._hovered else BRAND_BLUE
-            fill = BRAND_BLUE if self._hovered else WHITE
-        else:
-            dark = getattr(self.window(), "_dark", True)
-            color = feature_color("brand_button_disabled_text", dark)
-            fill = feature_color("brand_button_disabled_background", dark)
-        if color not in self._arrow_icons:
-            self._arrow_icons[color] = self.window()._lucide_icon("arrow-up", color_override=color)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(fill))
-        painter.drawEllipse(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5))
-        size = self.iconSize()
-        self._arrow_icons[color].paint(
-            painter, (self.width() - size.width()) // 2, (self.height() - size.height()) // 2,
-            size.width(), size.height(),
-        )
-        painter.end()
-
-
 class _TitleCloseButton(QPushButton):
     """Keep the close glyph white against its red hover background."""
 
@@ -1805,7 +1606,7 @@ class ResponseWindow(QDialog):
         self._finishing_recording = False
         self._microphone_available = True
         self._pending_requests = []
-        self._approval_mode = "ask"
+        self._approval_mode = AppSettings().approval_mode
         self._session_approval = False
         self._activity_records = {}
         self._request_usage_provider = None
@@ -2041,7 +1842,7 @@ class ResponseWindow(QDialog):
             self.microphone_button, translate("Start voice request")
         )
         request_row.addWidget(self.microphone_button)
-        self.queue_button = _SendButton()
+        self.queue_button = SendButton()
         self.queue_button.setObjectName("sendRequestButton")
         self.queue_button.setAccessibleName(translate("Send message"))
         self._tooltip_controller.register(self.queue_button, translate("Send message"))
@@ -2709,6 +2510,15 @@ class ResponseWindow(QDialog):
                 )
             )
         )
+        layout.addSpacing(8)
+        layout.addWidget(
+            links(
+                translate(
+                    "{model} - MIT (on-device command recognition).",
+                    model=link(INTENT_MODEL_URL, "Multilingual E5 Small"),
+                )
+            )
+        )
         layout.addSpacing(16)
         note = QLabel(
             translate(
@@ -2928,13 +2738,10 @@ class ResponseWindow(QDialog):
         if mode not in {"ask", "autonomous"}:
             return
         self._approval_mode = mode
-        full_access = mode == "autonomous" or self._session_approval
-        self.approval_mode_button.setStyleSheet(
-            f"QPushButton#approvalModeButton {{ color: {feature_color('warning', self._dark)}; }}" if full_access else ""
-        )
+        auto_approve = mode == "autonomous" or self._session_approval
         self.approval_mode_button.setText(translate(
-            "Full access for this session" if self._session_approval and mode == "ask"
-            else "Ask for approval" if mode == "ask" else "Full access"
+            "Auto Approve for this session" if self._session_approval and mode == "ask"
+            else "Ask for approval" if mode == "ask" else "Auto Approve"
         ))
         icon_size = round(16 * self._ui_zoom)
         icon_gap = round(4 * self._ui_zoom)
@@ -2944,9 +2751,7 @@ class ResponseWindow(QDialog):
         padded_icon.fill(Qt.GlobalColor.transparent)
         painter = QPainter(padded_icon)
         self._lucide_icon(
-            "shield-check" if full_access else "hand-palm",
-            muted=not full_access,
-            color_override=feature_color("warning", self._dark) if full_access else None,
+            "shield-check" if auto_approve else "hand-palm", muted=True,
         ).paint(painter, 0, 0, icon_size, icon_size)
         painter.end()
         self.approval_mode_button.setIcon(QIcon(padded_icon))

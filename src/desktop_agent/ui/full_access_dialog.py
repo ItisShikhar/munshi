@@ -12,7 +12,7 @@ from desktop_agent.ui.theme import feature_color
 
 
 def confirm_full_access(parent) -> bool:
-    """Show the effects of Full access and return explicit confirmation."""
+    """Show the effects of Auto Approve and return explicit confirmation."""
     dark = getattr(parent, "_dark", parent.palette().color(QPalette.ColorRole.Window).lightness() < 128)
     background, panel, text, muted = (
         feature_color(name, dark)
@@ -20,7 +20,7 @@ def confirm_full_access(parent) -> bool:
     )
     dialog = ModalSurface(background)
     dialog.setObjectName("fullAccessDialog")
-    dialog.setWindowTitle(translate("Turn on Full access?"))
+    dialog.setWindowTitle(translate("Turn on Auto Approve?"))
     dialog.setMinimumWidth(DIALOG.minimum_width)
     dialog.setStyleSheet(f"""
         QLabel {{ color: {text}; background: transparent; font-weight: {TYPE.medium}; }}
@@ -30,15 +30,12 @@ def confirm_full_access(parent) -> bool:
         QWidget#fullAccessPanel {{ background: {panel}; border-radius: {CORNERS.panel}px; }}
         QPushButton {{ border: 1px solid transparent; border-radius: {CORNERS.squircle}px;
             padding: {DIALOG.button_vertical}px {DIALOG.button_horizontal}px; font-weight: {TYPE.semibold}; color: {text}; background: {panel}; }}
-        QPushButton#confirmFullAccess {{ color: {feature_color("modal_confirm_text", dark)};
-            background: {feature_color("modal_confirm_background", dark)}; font-weight: {TYPE.semibold}; }}
         QPushButton:hover:enabled {{ background: {feature_color("modal_button_hover", dark)}; }}
-        QPushButton#confirmFullAccess:hover:enabled {{ color: {feature_color("modal_confirm_text", dark)}; background: {feature_color("modal_confirm_hover", dark)}; }}
     """)
     layout = QVBoxLayout(dialog)
     layout.setContentsMargins(*([DIALOG.outer_padding] * 4))
     layout.setSpacing(DIALOG.gap)
-    heading = QLabel(translate("Turn on Full access?"))
+    heading = QLabel(translate("Turn on Auto Approve?"))
     heading.setObjectName("fullAccessHeading")
     layout.addWidget(heading)
     intro = QLabel(translate("Munshi can perform desktop actions without asking for approval. This can include:"))

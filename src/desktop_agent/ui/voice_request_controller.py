@@ -232,6 +232,7 @@ class VoiceRequestController(QObject):
         self._active_request_id: str | None = None
         self._queued_text_requests: list[tuple[str, str]] = []
         self._auto_run_queue = False
+        self._floating_voice = False
         self._review_voice = False
         self._review_send_pending = False
         self._review_ready = False
@@ -302,6 +303,13 @@ class VoiceRequestController(QObject):
     def handle_microphone_request(self) -> None:
         """Start voice capture without consuming a paused queued text request."""
         self.handle_activation(voice_only=True)
+
+    @Slot()
+    def handle_floating_microphone_request(self) -> None:
+        if self._floating_voice:
+            self.handle_finish_recording()
+        elif self._state is InteractionState.IDLE:
+            self.handle_activation(voice_only=True, floating=True)
 
     def set_voice_region_selector(self, selector) -> None:
         self._voice_region_selector = selector
@@ -398,7 +406,8 @@ class VoiceRequestController(QObject):
 
         if self._state is InteractionState.PROCESSING:
             if self._review_voice:
-                self._review_send_pending = True
+                if not self._floating_voice:
+                    self._review_send_pending = True
             else:
                 self.handle_cancel_activation()
             return
@@ -430,14 +439,15 @@ class VoiceRequestController(QObject):
             return
 
         if self._settings_window.microphone_test_is_running():
-            self._response_window.show_notice(
+            self._show_voice_notice(
                 "Microphone test active",
                 "Stop the microphone test in Munshi Settings before asking a question.",
+                floating=floating,
             )
             return
 
         allowed, target = self._ensure_request_keys(
-            voice=True, floating=floating or self._response_window._hidden_to_tray,
+            voice=True, floating=floating or self._response_window._hidden_to_tray, keep_bar_open=floating,
         )
         if not allowed:
             return
@@ -445,9 +455,10 @@ class VoiceRequestController(QObject):
         try:
             self._active_request_id = self._diagnostics.begin_request()
         except OSError:
-            self._response_window.show_notice(
+            self._show_voice_notice(
                 "Could not save diagnostics",
                 "Munshi could not create the diagnostics folder. Check access to the app data folder.",
+                floating=floating,
             )
             return
         try:
@@ -463,10 +474,14 @@ class VoiceRequestController(QObject):
             )
         self._last_activation_at = monotonic()
         self._selected_region = None
+        self._floating_voice = floating and self._quick_input is not None
+        if self._floating_voice:
+            self._quick_input.begin_voice_dictation()
         self._state = InteractionState.PREPARING
         self._sync_request_ui()
         self._settings_window.set_text_request_enabled(False)
-        self._cursor_session.activate()
+        if not self._floating_voice:
+            self._cursor_session.activate()
 
         self._voice_model_overrides = self._current_model_overrides()
         worker = _PrepareWorker(self._service, self._voice_model_overrides, target)
@@ -503,7 +518,9 @@ class VoiceRequestController(QObject):
         if self._state is InteractionState.IDLE:
             self._run_next_text(floating=floating)
 
-    def _ensure_request_keys(self, *, voice: bool, floating: bool) -> tuple[bool, RequestTarget | None]:
+    def _ensure_request_keys(
+        self, *, voice: bool, floating: bool, keep_bar_open: bool = False,
+    ) -> tuple[bool, RequestTarget | None]:
         if self._key_prompt_open:
             return False, None
         if self._settings_service is None:
@@ -511,7 +528,9 @@ class VoiceRequestController(QObject):
         try:
             missing = self._settings_service.missing_request_keys(voice=voice)
         except SettingsError:
-            self._response_window.show_notice("API keys", translate("Secure credential storage is unavailable."))
+            self._show_voice_notice(
+                "API keys", translate("Secure credential storage is unavailable."), floating=keep_bar_open,
+            )
             return False, None
         if not missing:
             return True, None
@@ -520,7 +539,7 @@ class VoiceRequestController(QObject):
         try:
             accepted = prompt_for_request_keys(
                 self._response_window, self._settings_service, missing, voice=voice, floating=floating,
-                quick_input=self._quick_input,
+                quick_input=self._quick_input, keep_bar_open=keep_bar_open,
             )
         finally:
             self._key_prompt_open = False
@@ -583,10 +602,6 @@ class VoiceRequestController(QObject):
 
     def _sync_request_ui(self) -> None:
         self.pending_changed.emit()
-        if self._quick_input is not None:
-            self._quick_input.set_text_pending(
-                self._floating_text_running or (self._auto_run_queue and bool(self._floating_text_ids))
-            )
         self.interaction_state_changed.emit(self._state.value)
         first = self._queued_text_requests[0][1] if self._queued_text_requests else None
         self._settings_window.set_text_request_queued(first is not None, first)
@@ -600,9 +615,22 @@ class VoiceRequestController(QObject):
                 InteractionState.CANCELLING,
             } and not (self._review_voice and self._state is InteractionState.PROCESSING),
             self._state is InteractionState.CANCELLING,
-            recording=self._state is InteractionState.LISTENING,
-            finishing_recording=self._finishing_recording or (self._review_voice and self._state is InteractionState.PROCESSING),
+            recording=not self._floating_voice and self._state is InteractionState.LISTENING,
+            finishing_recording=not self._floating_voice and (
+                self._finishing_recording or (self._review_voice and self._state is InteractionState.PROCESSING)
+            ),
         )
+        if self._quick_input is not None:
+            self._quick_input.set_text_pending(
+                self._floating_text_running or (self._auto_run_queue and bool(self._floating_text_ids))
+            )
+            self._quick_input.set_voice_state(
+                active=self._floating_voice,
+                recording=self._floating_voice and (
+                    self._state is InteractionState.LISTENING and not self._finishing_recording
+                ),
+                transcribing=self._floating_voice and (self._finishing_recording or self._state is InteractionState.PROCESSING),
+            )
 
     def _delete_queued_request(self, request_id: str) -> None:
         self._floating_text_ids.discard(request_id)
@@ -685,7 +713,7 @@ class VoiceRequestController(QObject):
         if self._state is InteractionState.CANCELLING:
             self._record_diagnostic("request_cancelled", stage="preflight")
             diagnostic_path = self._current_diagnostics_directory()
-            self._response_window.show_notice(
+            self._show_voice_notice(
                 "Request cancelled",
                 "The microphone did not open. Use your activation gesture to try again.",
                 diagnostic_path,
@@ -694,7 +722,7 @@ class VoiceRequestController(QObject):
             return
         if self._state is not InteractionState.PREPARING:
             return
-        self._review_voice = (
+        self._review_voice = self._floating_voice or (
             self._response_window.isVisible()
             and not self._response_window.isMinimized()
             and not self._response_window._hidden_to_tray
@@ -736,11 +764,7 @@ class VoiceRequestController(QObject):
             worker.set_live_transcription(True)
             live.start()
         if callable(getattr(worker, "set_manual_finish", None)):
-            worker.set_manual_finish(
-                self._response_window.isVisible()
-                and not self._response_window.isMinimized()
-                and not self._response_window._hidden_to_tray
-            )
+            worker.set_manual_finish(self._review_voice)
         self._capture_worker = worker
         self._finishing_recording = False
         self._sync_request_ui()
@@ -762,6 +786,10 @@ class VoiceRequestController(QObject):
             return
         self._record_diagnostic("microphone_open_failed", message=message)
         self._record_diagnostic("request_failed", message=message)
+        if self._floating_voice:
+            self._quick_input.show_voice_notice(message)
+            self._finish_cycle()
+            return
         self._response_window.dismiss_voice_capture()
         with QSignalBlocker(self._settings_window.microphone_combo):
             self._settings_window._refresh_microphone_devices()
@@ -799,6 +827,8 @@ class VoiceRequestController(QObject):
     def _on_microphone_ready(self) -> None:
         if self._state is InteractionState.LISTENING:
             self._record_diagnostic("microphone_opened")
+            if self._floating_voice:
+                return
             visible = self._response_window.show_voice_capture()
             self._record_diagnostic("composer_waveform_shown" if visible else "composer_waveform_hidden")
 
@@ -878,10 +908,14 @@ class VoiceRequestController(QObject):
     def _review_transcription_failed(self, message):
         self._record_diagnostic("draft_transcription_failed")
         self._review_send_pending = False
+        floating = self._floating_voice
         self._finish_voice_review(self._review_partial)
-        self._response_window._in_app_toast.show_message(
-            translate(message), dark=self._response_window._dark
-        )
+        if floating:
+            self._quick_input.show_voice_notice(message)
+        else:
+            self._response_window._in_app_toast.show_message(
+                translate(message), dark=self._response_window._dark
+            )
 
     @Slot(str)
     def _finish_voice_review(self, text):
@@ -895,8 +929,11 @@ class VoiceRequestController(QObject):
             self._on_no_speech()
             return
         self._record_diagnostic("draft_transcription_completed", character_count=len(text))
-        self._response_window.finish_voice_transcript(text)
-        self._review_ready = True
+        if self._floating_voice:
+            self._quick_input.finish_voice_transcript(text)
+        else:
+            self._response_window.finish_voice_transcript(text)
+            self._review_ready = True
         send = self._review_send_pending
         self._review_voice = False
         self._review_send_pending = False
@@ -934,7 +971,9 @@ class VoiceRequestController(QObject):
             return
         if self._review_voice:
             self._review_partial = text
-        if self._state is InteractionState.LISTENING:
+        if self._floating_voice and self._state in (InteractionState.LISTENING, InteractionState.PROCESSING):
+            self._quick_input.set_voice_transcript(text)
+        elif self._state is InteractionState.LISTENING:
             self._response_window.set_voice_transcript(text)
         elif not self._review_voice and self._active_request_id and self._state is InteractionState.PROCESSING:
             self._response_window.update_live_voice_transcript(self._active_request_id, text)
@@ -1059,7 +1098,7 @@ class VoiceRequestController(QObject):
 
     def _show_processing_cancelled(self) -> None:
         self._record_diagnostic("request_cancelled", stage="processing")
-        self._response_window.show_notice(
+        self._show_voice_notice(
             "Request cancelled",
             "The request stopped after the current operation.",
             self._current_diagnostics_directory(),
@@ -1086,15 +1125,23 @@ class VoiceRequestController(QObject):
         )
         diagnostic_path = self._current_diagnostics_directory()
         if self._state is InteractionState.CANCELLING:
-            self._response_window.show_notice(
+            self._show_voice_notice(
                 "Request cancelled",
                 "The microphone did not open. Use your activation gesture to try again.",
                 diagnostic_path,
             )
             self._finish_cycle()
             return
-        self._response_window.show_notice("Request failed", message, diagnostic_path)
+        self._show_voice_notice("Request failed", message, diagnostic_path)
         self._finish_cycle()
+
+    def _show_voice_notice(self, title, message, diagnostics_directory=None, *, floating=False) -> None:
+        if (floating or self._floating_voice) and self._quick_input is not None:
+            self._quick_input.show_voice_notice(message)
+        elif diagnostics_directory is not None:
+            self._response_window.show_notice(title, message, diagnostics_directory)
+        else:
+            self._response_window.show_notice(title, message)
 
     def _record_diagnostic(self, event: str, **details: object) -> None:
         """Append metadata without allowing a log write failure to crash the UI thread."""
@@ -1135,9 +1182,14 @@ class VoiceRequestController(QObject):
             if remaining_steering and not (self._cancel_event and self._cancel_event.is_set()):
                 self._auto_run_queue = True
         self._floating_text_running = False
+        floating = self._floating_voice
+        self._floating_voice = False
+        if floating:
+            self._review_voice = False
         self._state = InteractionState.COOLDOWN
         self._sync_request_ui()
-        self._cursor_session.end_session()
+        if not floating:
+            self._cursor_session.end_session()
         QTimer.singleShot(self._COOLDOWN_MILLISECONDS, self._return_to_idle)
 
     def _return_to_idle(self) -> None:

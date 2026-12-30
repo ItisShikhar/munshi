@@ -42,7 +42,7 @@ class RequestCredentialTests(unittest.TestCase):
                 self.controller._draft_selection = selection
                 self.controller.handle_text_request(text, floating=floating)
                 prompt.assert_called_once_with(
-                    self.response, self.settings, (Provider.OPENROUTER,), voice=False, floating=floating, quick_input=None,
+                    self.response, self.settings, (Provider.OPENROUTER,), voice=False, floating=floating, quick_input=None, keep_bar_open=False,
                 )
                 self.controller._start_text_request.assert_called_once_with(text, self.target, selection, {})
                 self.assertEqual(self.controller._queued_text_requests, [])
@@ -72,7 +72,9 @@ class RequestCredentialTests(unittest.TestCase):
 
         prompt.side_effect = save_keys
         self.controller.handle_activation()
-        prompt.assert_called_once_with(self.response, self.settings, providers, voice=True, floating=True, quick_input=None)
+        prompt.assert_called_once_with(
+            self.response, self.settings, providers, voice=True, floating=True, quick_input=None, keep_bar_open=False,
+        )
         worker.assert_called_once_with(self.service, {}, self.target)
         worker.return_value.start.assert_called_once()
         self.assertTrue(self.controller._voice_shortcut_from_tray)

@@ -479,7 +479,7 @@ class WelcomeTour(CompactDialogContent):
             "Munshi can click buttons and type in your apps. "
             "With your current settings, it asks before taking action."
             if approval_mode == "ask" else
-            "Munshi can click buttons and type in your apps. Full access is on, so it can act "
+            "Munshi can click buttons and type in your apps. Auto Approve is on, so it can act "
             "without asking first. You can change this in Settings.",
         )
         microphone = add_permission(

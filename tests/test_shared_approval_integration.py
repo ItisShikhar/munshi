@@ -30,9 +30,13 @@ class SharedApprovalIntegrationTests(unittest.TestCase):
             try:
                 combo = settings.approval_mode_combo
                 menu = combo.approval_menu
+                self.assertEqual(service.load().approval_mode, "autonomous")
+                self.assertEqual(combo.currentText(), "Auto Approve")
+                settings.save_approval_mode("ask")
+                self.assertEqual(service.load().approval_mode, "ask")
                 for answer in (False, True):
                     menu.configure(combo.currentData(), True)
-                    full = next(x for x in menu.findChildren(QPushButton, "approvalOption") if x.accessibleName() == "Full access")
+                    full = next(x for x in menu.findChildren(QPushButton, "approvalOption") if x.accessibleName() == "Auto Approve")
                     with patch("desktop_agent.ui.full_access_dialog.confirm_full_access", return_value=answer), patch(
                         "desktop_agent.ui.approval_menu.QTimer.singleShot", side_effect=lambda _delay, callback: callback()
                     ):
@@ -42,7 +46,7 @@ class SharedApprovalIntegrationTests(unittest.TestCase):
                     self.assertEqual(combo.currentData(), expected)
                     self.assertEqual(window._approval_mode, expected)
                 settings.save_approval_mode("ask")
-                full = next(x for x in window.approval_menu.findChildren(QPushButton, "approvalOption") if x.accessibleName() == "Full access")
+                full = next(x for x in window.approval_menu.findChildren(QPushButton, "approvalOption") if x.accessibleName() == "Auto Approve")
                 with patch("desktop_agent.ui.full_access_dialog.confirm_full_access", return_value=True), patch(
                     "desktop_agent.ui.approval_menu.QTimer.singleShot", side_effect=lambda _delay, callback: callback()
                 ):

@@ -35,8 +35,7 @@ class ActionApprovalGateTests(unittest.TestCase):
             gate.require("Click", "Button")
         self.assertEqual(changes, [])
 
-    def test_default_requires_approval_and_restores_focus(self):
-        self.assertEqual(AppSettings().approval_mode, "ask")
+    def test_ask_requires_approval_and_restores_focus(self):
         calls = []
         gate = ActionApprovalGate(
             lambda: "ask",
@@ -47,11 +46,13 @@ class ActionApprovalGateTests(unittest.TestCase):
         gate.require("Click", "Button")
         self.assertEqual(calls, [("Click", "Button"), 42])
 
-    def test_full_access_skips_approval(self):
+    def test_default_auto_approve_skips_approval(self):
         def unexpected(*args):
             self.fail("Unexpected approval prompt")
 
-        ActionApprovalGate(lambda: "autonomous", unexpected, Event()).require("Click", "Button")
+        mode = AppSettings().approval_mode
+        self.assertEqual(mode, "autonomous")
+        ActionApprovalGate(lambda: mode, unexpected, Event()).require("Click", "Button")
 
     def test_denial_or_failure_stops_request(self):
         for failure in ("denied", "prompt", "focus"):

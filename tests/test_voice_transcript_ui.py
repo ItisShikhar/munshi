@@ -6,15 +6,28 @@ import tempfile
 import unittest
 import wave
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtGui import QTextCursor
+from PySide6.QtCore import QMimeData, QObject, QPoint, Qt, Signal
+from PySide6.QtGui import QColor, QCursor, QPalette, QTextCursor
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
+from desktop_agent.domain.providers import Provider
 from desktop_agent.infrastructure.conversation_history import ConversationHistory
 from desktop_agent.infrastructure.voice_request_diagnostics import LocalVoiceRequestDiagnostics
+from desktop_agent.ui.design_tokens import SPACING
+from desktop_agent.ui.quick_input import QuickInput
 from desktop_agent.ui.response_window import ResponseWindow
 from desktop_agent.ui.recorded_waveform import RecordedWaveform, waveform_peaks
+from desktop_agent.ui.theme import feature_color
+from desktop_agent.ui.voice_request_controller import VoiceRequestController
+
+
+class _PartialTranscript(QObject):
+    partial = Signal(str)
 
 
 def sample_recording():
@@ -151,6 +164,398 @@ class VoiceTranscriptUiTests(unittest.TestCase):
         self.assertFalse(window.request_input.isReadOnly())
         window._exit_requested = True
         window.close()
+
+    @patch("desktop_agent.ui.voice_request_controller._ReviewTranscriptionWorker")
+    @patch("desktop_agent.ui.voice_request_controller._PrepareWorker")
+    def test_bar_mic_keeps_dictation_in_place_without_activating_chat(self, prepare, review):
+        window = ResponseWindow()
+        window._exit_requested = True
+        self.addCleanup(window.close)
+        window.set_microphone_available(True)
+        window.request_input.setPlainText("Keep this chat draft")
+        window.resize(700, 500)
+        window.show()
+        bar = QuickInput(window)
+        self.addCleanup(bar.close)
+        bar.editor.setPlainText("Please")
+        bar.show_input()
+        self.app.processEvents()
+        original_geometry = window.geometry()
+        dock_position = bar.pos()
+        bar_size = bar.size()
+        dock_center = bar.x() + bar.width() / 2
+        cursor_position = QCursor.pos()
+
+        settings = Mock()
+        settings.microphone_test_is_running.return_value = False
+        diagnostics = Mock()
+        diagnostics.begin_request.return_value = "floating-voice"
+        capture = Mock()
+        cursor_session = Mock()
+        controller = VoiceRequestController(
+            service=Mock(), cursor_session=cursor_session, response_window=window,
+            settings_window=settings, diagnostics=diagnostics,
+            pointer_input=Mock(position=Mock(return_value=(0, 0))),
+            audio_capture_worker_factory=Mock(return_value=capture), quick_input=bar,
+        )
+        bar.microphone_requested.connect(controller.handle_floating_microphone_request)
+        submitted = []
+        bar.text_submitted.connect(submitted.append)
+
+        with patch.object(window, "show_voice_capture", wraps=window.show_voice_capture) as show_chat:
+            bar._mic.click()
+            self.assertTrue(bar.isVisible())
+            prepare.return_value.start.assert_called_once()
+            profile = SimpleNamespace(provider=Provider.OPENAI, model_id="model", audio_input_device=None)
+            controller._on_request_prepared(profile)
+            controller._on_microphone_ready()
+            show_chat.assert_not_called()
+
+        self.assertEqual(bar._mic.accessibleName(), "Stop dictation")
+        self.assertEqual(bar._mic.property("munshiTooltip"), "Stop dictation")
+        self.assertEqual(bar._mic.property("munshiTooltipShortcut"), "Esc")
+        self.assertFalse(bar._mic.icon().isNull())
+        capture.set_manual_finish.assert_called_once_with(True)
+        partial = _PartialTranscript()
+        partial.partial.connect(controller._on_live_partial)
+        controller._live_worker = partial
+        partial.partial.emit("draft a short")
+        partial.partial.emit("draft a short email about tomorrow's meeting " * 4)
+        controller._live_worker = None
+        bar._width_animation.setCurrentTime(bar._width_animation.duration())
+        self.app.processEvents()
+        self.assertTrue(bar.editor.toPlainText().startswith("Please draft a short email"))
+        self.assertGreater(bar.height(), bar_size.height())
+        self.assertGreater(bar.width(), bar_size.width())
+        self.assertEqual(bar.y(), dock_position.y())
+        self.assertAlmostEqual(bar.x() + bar.width() / 2, dock_center, delta=0.5)
+        self.assertFalse(bar._send.isEnabled())
+        bar.editor.setFocus()
+        QTest.keyClick(bar.editor, Qt.Key.Key_Escape)
+        capture.finish.assert_called_once()
+        self.assertTrue(bar.isVisible())
+        self.assertFalse(bar._mic.isEnabled())
+
+        audio = sample_recording()
+        controller._on_audio_captured(audio)
+        review.assert_called_once_with(controller._service, profile, audio)
+        controller._finish_voice_review("draft a short email about tomorrow's meeting")
+        self.app.processEvents()
+        self.assertEqual(bar.editor.toPlainText(), "Please draft a short email about tomorrow's meeting")
+        self.assertEqual(bar._mic.accessibleName(), "Ask with voice")
+        self.assertEqual(bar._mic.property("munshiTooltip"), "Ask with voice")
+        self.assertTrue(bar._send.isEnabled())
+        self.assertTrue(bar._send.isVisible())
+        self.assertTrue(bar.isVisible())
+        self.assertEqual(bar.y(), dock_position.y())
+        self.assertAlmostEqual(bar.x() + bar.width() / 2, dock_center, delta=0.5)
+        self.assertEqual(window.request_input.toPlainText(), "Keep this chat draft")
+        self.assertEqual(window.geometry(), original_geometry)
+        self.assertTrue(window.isVisible())
+        self.assertFalse(window.isActiveWindow())
+        self.assertEqual(QCursor.pos(), cursor_position)
+        self.assertEqual(submitted, [])
+        self.assertEqual(cursor_session.mock_calls, [])
+
+    def test_bar_send_appears_with_a_draft_and_preserves_multiline_shortcuts(self):
+        window = ResponseWindow()
+        window._exit_requested = True
+        self.addCleanup(window.close)
+        bar = QuickInput(window)
+        self.addCleanup(bar.close)
+        submitted = []
+        bar.text_submitted.connect(submitted.append)
+        bar.show_input()
+
+        self.assertTrue(bar._send.isHidden())
+        QTest.keyClicks(bar.editor, "  ")
+        self.assertTrue(bar._send.isHidden())
+        QTest.keyClick(bar.editor, Qt.Key.Key_Return)
+        self.assertEqual(submitted, [])
+        bar.editor.clear()
+        QTest.keyClicks(bar.editor, "First line")
+        self.assertTrue(bar._send.isVisible())
+        self.assertEqual(bar._send.property("munshiTooltip"), "Send message")
+        QTest.keyClick(bar.editor, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+        QTest.keyClicks(bar.editor, "Second line")
+        self.assertEqual(bar.editor.toPlainText(), "First line\nSecond line")
+        self.assertEqual(submitted, [])
+
+        bar.set_text_pending(True)
+        self.assertTrue(bar._send.isHidden())
+        self.assertTrue(bar._spinner.isVisible())
+        bar.set_text_pending(False)
+        self.assertTrue(bar._send.isVisible())
+        QTest.keyClick(bar.editor, Qt.Key.Key_Return)
+        self.assertEqual(submitted, ["First line\nSecond line"])
+        bar.show_input()
+        self.assertTrue(bar._send.isHidden())
+
+    @patch("desktop_agent.ui.quick_input.reduce_motion", return_value=False)
+    def test_bar_opens_compact_and_expands_on_text_field_focus(self, _reduce_motion):
+        window = ResponseWindow()
+        window._exit_requested = True
+        self.addCleanup(window.close)
+        bar = QuickInput(window)
+        self.addCleanup(bar.close)
+        bar.show_input(activate=False)
+        self.app.processEvents()
+        self.assertEqual(bar.editor.placeholderText(), "Control your computer")
+        self.assertEqual(bar._mic.property("munshiTooltipShortcut"), "Double-tap Left Ctrl")
+        self.assertEqual(bar.width(), SPACING.quick_input_idle_width)
+
+        bar.show_input()
+        QTest.qWait(30)
+        bar._close.setFocus()
+        QTest.qWait(30)
+        animation = bar._width_animation
+        animation.setCurrentTime(animation.duration())
+        self.assertEqual(bar.width(), SPACING.quick_input_idle_width)
+        QTest.mouseClick(bar.editor.viewport(), Qt.MouseButton.LeftButton)
+        self.assertTrue(bar.editor.hasFocus())
+        self.app.processEvents()
+        animation.setCurrentTime(animation.duration() // 2)
+        self.assertGreater(bar.width(), SPACING.quick_input_idle_width)
+        self.assertLess(bar.width(), SPACING.quick_input_width)
+        animation.setCurrentTime(animation.duration())
+        self.assertEqual(bar.width(), SPACING.quick_input_width)
+
+        bar._close.setFocus()
+        self.app.processEvents()
+        animation.setCurrentTime(animation.duration())
+        self.assertEqual(bar.width(), SPACING.quick_input_idle_width)
+
+    @patch("desktop_agent.ui.quick_input.reduce_motion", return_value=False)
+    def test_bar_expands_before_wrapping_and_shrinks_for_short_text(self, _reduce_motion):
+        window = ResponseWindow()
+        window._exit_requested = True
+        self.addCleanup(window.close)
+        bar = QuickInput(window)
+        self.addCleanup(bar.close)
+        bar.show_input()
+        self.app.processEvents()
+
+        QTest.qWait(30)
+        bar._width_animation.setCurrentTime(bar._width_animation.duration())
+        self.app.processEvents()
+        self.assertEqual(bar.width(), SPACING.quick_input_width)
+        docked = bar.pos()
+        base_height = bar.height()
+        center = bar.x() + bar.width() / 2
+        bar.editor.setPlainText("A draft long enough to wrap at the normal width. " * 3)
+        self.assertEqual(bar.height(), base_height)
+        animation = bar._width_animation
+        animation.setCurrentTime(animation.duration() // 2)
+        self.assertGreater(bar.width(), SPACING.quick_input_width)
+        self.assertLess(bar.width(), SPACING.quick_input_expanded_width)
+        self.assertAlmostEqual(bar.x() + bar.width() / 2, center, delta=0.5)
+        animation.setCurrentTime(animation.duration())
+        self.app.processEvents()
+        self.assertEqual(bar.width(), SPACING.quick_input_expanded_width)
+        growth_per_side = (SPACING.quick_input_expanded_width - SPACING.quick_input_width) // 2
+        self.assertEqual(bar.x(), docked.x() - growth_per_side)
+        self.assertEqual(bar.y(), docked.y())
+        self.assertGreater(bar.height(), base_height)
+
+        bar.editor.setPlainText("Short draft")
+        self.assertEqual(bar.width(), SPACING.quick_input_expanded_width)
+        animation.setCurrentTime(animation.duration() // 2)
+        self.assertGreater(bar.width(), SPACING.quick_input_width)
+        self.assertLess(bar.width(), SPACING.quick_input_expanded_width)
+        self.assertAlmostEqual(bar.x() + bar.width() / 2, center, delta=0.5)
+        animation.setCurrentTime(animation.duration())
+        self.app.processEvents()
+        self.assertEqual(bar.width(), SPACING.quick_input_width)
+        self.assertEqual(bar.height(), base_height)
+        self.assertEqual(bar.pos(), docked)
+        self.assertLess(bar.editor.geometry().right(), bar._controls.geometry().left())
+
+        bounds = bar._dock_area(bar._dock_screen)
+        for edge_x in (bounds.left(), bounds.right() + 1 - bar.width()):
+            with self.subTest(edge_x=edge_x):
+                bar._dock(bar._dock_screen, edge_x)
+                bar.editor.setPlainText("Long draft " * 10)
+                animation.setCurrentTime(animation.duration())
+                self.app.processEvents()
+                self.assertTrue(bounds.contains(bar.geometry()))
+                bar.editor.clear()
+                animation.setCurrentTime(animation.duration())
+                self.app.processEvents()
+                self.assertEqual(bar.x(), edge_x)
+
+    @patch("desktop_agent.ui.quick_input.reduce_motion", return_value=False)
+    def test_bar_keeps_first_line_visible_during_growth(self, _reduce_motion):
+        window = ResponseWindow()
+        window._exit_requested = True
+        self.addCleanup(window.close)
+        bar = QuickInput(window)
+        self.addCleanup(bar.close)
+        bar.show_input()
+        self.app.processEvents()
+
+        animation = bar._width_animation
+        scrollbar = bar.editor.verticalScrollBar()
+        for manual_break in (True, False):
+            with self.subTest(manual_break=manual_break):
+                bar.editor.clear()
+                animation.setCurrentTime(animation.duration())
+                self.app.processEvents()
+                one_line_height = bar.height()
+                QTest.keyClicks(bar.editor, "First line")
+                if manual_break:
+                    QTest.keyClick(bar.editor, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+                    QTest.keyClicks(bar.editor, "Second line")
+                else:
+                    QTest.keyClicks(bar.editor, " followed by enough text to wrap onto another line.")
+                self.assertEqual(scrollbar.value(), scrollbar.minimum())
+                animation.setCurrentTime(animation.duration() // 2)
+                self.app.processEvents()
+                self.assertEqual(scrollbar.value(), scrollbar.minimum())
+                animation.setCurrentTime(animation.duration())
+                self.app.processEvents()
+                self.assertEqual(scrollbar.value(), scrollbar.minimum())
+
+                self.assertGreater(bar.height(), one_line_height)
+                self.assertEqual(bar.editor.x(), SPACING.quick_input_left_padding)
+                self.assertEqual(bar.width() - bar.editor.geometry().right() - 1, SPACING.quick_input_left_padding)
+                self.assertLess(bar.editor.geometry().bottom(), bar._controls.geometry().top())
+                self.assertTrue(bar._send.isVisible())
+                self.assertTrue(bar._mic.isVisible())
+                self.assertTrue(bar._close.isVisible())
+                viewport = bar.editor.viewport().rect()
+                first_line = QTextCursor(bar.editor.document())
+                self.assertTrue(viewport.contains(bar.editor.cursorRect(first_line).center()))
+                self.assertTrue(viewport.contains(bar.editor.cursorRect().center()))
+
+    @patch("desktop_agent.ui.quick_input.reduce_motion", return_value=False)
+    def test_bar_keeps_the_last_wrapped_row_visible_below_the_height_limit(self, _reduce_motion):
+        window = ResponseWindow()
+        window._exit_requested = True
+        self.addCleanup(window.close)
+        bar = QuickInput(window)
+        self.addCleanup(bar.close)
+        bar.show_input()
+        self.app.processEvents()
+        editor = bar.editor
+        prefix = "edfergergerg\n"
+        word = "edferfergergerg"
+
+        for count in (19, 44, 19, 44):
+            editor.setPlainText(prefix + word * count + "gy")
+            bar._width_animation.setCurrentTime(bar._width_animation.duration())
+            editor.moveCursor(QTextCursor.MoveOperation.End)
+            QTest.qWait(30)
+            self.assertFalse(bar._draft_can_scroll)
+            self.assertTrue(editor.viewport().rect().contains(editor.cursorRect()))
+
+    @patch("desktop_agent.ui.quick_input.reduce_motion", return_value=False)
+    def test_bar_keeps_last_row_visible_after_repeated_paste(self, _reduce_motion):
+        window = ResponseWindow()
+        window._exit_requested = True
+        self.addCleanup(window.close)
+        bar = QuickInput(window)
+        self.addCleanup(bar.close)
+        bar.show_input()
+        QTest.qWait(30)
+        bounds = bar._dock_area(bar._dock_screen)
+        bounds.setHeight(218)
+        mime = QMimeData()
+        mime.setText("edfergergerg" * 5 + " ")
+        editor = bar.editor
+        with patch.object(bar, "_dock_area", return_value=bounds):
+            for _ in range(16):
+                editor.insertFromMimeData(mime)
+                bar._width_animation.setCurrentTime(bar._width_animation.duration())
+                QTest.qWait(20)
+                self.assertTrue(editor.viewport().rect().contains(editor.cursorRect()))
+            self.assertTrue(bar._draft_can_scroll)
+            self.assertEqual(bar.height(), bounds.height())
+            self.assertFalse(editor.horizontalScrollBar().isVisible())
+
+    @patch("desktop_agent.ui.quick_input.reduce_motion", return_value=False)
+    def test_grabbing_bar_freezes_width_and_preserves_pointer_offset(self, _reduce_motion):
+        window = ResponseWindow()
+        window._exit_requested = True
+        self.addCleanup(window.close)
+        bar = QuickInput(window)
+        self.addCleanup(bar.close)
+        bar.show_input(activate=False)
+        bar.editor.setPlainText("A wrapped draft " * 10)
+        animation = bar._width_animation
+        animation.setCurrentTime(animation.duration() // 2)
+        self.assertGreater(bar.width(), SPACING.quick_input_idle_width)
+        self.assertLess(bar.width(), SPACING.quick_input_expanded_width)
+
+        original = bar.geometry()
+        point = bar.mapToGlobal(QPoint(10, 2))
+        bar._begin_drag(point)
+        bar.editor.clear()
+        QTest.qWait(30)
+        self.assertEqual(bar.geometry(), original)
+        self.assertEqual(animation.state(), animation.State.Stopped)
+
+        moved = point + QPoint(25, 0)
+        bar._drag_to(moved)
+        self.assertEqual(bar.x(), original.x() + 25)
+        self.assertEqual(bar.width(), original.width())
+
+    def test_bar_tint_and_outline_brighten_when_the_textbox_has_focus(self):
+        window = ResponseWindow()
+        window._exit_requested = True
+        self.addCleanup(window.close)
+        bar = QuickInput(window)
+        self.addCleanup(bar.close)
+
+        for dark in (True, False):
+            with self.subTest(dark=dark):
+                window._dark = dark
+                bar.show_input()
+                self.app.processEvents()
+                bar._close.setFocus()
+                self.app.processEvents()
+                self.assertFalse(bar.editor.hasFocus())
+                idle = bar.grab().toImage()
+                QTest.mouseClick(bar.editor.viewport(), Qt.MouseButton.LeftButton)
+                self.app.processEvents()
+                self.assertTrue(bar.editor.hasFocus())
+                focused = bar.grab().toImage()
+                for x, y in ((18, 8), (idle.width() // 2, 0)):
+                    self.assertGreater(focused.pixelColor(x, y).lightness(), idle.pixelColor(x, y).lightness())
+
+    @patch("desktop_agent.ui.quick_input.reduce_motion", return_value=True)
+    def test_bar_caps_long_drafts_at_the_screen_edge_and_can_scroll(self, _reduce_motion):
+        window = ResponseWindow()
+        window._exit_requested = True
+        self.addCleanup(window.close)
+        bar = QuickInput(window)
+        self.addCleanup(bar.close)
+        bar.show_input()
+        bar.editor.setPlainText("Line of text\n" * 250 + "Last line with descenders: gyp")
+        self.app.processEvents()
+        bounds = bar._dock_area(bar._dock_screen)
+        self.assertEqual(bar.geometry().bottom(), bounds.bottom())
+        self.assertLess(bar.editor.geometry().bottom(), bar._controls.geometry().top())
+        self.assertEqual(bar._controls.geometry().bottom(), bar.height() - SPACING.quick_input_padding - 1)
+        self.assertGreater(bar.editor.height(), 5 * bar.editor.fontMetrics().lineSpacing())
+        bar.editor.moveCursor(QTextCursor.MoveOperation.End)
+        self.assertGreater(bar.editor.verticalScrollBar().value(), 0)
+        viewport = bar.editor.viewport().rect()
+        self.assertEqual((viewport.height() - 1) % bar.editor.fontMetrics().lineSpacing(), 0)
+        self.assertTrue(viewport.contains(bar.editor.cursorRect()))
+
+        bar.editor.insertPlainText("\nAppended last line: gyp")
+        self.app.processEvents()
+        self.assertTrue(bar.editor.viewport().rect().contains(bar.editor.cursorRect()))
+        scrollbar = bar.editor.verticalScrollBar()
+        scrollbar.setValue(scrollbar.minimum())
+        self.app.processEvents()
+        self.assertEqual(scrollbar.value(), scrollbar.minimum())
+
+        for dark in (True, False):
+            window._dark = dark
+            bar.show_input()
+            selection = bar.editor.palette().color(QPalette.ColorRole.Highlight)
+            self.assertEqual(selection, QColor(feature_color("quick_input_selection", dark)))
 
     def test_text_request_stops_from_the_send_button(self):
         window = ResponseWindow()

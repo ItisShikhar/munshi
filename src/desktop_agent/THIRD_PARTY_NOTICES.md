@@ -22,6 +22,10 @@ The model was trained on the GroundCUA dataset. Please cite:
 
 - MobileNet-v4 Conv-Small uses the [timm ImageNet checkpoint](https://huggingface.co/timm/mobilenetv4_conv_small.e2400_r224_in1k) by Ross Wightman. Munshi exports the weights to ONNX and adds input normalization. See `assets/models/mobilenet_v4_small_license.txt` for the Apache 2.0 license.
 
+## Multilingual E5 Small
+
+Munshi uses the [Multilingual E5 Small](https://huggingface.co/intfloat/multilingual-e5-small) text encoder for on-device command recognition. The upstream model is MIT licensed. The local intent model pack uses [Xenova’s quantized ONNX export](https://huggingface.co/Xenova/multilingual-e5-small/tree/761b726dd34fb83930e26aab4e9ac3899aa1fa78) with Munshi’s intent classifier.
+
 ## Noto fonts
 
 Munshi bundles Noto Sans, Noto Sans Devanagari, Noto Sans JP and Noto Sans KR, distributed under the SIL Open Font License 1.1. Copyright and license texts are included in `assets/fonts/ofl_*.txt`.

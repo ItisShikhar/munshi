@@ -10,7 +10,7 @@ These terms govern your use of Munshi, a Windows desktop assistant provided by S
 
 Munshi can inspect your screen and interact with apps on your behalf. Depending on the request and settings, it can move the pointer, click, type, use shortcuts, and change files, app state, or settings. Munshi may request administrator privileges through Windows. Grant access only when you understand why it is needed and are authorized to grant it.
 
-Keep approval prompts enabled when you want to review actions before they proceed. Full access allows actions to run without individual prompts. Supervise tasks that can affect other people, disclose information, spend money, or make changes that are difficult to undo. Verify the recipient, destination, and content before authorizing consequential actions. Stopping a task does not reverse actions already completed. Keep backups of important files and use Windows or the target app to undo changes where available.
+Keep approval prompts enabled when you want to review actions before they proceed. Auto Approve allows actions to run without individual prompts. Supervise tasks that can affect other people, disclose information, spend money, or make changes that are difficult to undo. Verify the recipient, destination, and content before authorizing consequential actions. Stopping a task does not reverse actions already completed. Keep backups of important files and use Windows or the target app to undo changes where available.
 
 ## 3. Screen, microphone, and request data
 

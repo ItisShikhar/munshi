@@ -1,7 +1,7 @@
 """Shared approval-mode menu and confirmation flow."""
 
 from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QPainter
+from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPalette
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QPushButton, QSizePolicy, QVBoxLayout, QWidget, QWidgetAction
 
 from desktop_agent.i18n import translate
@@ -38,7 +38,6 @@ class ApprovalMenu(QMenu):
     def configure(self, mode: str, dark: bool, *, zoom: float = 1.0) -> None:
         self._mode, self._dark = mode, dark
         theme = theme_for(dark)
-        warning = feature_color("warning", dark)
         self.setStyleSheet(f"""
             QMenu#approvalMenu {{ background: transparent; border: none; padding: {WINDOW.approval_menu_padding}px; }}
             QLabel#approvalMenuHeading {{ color: {theme.muted}; padding: {WINDOW.approval_heading_top}px {WINDOW.approval_heading_horizontal}px {WINDOW.approval_heading_bottom}px; }}
@@ -57,7 +56,7 @@ class ApprovalMenu(QMenu):
         self.addAction(header)
         for value, title, description, icon in (
             ("ask", "Ask for approval", "Ask before each desktop action", "hand-palm"),
-            ("autonomous", "Full access", "Run desktop actions without asking", "shield-check"),
+            ("autonomous", "Auto Approve", "Run desktop actions without asking", "shield-check"),
         ):
             action = QWidgetAction(self)
             option = QPushButton()
@@ -67,7 +66,7 @@ class ApprovalMenu(QMenu):
             row.setContentsMargins(8, 4, 8, 4)
             row.setSpacing(10)
             glyph = QLabel()
-            glyph.setPixmap(lucide_icon(icon, warning if value == "autonomous" else theme.diagnostics).pixmap(18, 18))
+            glyph.setPixmap(lucide_icon(icon, theme.diagnostics).pixmap(18, 18))
             glyph.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             row.addWidget(glyph)
             labels = QVBoxLayout()
@@ -78,8 +77,6 @@ class ApprovalMenu(QMenu):
             detail = QLabel(translate(description))
             detail.setObjectName("approvalDescription")
             for label in (name, detail):
-                if value == "autonomous":
-                    label.setStyleSheet(f"color: {warning};")
                 label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
                 label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
                 labels.addWidget(label)
@@ -161,14 +158,12 @@ class ApprovalModeComboBox(SettingsComboBox):
         for mode, icon in (("ask", "hand-palm"), ("autonomous", "shield-check")):
             index = self.findData(mode)
             if index >= 0:
-                self.setItemIcon(index, lucide_icon(icon, feature_color("warning", dark) if mode == "autonomous" else theme.text))
-        from PySide6.QtGui import QPalette
+                self.setItemIcon(index, lucide_icon(icon, theme.text))
         palette = self.palette()
-        color = QColor(feature_color("warning", dark) if self.currentData() == "autonomous" else theme.text)
+        color = QColor(theme.text)
         for role in (QPalette.ColorRole.Text, QPalette.ColorRole.ButtonText):
             palette.setColor(role, color)
         self.setPalette(palette)
-        self.setStyleSheet(f"QComboBox {{ color: {color.name()}; }}" if self.currentData() == "autonomous" else "")
         self.setIconSize(QSize(CONTROL_SIZE.settings_dropdown_icon, CONTROL_SIZE.settings_dropdown_icon))
         self.update()
 
