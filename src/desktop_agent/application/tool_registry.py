@@ -391,6 +391,7 @@ class InspectDisplayInput(ToolModel):
 class FindAccessibleControlInput(ToolModel):
     window_id: str
     name: Annotated[str, Field(min_length=1, max_length=100, pattern=r"\S")]
+    editable: bool = Field(default=False, description="Require an Edit or ComboBox that can be focused for typing.")
 
 
 class FindAccessibleControlResult(ToolModel):
@@ -418,7 +419,8 @@ def register_accessible_control_lookup(registry: "ToolRegistry", observer: objec
             raise ValueError("accessible_lookup_unavailable_for_selected_area")
         identity = session.resolve(args.window_id)
         check_request_cancelled()
-        target = lookup(observer, identity, args.name)
+        target = lookup(observer, identity, args.name, editable=True) if args.editable else lookup(observer, identity, args.name)
+        session.uia_lookup_windows.add(identity)
         if target is None and session.select_accessible_control is not None:
             observe = getattr(type(observer), "observe_control_tree", None)
             validate = getattr(type(observer), "validate_cached_target", None)
@@ -431,7 +433,8 @@ def register_accessible_control_lookup(registry: "ToolRegistry", observer: objec
                     candidates = {
                         f"c{index}": (control, group)
                         for index, (control, group) in enumerate(tree, start=1)
-                        if control.name or control.automation_id
+                        if (control.name or control.automation_id)
+                        and (not args.editable or control.control_type in {"Edit", "ComboBox"})
                     }
                     if candidates:
                         selected = session.select_accessible_control(args.name, [
@@ -1736,7 +1739,13 @@ def register_window_observation(
                     )
                     activated = bool(result is not None and result.activated)
             observation = None
-            if launched and screen_capture is not None:
+            plan = getattr(_context, "plan", None)
+            uia_first = (
+                not getattr(plan, "needs_desktop", False) and not getattr(plan, "teaching_mode", False)
+                and registry.is_available("find_accessible_control")
+                and current.needs_uia_before_pixels(current.register(activation.identity))
+            )
+            if launched and screen_capture is not None and not uia_first:
                 from desktop_agent.application.snapshot_tools import observe_application_launch
 
                 question = args.readiness_question

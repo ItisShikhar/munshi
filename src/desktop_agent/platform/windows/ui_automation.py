@@ -88,6 +88,7 @@ class WindowsUIAutomation:
     _MAX_CONTROLS = 300
     _MAX_NODES_TO_INSPECT = 1_800
     _MAX_LABEL_LENGTH = 160
+    _FOCUS_ROLES = frozenset({"Edit", "ComboBox"})
     _ACTIONABLE_ROLES = frozenset(
         {"Button", "MenuItem", "TabItem", "CheckBox", "RadioButton", "ListItem", "Hyperlink"}
     )
@@ -610,7 +611,9 @@ class WindowsUIAutomation:
             pass
         return processes
 
-    def find_named_control(self, identity: tuple[int, int], label: str) -> ControlTarget | None:
+    def find_named_control(
+        self, identity: tuple[int, int], label: str, *, editable: bool = False,
+    ) -> ControlTarget | None:
         """Resolve a unique visible control within the verified UIA window."""
         from pywinauto.controls.uiawrapper import UIAWrapper
         from pywinauto.uia_defines import IUIA
@@ -625,11 +628,12 @@ class WindowsUIAutomation:
         root = UIAElementInfo(handle)
         condition = uia.iuia.CreatePropertyConditionEx(uia.UIA_dll.UIA_NamePropertyId, label, 1)
         processes = self._window_control_processes(identity)
+        allowed_roles = self._FOCUS_ROLES if editable else self._ACTIONABLE_ROLES | self._FOCUS_ROLES
 
         def candidates(elements, *, exact=False):
             for element in elements:
                 check_request_cancelled()
-                if element.process_id not in processes or element.control_type not in self._ACTIONABLE_ROLES:
+                if element.process_id not in processes or element.control_type not in allowed_roles:
                     continue
                 name = str(element.name or "").strip()[: self._MAX_LABEL_LENGTH]
                 automation_id = str(element.automation_id or "")[: self._MAX_LABEL_LENGTH]
@@ -698,16 +702,34 @@ class WindowsUIAutomation:
             target = self.find_named_control(identity, label)
             if target is None:
                 return False
+            action = "focus" if target.control_type in self._FOCUS_ROLES else "invoke"
+            if self.prepare_tree_action(target.target_id, identity, action):
+                prepared = (target.target_id, action)
+            else:
+                prepared = None
             wrapper = self._current_controls[target.target_id][0]
-            if wrapper.iface_invoke is None:
+            if prepared is None and wrapper.iface_invoke is None:
                 return False
             left, top, right, bottom = target.rectangle
             point = ((left + right) // 2, (top + bottom) // 2)
-            if not self.surface_owns_point(identity, point) or not self.target_at_point(target.target_id, point):
+            if prepared is None and (
+                not self.surface_owns_point(identity, point) or not self.target_at_point(target.target_id, point)
+            ):
                 return False
         except Exception:
             # Native observation can be unavailable even for a usable visual target.
             return False
+
+        if prepared is not None:
+            from desktop_agent.application.errors import ActionTargetChanged
+
+            try:
+                self.perform_tree_action(prepared[0], identity, prepared[1])
+            except ActionTargetChanged:
+                if prepared[1] == "focus":
+                    return False
+                raise
+            return True
 
         def revalidate():
             latest = self.find_named_control(identity, label)
@@ -876,7 +898,7 @@ class WindowsUIAutomation:
             try:
                 element = control.element_info
                 if processes is not None and (
-                    element.process_id not in processes or element.control_type not in self._ACTIONABLE_ROLES
+                    element.process_id not in processes or element.control_type not in self._ACTIONABLE_ROLES | self._FOCUS_ROLES
                 ):
                     continue
                 name = str(
@@ -1373,10 +1395,97 @@ class WindowsUIAutomation:
             "enabled": bool(control.is_enabled()),
         }
 
+    def _validate_native_tree_target(self, target_id, identity) -> str | None:
+        reason = self.validate_cached_target(target_id, identity, verify_point=False)
+        if reason is not None:
+            return reason
+        from pywinauto.uia_element_info import UIAElementInfo
+
+        element = self._current_controls[target_id][0].element_info
+        root = UIAElementInfo(identity[0])
+        if element.process_id not in self._window_control_processes(identity):
+            return "target_window_changed"
+        for _ in range(64):
+            if element is None:
+                break
+            if element == root:
+                return None
+            element = element.parent
+        return "target_outside_window"
+
+    def prepare_tree_action(self, target_id, identity, action) -> bool:
+        """Validate a native action without relying on the element's center point."""
+        try:
+            if self._validate_native_tree_target(target_id, identity) is not None:
+                return False
+            wrapper, target, _ = self._current_controls[target_id]
+            if action == "focus":
+                return target.control_type in self._FOCUS_ROLES and bool(
+                    wrapper.element_info.element.CurrentIsKeyboardFocusable
+                )
+            return target.control_type in self._ACTIONABLE_ROLES and wrapper.iface_invoke is not None
+        except Exception:
+            return False
+
+    def perform_tree_action(self, target_id, identity, action) -> None:
+        """Execute a previously prepared action and bind keyboard focus to the selected Edit."""
+        from desktop_agent.application.errors import ActionTargetChanged
+        from desktop_agent.application.request_steering import check_for_steering
+
+        def revalidate():
+            check_request_cancelled()
+            check_for_steering()
+            if not self.prepare_tree_action(target_id, identity, action):
+                raise ActionTargetChanged("accessible_target_changed_after_approval")
+
+        if action == "invoke":
+            self.invoke_target(target_id, identity, validate_after_approval=revalidate)
+            return
+        callback = getattr(self, "_action_approval", None)
+        if callback:
+            callback("Focus control", self._current_controls[target_id][1].name)
+        revalidate()
+        control = self._current_controls[target_id][0]
+        control.element_info.element.SetFocus()
+        if not self._wait_for_accessibility_change(
+            identity, lambda: self.tree_target_has_focus(target_id, identity),
+            timeout=0.35, check=check_request_cancelled,
+        ):
+            raise ActionTargetChanged("accessible_focus_unconfirmed")
+
+    def tree_target_has_focus(self, target_id, identity) -> bool:
+        """Verify the focused element independently of bounds that change on focus."""
+        try:
+            wrapper, target, target_window = self._current_controls[target_id]
+            if (
+                identity != target_window
+                or self.foreground_identity() != identity
+                or target.control_type not in self._FOCUS_ROLES
+                or not wrapper.is_visible() or not wrapper.is_enabled()
+            ):
+                return False
+            expected = wrapper.element_info
+            focused = focused_uia_control().element_info
+            if focused == expected:
+                return self.foreground_identity() == identity
+            if target.control_type != "ComboBox" or focused.control_type != "Edit":
+                return False
+            for _ in range(12):
+                focused = focused.parent
+                if focused is None or focused.process_id != expected.process_id:
+                    return False
+                if focused == expected:
+                    return self.foreground_identity() == identity
+        except Exception:
+            return False
+        return False
+
     def validate_cached_target(
         self,
         target_id: str,
         expected_foreground_identity: tuple[int, int],
+        *,
+        verify_point: bool = True,
     ) -> str | None:
         """Recheck one retained element and its current hit point without a tree scan."""
         entry = self._current_controls.get(target_id)
@@ -1412,12 +1521,12 @@ class WindowsUIAutomation:
             ):
                 return "target_outside_window"
             point = ((left + right) // 2, (top + bottom) // 2)
-            if not self.target_at_point(target_id, point):
+            if verify_point and not self.target_at_point(target_id, point):
                 return "target_obscured_at_click_point"
             if target.process_id is not None and (
                 target.process_id != element.process_id
                 or (
-                    target.process_id != window_identity[1]
+                    verify_point and target.process_id != window_identity[1]
                     and not self.uia_element_belongs_to_window_at_point(point, window_identity, target.process_id)
                 )
             ):

@@ -1,6 +1,8 @@
 """Exercise local branch routing and invalid-plan handling."""
 
 import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 from pydantic import BaseModel
 
@@ -8,7 +10,8 @@ from desktop_agent.application.conditional_plan_executor import (
     ConditionalPlanError,
     ConditionalPlanExecutor,
 )
-from desktop_agent.application.tool_registry import ToolDefinition, ToolRegistry
+from desktop_agent.application.tool_registry import RecognizeWindowTextInput, ToolDefinition, ToolRegistry
+from desktop_agent.application.window_tool_session import WindowToolSession, window_tool_session
 from desktop_agent.domain.conditional_plan import (
     ConditionalPlan,
     ConditionalPlanStep,
@@ -56,6 +59,37 @@ class ConditionalPlanTests(unittest.TestCase):
             )
         )
         self.executor = ConditionalPlanExecutor()
+
+    def test_target_window_ocr_waits_for_a_uia_attempt(self):
+        recognize = Mock(return_value=Result(x=1, y=2))
+        self.registry.register(ToolDefinition(
+            "recognize_window_text", "OCR", RecognizeWindowTextInput, Result,
+            recognize, conditional_plan_safe=True,
+        ))
+        self.registry.register(ToolDefinition(
+            "find_accessible_control", "UIA", Input, Result,
+            Mock(return_value=Result(x=0, y=0)), conditional_plan_safe=True,
+        ))
+        session = WindowToolSession(Mock(), select_accessible_control=Mock())
+        self.addCleanup(session.close)
+        identity = (7, 8)
+        window_id = session.register(identity)
+        token = window_tool_session.set(session)
+        self.addCleanup(window_tool_session.reset, token)
+        context = SimpleNamespace(plan=SimpleNamespace(needs_desktop=False, teaching_mode=False))
+        plan = ConditionalPlan("scan", (
+            ConditionalPlanStep(
+                "scan", "recognize_window_text", {"window_id": window_id, "query": "Search"},
+                (), "visual_fallback",
+            ),
+        ))
+        result = self.executor.execute(plan, self.registry, execution_context=context)
+        self.assertEqual(result.reason, "uia_preflight_required")
+        recognize.assert_not_called()
+
+        session.uia_preflight_windows.add(identity)
+        self.executor.execute(plan, self.registry, execution_context=context)
+        recognize.assert_called_once()
 
     def test_numeric_result_comparison_routes_locally(self):
         plan = ConditionalPlan(

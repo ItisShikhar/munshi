@@ -407,6 +407,28 @@ class DesktopActionService:
             info = self._window_manager.agent_window_info(identity, include_title=True)
             if info.get("state") not in {"foreground", "background"}:
                 return None, ()
+            if (
+                selected_region is None and session is not None
+                and self._tool_registry.is_available("find_accessible_control")
+            ):
+                x, y = pointer_window.point
+                context = {
+                    "title": info.get("title"),
+                    "state": info["state"],
+                    "pointer_desktop": (x, y),
+                    "window_id": session.register(identity),
+                }
+                session.hovered_identity = identity
+                try:
+                    if self._observer.surface_owns_point(identity, (x, y)):
+                        hit = self._observer.element_at_point((x, y))
+                        if hit:
+                            context["accessible_control_at_pointer"] = {
+                                key: hit[key] for key in ("name", "role", "automation_id") if key in hit
+                            }
+                except Exception:
+                    pass
+                return context, ()
             image, bounds = self._screen_capture.capture_native_window(identity[0])
             with image:
                 left, top, right, bottom = bounds
@@ -1733,7 +1755,12 @@ class DesktopActionService:
             if activation.launched or activation.activated:
                 if session is not None:
                     session.snapshots.clear()
-            if activation.launched:
+            uia_first = (
+                session is not None and not plan.needs_desktop and not plan.teaching_mode
+                and self._tool_registry.is_available("find_accessible_control")
+                and session.needs_uia_before_pixels(session.register(activation.identity))
+            )
+            if activation.launched and not uia_first:
                 from desktop_agent.application.snapshot_tools import observe_application_launch
 
                 observation = observe_application_launch(

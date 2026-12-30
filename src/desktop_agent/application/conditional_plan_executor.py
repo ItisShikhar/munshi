@@ -485,6 +485,21 @@ class ConditionalPlanExecutor:
             launch_to_keyboard_ms = None
             try:
                 arguments = self._resolve_arguments(step.arguments, outputs)
+                if step.tool_name in {"recognize_window_text", "capture_window", "capture_window_snapshot", "inspect_window"}:
+                    from desktop_agent.application.window_tool_session import window_tool_session
+
+                    session = window_tool_session.get()
+                    request_plan = getattr(execution_context, "plan", None)
+                    if (
+                        session is not None and request_plan is not None
+                        and not request_plan.needs_desktop and not request_plan.teaching_mode
+                        and registry.is_available("find_accessible_control")
+                        and session.needs_uia_before_pixels(arguments.get("window_id"))
+                    ):
+                        return ConditionalPlanResult(
+                            "visual_fallback", last_step, last_payload,
+                            "uia_preflight_required", tuple(history),
+                        )
                 fresh_label_lookup = (
                     step.tool_name == "recognize_window_text"
                     and not arguments.get("snapshot_id")

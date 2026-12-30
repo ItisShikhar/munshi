@@ -114,6 +114,28 @@ class WindowObservationsTests(unittest.TestCase):
                     window_tool_session.reset(token)
                     session.close()
 
+    def test_uia_window_capture_waits_for_scoped_accessibility_attempt(self):
+        session = WindowToolSession(Mock(), select_accessible_control=Mock())
+        self.addCleanup(session.close)
+        first = session.register((7, 8))
+        second = session.register((9, 10))
+        self.assertTrue(session.needs_uia_before_pixels(first))
+        session.uia_lookup_windows.add((7, 8))
+        self.assertFalse(session.needs_uia_before_pixels(first))
+        self.assertTrue(session.needs_uia_before_pixels(second))
+        session.uia_preflight_windows.add((9, 10))
+        self.assertFalse(session.needs_uia_before_pixels(second))
+
+    def test_native_invoke_requires_verified_tree_not_pointer_coordinates(self):
+        observer = WindowsUIAutomation()
+        target = ControlTarget("spotify-home", "Home", "Button", "Home", True, (0, 0, 20, 20))
+        wrapper = Mock()
+        observer._current_controls[target.target_id] = (wrapper, target, (7, 8))
+        with patch.object(observer, "_validate_native_tree_target", return_value=None):
+            self.assertTrue(observer.prepare_tree_action(target.target_id, (7, 8), "invoke"))
+        with patch.object(observer, "_validate_native_tree_target", return_value="target_window_changed"):
+            self.assertFalse(observer.prepare_tree_action(target.target_id, (7, 8), "invoke"))
+
     def test_accessibility_event_wakes_probe_before_next_poll(self):
         observer = WindowsUIAutomation()
         user32 = Mock()

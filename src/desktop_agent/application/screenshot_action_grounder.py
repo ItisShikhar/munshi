@@ -539,6 +539,123 @@ class ScreenshotActionGrounder:
             raise ActionTargetChanged("offscreen_window_adjustment_failed") from exc
         return actual
 
+    def _run_uia_first(self, transcript, plan, identity, api_key, model_id, request_id, execution_state):
+        """Try a bounded native continuation before asking for pixels."""
+        from desktop_agent.application.request_steering import SteeringPending, check_for_steering
+        from desktop_agent.application.usage_context import check_request_cancelled
+
+        session = window_tool_session.get()
+        observe = getattr(type(self._observer), "observe_control_tree", None)
+        decide = getattr(type(self._planner), "plan_accessible_action", None)
+        if (
+            session is None or session.selected_capture_window is not None
+            or plan.needs_desktop or plan.teaching_mode
+            or not callable(observe) or not callable(decide)
+            or not self._tool_registry.capability_available("ui_automation")
+            or identity in session.uia_preflight_windows
+        ):
+            return None
+        session.uia_preflight_windows.add(identity)
+        completed = execution_state.completed_steps if execution_state is not None else []
+        goal = plan.target_description or transcript
+        typed = False
+        progressed = False
+        used = set()
+        for _ in range(4):
+            check_request_cancelled()
+            check_for_steering(completed)
+            if execution_state is not None and execution_state.execution_limit_for_next_graph() == 0:
+                break
+            try:
+                if self._observer.foreground_identity() != identity:
+                    break
+                prepared = plan.prepared_text
+                allow_text = bool(
+                    prepared and not typed and plan.text_edit_mode.value == "update"
+                    and text_is_authorized(prepared, plan.original_request or transcript, prepared)
+                    and len(prepared) <= MAX_DESKTOP_TEXT_CHARACTERS
+                )
+                label = explicit_click_label(transcript) if plan.intent is RequestIntent.CLICK else None
+                local_target = self._observer.find_named_control(identity, label) if label and not progressed else None
+                if local_target is not None:
+                    target, summary = local_target, None
+                    action = "focus" if target.control_type in {"Edit", "ComboBox"} else "invoke"
+                else:
+                    controls = {
+                        f"c{i}": (control, group)
+                        for i, (control, group) in enumerate(observe(self._observer, identity, goal), 1)
+                        if control.name or control.automation_id
+                    }
+                    if not controls:
+                        break
+                    proposal = decide(
+                        self._planner, transcript, [
+                            {"id": key, "name": control.name, "role": control.control_type,
+                             "automation_id": control.automation_id, "group": group}
+                            for key, (control, group) in controls.items()
+                        ], completed[-8:], allow_text, api_key, model_id,
+                    )
+                    if proposal is None or proposal.action == "visual_fallback" or proposal.control_id not in controls:
+                        break
+                    target = controls[proposal.control_id][0]
+                    action, summary = proposal.action, proposal.summary
+                check_request_cancelled()
+                check_for_steering(completed)
+                if action == "finish":
+                    if (
+                        summary and summary.strip() and target.name
+                        and not plan.playback_is_complete_goal
+                        and self._observer._validate_native_tree_target(target.target_id, identity) is None
+                    ):
+                        return summary.strip(), None
+                    break
+                if action == "type" and not allow_text:
+                    break
+                native = "focus" if action in {"type", "focus"} else "invoke"
+                key = (target.target_id, action)
+                if key in used or not self._observer.prepare_tree_action(target.target_id, identity, native):
+                    break
+            except (SteeringPending, UserInterruptedPointerMove):
+                raise
+            except Exception as exc:
+                self._diagnostics.record_event(request_id, "uia_preflight_unavailable", error_type=type(exc).__name__)
+                break
+
+            used.add(key)
+            typing_started = False
+            try:
+                self._observer.perform_tree_action(target.target_id, identity, native)
+                if action == "type":
+                    def validate_focus():
+                        check_request_cancelled()
+                        check_for_steering(completed)
+                        if not self._observer.tree_target_has_focus(target.target_id, identity):
+                            raise ActionTargetChanged("accessible_focus_unconfirmed")
+
+                    validate_focus()
+                    typing_started = True
+                    self._text_input.type_text(prepared, mode=plan.text_edit_mode, preflight=validate_focus)
+                    typed = True
+            except (SteeringPending, UserInterruptedPointerMove):
+                raise
+            except Exception as exc:
+                self._diagnostics.record_event(request_id, "uia_preflight_dispatch_unconfirmed", error_type=type(exc).__name__)
+                if native == "focus" and not typing_started:
+                    break
+                return translate("error.sequence_input_uncertain"), None
+            session.snapshots.clear()
+            progressed = True
+            completed.append(f"Native UIA {action} dispatched for {target.name!r} ({target.control_type}).")
+            if execution_state is not None:
+                execution_state.local_tool_calls_used += 1
+                if execution_state.guided_task:
+                    execution_state.guide_steps_used += 1
+            self._diagnostics.record_event(request_id, "uia_preflight_action_completed", action=action, role=target.control_type)
+            if plan.intent is RequestIntent.CLICK and action in {"invoke", "focus"}:
+                return plan.success_message or translate("The requested action was completed."), None
+        self._diagnostics.record_event(request_id, "uia_preflight_visual_fallback", progressed=progressed)
+        return None
+
     def _handle_request(
         self,
         *,
@@ -553,10 +670,15 @@ class ScreenshotActionGrounder:
         initial_capture_delay_seconds: float = 0.0,
         execution_state: HybridExecutionState | None = None,
     ) -> tuple[str, tuple[tuple[int, int], tuple[int, int]] | None]:
-        """Ground a direct click or a guided task without reading the semantic tree."""
+        """Try native controls before entering screenshot grounding."""
         if expected_foreground_identity is None:
             self._diagnostics.record_event(request_id, "screenshot_initial_foreground_missing")
             return "Munshi could not identify the active app, so it did nothing.", None
+        result = self._run_uia_first(
+            transcript, plan, expected_foreground_identity, api_key, model_id, request_id, execution_state,
+        )
+        if result is not None:
+            return result
         self._diagnostics.record_event(
             request_id,
             "visual_planning_started",

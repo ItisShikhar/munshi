@@ -22,6 +22,16 @@ class WindowToolSession:
     extracted_information: dict[str, dict[str, str]] = field(default_factory=dict)
     select_accessible_control: Callable[[str, list[dict[str, str]]], str | None] | None = None
     accessible_selection_attempts: set[tuple[tuple[int, int], str]] = field(default_factory=set)
+    uia_preflight_windows: set[tuple[int, int]] = field(default_factory=set)
+    uia_lookup_windows: set[tuple[int, int]] = field(default_factory=set)
+
+    def needs_uia_before_pixels(self, window_id: str) -> bool:
+        identity = self._windows.get(window_id)
+        return bool(
+            self.select_accessible_control is not None and self.selected_capture_window is None
+            and identity is not None and identity not in self.uia_lookup_windows
+            and identity not in self.uia_preflight_windows
+        )
 
     def remember_information(self, entries):
         """Keep task facts across screen changes until this request ends."""
