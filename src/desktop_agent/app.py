@@ -511,6 +511,7 @@ def main(*, require_elevation: bool = True) -> int:
     pending_timer.timeout.connect(persist_pending)
     request_controller.pending_changed.connect(lambda: pending_timer.start(0))
     response_window.request_input.textChanged.connect(lambda: pending_timer.start(0))
+    response_window.model_selector_menu.selection_changed.connect(lambda: pending_timer.start(0))
 
     def save_pending_on_exit():
         try:

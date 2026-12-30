@@ -1,6 +1,8 @@
 """Composer model menu with independently selectable request-scoped models."""
 
 
+from typing import get_args
+
 from PySide6.QtCore import QEasingCurve, QPoint, QRect, QRectF, QSize, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
@@ -8,7 +10,9 @@ from PySide6.QtWidgets import (
     QStyle, QStyleOptionSlider, QVBoxLayout, QWidget, QWidgetAction,
 )
 
-from desktop_agent.domain.providers import DECISION_MODELS, PROVIDERS, Provider, model_metadata
+from desktop_agent.domain.providers import (
+    DECISION_MODELS, PROVIDERS, Provider, ThinkingEffort, model_metadata,
+)
 from desktop_agent.i18n import translate
 from desktop_agent.ui.design_tokens import CONTROL_SIZE, CORNERS, POPOVER, SPACING, TYPE
 from desktop_agent.ui.icons import lucide_icon
@@ -143,6 +147,26 @@ class ComposerModelMenu(QMenu):
 
     def overrides(self):
         return dict(self._overrides)
+
+    def restore_overrides(self, saved):
+        """Restore composer controls without emitting an edit or changing defaults."""
+        if not isinstance(saved, dict):
+            return
+        provider = self._settings_provider().selected_provider
+        self._overrides = {}
+        for category in ("conversation", "planner"):
+            model = saved.get(category)
+            if isinstance(model, str) and PROVIDERS[provider].accepts_model_id(model):
+                self._overrides[category] = model
+            effort = saved.get(f"{category}_effort")
+            if effort in get_args(ThinkingEffort):
+                self._overrides[f"{category}_effort"] = effort
+            speed = saved.get(f"{category}_speed")
+            if provider == Provider.OPENROUTER and speed in ("on", "off"):
+                self._overrides[f"{category}_speed"] = speed
+        decision = saved.get("decision")
+        if decision in DECISION_MODELS:
+            self._overrides["decision"] = decision
 
     def _name(self, model, *, include_publisher=False):
         if not model:

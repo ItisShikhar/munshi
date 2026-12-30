@@ -1,18 +1,22 @@
 """Regression coverage for composer model choices and request isolation."""
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QPushButton, QSlider
+from PySide6.QtWidgets import QApplication, QPlainTextEdit, QPushButton, QSlider
 
 from desktop_agent.application.usage_context import model_overrides_context
 from desktop_agent.infrastructure.json_settings_repository import JsonSettingsRepository
+from desktop_agent.infrastructure.pending_requests import load_pending, save_pending
 from desktop_agent.infrastructure.providers.langchain_action_planner import LangChainActionPlanner
 from desktop_agent.infrastructure.providers.openrouter_decisions import OpenRouterDecisions
 from desktop_agent.ui.composer_model_menu import ComposerModelMenu
@@ -23,6 +27,52 @@ class ComposerModelTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+
+    def test_composer_choices_survive_reopening_pending_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = JsonSettingsRepository(Path(directory) / "settings.json")
+            path = Path(directory) / "pending_requests.sqlite3"
+            controller = SimpleNamespace(
+                _queued_text_requests=[("queued", "Already queued")],
+                _queued_models={"queued": {"planner": "openai/gpt-6.1-terra"}},
+                _queued_selections={}, _floating_text_ids=set(), _sync_request_ui=Mock(),
+            )
+
+            def response_for(menu):
+                return SimpleNamespace(
+                    model_overrides=menu.overrides,
+                    restore_model_overrides=menu.restore_overrides,
+                    request_input=QPlainTextEdit(),
+                )
+
+            menu = ComposerModelMenu(repo.load)
+            menu.restore_overrides({
+                "planner": "openai/gpt-6.2-sol", "planner_effort": "high", "planner_speed": "off",
+            })
+            save_pending(path, controller, response_for(menu))
+
+            reopened = ComposerModelMenu(repo.load)
+            load_pending(path, controller, response_for(reopened))
+            self.assertEqual(reopened.overrides(), menu.overrides())
+            self.assertEqual(controller._queued_models["queued"]["planner"], "openai/gpt-6.1-terra")
+            token = model_overrides_context.set(reopened.overrides())
+            try:
+                self.assertEqual(repo.load().model_for(), "openai/gpt-6.2-sol")
+            finally:
+                model_overrides_context.reset(token)
+
+            reopened.restore_overrides({})
+            save_pending(path, controller, response_for(reopened))
+            load_pending(path, controller, response_for(menu))
+            self.assertEqual(menu.overrides(), {})
+
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("UPDATE pending_state SET payload = ?", ('{"queue":[],"chat_draft":"Old draft"}',))
+                db.commit()
+            response = response_for(menu)
+            load_pending(path, controller, response)
+            self.assertEqual(response.request_input.toPlainText(), "Old draft")
+            self.assertEqual(menu.overrides(), {})
 
     def test_choices_are_request_scoped_and_worker_receives_them(self):
         with tempfile.TemporaryDirectory() as directory:

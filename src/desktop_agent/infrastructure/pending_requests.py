@@ -1,4 +1,4 @@
-"""Persist queued requests and the main chat draft."""
+"""Persist queued requests and the main composer state."""
 
 import base64
 import json
@@ -27,7 +27,11 @@ def save_pending(path, controller, response):
                                   "context": context, "images": records}
         items.append(entry)
     payload = json.dumps(
-        {"queue": items, "chat_draft": response.request_input.toPlainText()},
+        {
+            "queue": items,
+            "chat_draft": response.request_input.toPlainText(),
+            "composer_models": response.model_overrides(),
+        },
         ensure_ascii=False,
     )
     with closing(sqlite3.connect(path)) as db:
@@ -68,4 +72,5 @@ def load_pending(path, controller, response):
     controller._floating_text_ids = floating
     controller._auto_run_queue = False
     response.request_input.setPlainText(payload["chat_draft"])
+    response.restore_model_overrides(payload.get("composer_models", {}))
     controller._sync_request_ui()

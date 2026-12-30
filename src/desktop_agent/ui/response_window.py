@@ -3504,6 +3504,10 @@ class ResponseWindow(QDialog):
     def model_overrides(self) -> dict[str, str]:
         return self.model_selector_menu.overrides()
 
+    def restore_model_overrides(self, overrides: object) -> None:
+        self.model_selector_menu.restore_overrides(overrides)
+        self._update_model_selector()
+
     def _update_model_selector(self) -> None:
         self.model_selector_button.setText(translate("Models") if self.model_overrides() else translate("Auto"))
 
