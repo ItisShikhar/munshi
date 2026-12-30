@@ -2,12 +2,12 @@
 
 import sys
 from html import escape
-from math import cos, exp, floor, sin
+from math import ceil, cos, exp, floor, sin
 from time import monotonic
 
 from PySide6.QtCore import QEasingCurve, QEvent, QEventLoop, QPoint, QRectF, QSignalBlocker, QSize, Qt, QTimer, Signal, QVariantAnimation
 from PySide6.QtGui import QBrush, QColor, QCursor, QGuiApplication, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient, QShortcut, QTransform
-from PySide6.QtWidgets import QBoxLayout, QHBoxLayout, QToolButton, QToolTip, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QBoxLayout, QGraphicsOpacityEffect, QHBoxLayout, QToolButton, QToolTip, QVBoxLayout, QWidget
 
 from desktop_agent.i18n import translate
 from desktop_agent.ui.design_tokens import CORNERS, SPACING
@@ -47,6 +47,19 @@ class _QuickEditor(DictationInput):
     def focusOutEvent(self, event) -> None:
         super().focusOutEvent(event)
         self.focus_changed.emit()
+
+    def draft_height(self, limit: int | None) -> int:
+        document = self.document()
+        layout = document.documentLayout()
+        block = document.begin()
+        height = 0.0
+        while block.isValid():
+            # A block can contain multiple wrapped lines with different glyph heights.
+            height += layout.blockBoundingRect(block).height()
+            if limit is not None and height > limit:
+                break
+            block = block.next()
+        return ceil(height)
 
     def keyPressEvent(self, event) -> None:
         if (
@@ -167,6 +180,7 @@ class QuickInput(QWidget):
         QGuiApplication.instance().screenRemoved.connect(self._screen_removed)
 
         self.editor = _QuickEditor(self)
+        self.editor.setObjectName("quickInputEditor")
         self.editor.setAccessibleName(translate("Ask with text"))
         self.editor.setCursor(Qt.CursorShape.IBeamCursor)
         self.editor.viewport().setCursor(Qt.CursorShape.IBeamCursor)
@@ -180,6 +194,13 @@ class QuickInput(QWidget):
         self.editor.textChanged.connect(self._reveal_editor_end.start)
         self.editor.send_requested.connect(self._submit)
         self.editor.verticalScrollBar().valueChanged.connect(self._keep_draft_at_top)
+        self._editor_fade = QGraphicsOpacityEffect(self.editor.viewport())
+        self._editor_fade.setOpacity(1.0)
+        self._editor_fade.setEnabled(False)
+        self.editor.viewport().setGraphicsEffect(self._editor_fade)
+        self._fade_edges = (False, False, 0)
+        self.editor.verticalScrollBar().valueChanged.connect(self._update_editor_fade)
+        self.editor.verticalScrollBar().rangeChanged.connect(self._update_editor_fade)
         self._send = SendButton(transparent_idle=True)
         self._send.setCursor(Qt.CursorShape.PointingHandCursor)
         self._send.setFixedSize(*([SPACING.quick_input_button] * 2))
@@ -233,8 +254,10 @@ class QuickInput(QWidget):
         self._escape = QShortcut(QKeySequence("Escape"), self)
         self._escape.activated.connect(self._dismiss_panel_or_hide)
         self.editor.textChanged.connect(self._update_editor)
-        self.editor.document().documentLayout().documentSizeChanged.connect(self._update_editor)
         self._settle_wrap_layout = QTimer(self, interval=0, singleShot=True)
+        self.editor.document().documentLayout().documentSizeChanged.connect(
+            lambda _size: self._settle_wrap_layout.start()
+        )
         self._settle_wrap_layout.timeout.connect(self._update_editor)
         # A viewport resize can rewrap text while the widget layout is still settling.
         self.editor.viewport_resized.connect(self._settle_wrap_layout.start)
@@ -252,12 +275,21 @@ class QuickInput(QWidget):
         theme = self._theme
         self._spinner.color = QColor(theme.text)
         selection = feature_color("quick_input_selection", self._owner._dark)
+        scrollbar_thumb = feature_color("metadata", self._owner._dark)
         self.setProperty("lightAppearance", not self._owner._dark)
         self.setFont(self._owner.font())
         self.setStyleSheet(
             "QWidget#munshiQuickInput { background: transparent; }"
             f"QPlainTextEdit {{ color: {theme.text}; background: transparent; border: none; "
             f"selection-background-color: {selection}; selection-color: {theme.text}; }}"
+            "QPlainTextEdit#quickInputEditor QScrollBar:vertical { width: 6px; background: transparent; border: none; }"
+            f"QPlainTextEdit#quickInputEditor QScrollBar::handle:vertical {{ background: {scrollbar_thumb};"
+            f" border-radius: 3px; min-height: 24px; }}"
+            f"QPlainTextEdit#quickInputEditor QScrollBar::handle:vertical:hover {{ background: {theme.text}; }}"
+            "QPlainTextEdit#quickInputEditor QScrollBar::add-line:vertical,"
+            "QPlainTextEdit#quickInputEditor QScrollBar::sub-line:vertical { height: 0px; }"
+            "QPlainTextEdit#quickInputEditor QScrollBar::add-page:vertical,"
+            "QPlainTextEdit#quickInputEditor QScrollBar::sub-page:vertical { background: transparent; }"
             f"QToolButton {{ border: none; border-radius: {SPACING.quick_input_button // 2}px; }}"
             f"QToolButton:hover, QToolButton:focus {{ background: {theme.hover}; }}"
         )
@@ -375,14 +407,15 @@ class QuickInput(QWidget):
             layout.activate()
         padding = 2 * SPACING.quick_input_padding
         footer_height = self._controls.height() + layout.spacing() if buttons_below else 0
-        rows = 1 if hold_single_line else max(1, int(self.editor.document().size().height()))
-        line_height = self.editor.fontMetrics().lineSpacing()
+        line_height = self.editor.fontMetrics().height()
         text_padding = SPACING.micro
-        draft_height = rows * line_height + 2 * text_padding
-        editor_height = draft_height
+        available_height = None
         if self._dock_screen is not None:
-            available = self._dock_area(self._dock_screen).height() - revealed - padding - footer_height
-            editor_height = min(draft_height, max(1, available))
+            available_height = max(1, self._dock_area(self._dock_screen).height() - revealed - padding - footer_height)
+        text_limit = None if available_height is None else available_height - 2 * text_padding
+        text_height = line_height if hold_single_line else self.editor.draft_height(text_limit)
+        draft_height = max(line_height, text_height) + 2 * text_padding
+        editor_height = draft_height if available_height is None else min(draft_height, available_height)
         was_scrollable = self._draft_can_scroll
         self._draft_can_scroll = draft_height > editor_height
         text_height = editor_height - 2 * text_padding
@@ -396,19 +429,48 @@ class QuickInput(QWidget):
         content_height = editor_height + footer_height if buttons_below else max(SPACING.quick_input_button, editor_height)
         self._composer.setFixedHeight(content_height + padding)
         self.setFixedHeight(self._composer.height() + revealed)
+        if self._draft_can_scroll != was_scrollable:
+            policy = Qt.ScrollBarPolicy.ScrollBarAlwaysOn if self._draft_can_scroll else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+            self.editor.setVerticalScrollBarPolicy(policy)
         # Qt tries to reveal the caret before the viewport has finished growing.
         if self._draft_can_scroll and not was_scrollable:
             self._reveal_editor_end.start()
         else:
             self._keep_draft_at_top()
+        self._update_editor_fade()
         self.update()
+
+    def _update_editor_fade(self, *_args) -> None:
+        scroll = self.editor.verticalScrollBar()
+        height = self.editor.viewport().height()
+        fade_top = self._draft_can_scroll and scroll.value() > scroll.minimum()
+        fade_bottom = self._draft_can_scroll and scroll.value() < scroll.maximum()
+        if fade_bottom and scroll.maximum() - scroll.value() == 1 and self.editor.textCursor().atEnd():
+            fade_bottom = self.editor.cursorRect().bottom() >= height
+        edges = fade_top, fade_bottom, height
+        if edges == self._fade_edges:
+            return
+        self._fade_edges = edges
+        self._editor_fade.setEnabled(height > 0 and (fade_top or fade_bottom))
+        if not self._editor_fade.isEnabled():
+            return
+
+        depth = min(SPACING.quick_input_scroll_fade, height / 2)
+        transparent = QColor(Qt.GlobalColor.transparent)
+        opaque = QColor(Qt.GlobalColor.black)
+        mask = QLinearGradient(0, 0, 0, height)
+        mask.setColorAt(0, transparent if fade_top else opaque)
+        mask.setColorAt(depth / height, opaque)
+        mask.setColorAt(1 - depth / height, opaque)
+        mask.setColorAt(1, transparent if fade_bottom else opaque)
+        self._editor_fade.setOpacityMask(QBrush(mask))
 
     def _ensure_editor_end_visible(self) -> None:
         if self._draft_can_scroll and self.editor.textCursor().atEnd():
             self.editor.ensureCursorVisible()
             if self.editor.cursorRect().bottom() >= self.editor.viewport().height():
                 scroll = self.editor.verticalScrollBar()
-                scroll.setValue(scroll.value() + 1)
+                scroll.setValue(scroll.maximum())
 
     def _keep_draft_at_top(self) -> None:
         if not self._draft_can_scroll:
@@ -468,7 +530,7 @@ class QuickInput(QWidget):
             self._width_target = target
             self._hold_single_line = (
                 target > self.width()
-                and self.editor.height() <= self.editor.fontMetrics().lineSpacing() + 2 * SPACING.micro
+                and self._composer.layout().direction() == QBoxLayout.Direction.LeftToRight
             )
             self._width_animation.stop()
             with QSignalBlocker(self._width_animation):

@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QMimeData, QObject, QPoint, Qt, Signal
-from PySide6.QtGui import QColor, QCursor, QPalette, QTextCursor
+from PySide6.QtGui import QColor, QCursor, QFont, QPalette, QTextCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
@@ -472,6 +472,31 @@ class VoiceTranscriptUiTests(unittest.TestCase):
             self.assertEqual(bar.height(), bounds.height())
             self.assertFalse(editor.horizontalScrollBar().isVisible())
 
+    @patch("desktop_agent.ui.quick_input.reduce_motion", return_value=True)
+    def test_bar_grows_using_actual_line_heights_with_mixed_scripts(self, _reduce_motion):
+        window = ResponseWindow()
+        window._exit_requested = True
+        self.addCleanup(window.close)
+        bar = QuickInput(window)
+        self.addCleanup(bar.close)
+        bar.show_input()
+        font = QFont("Segoe UI")
+        font.setPixelSize(13)
+        editor = bar.editor
+        editor.setFont(font)
+        bounds = bar._dock_area(bar._dock_screen)
+        bounds.setHeight(550)
+        mime = QMimeData()
+        mime.setText("Long line with 日本語 हिन्दी café and more text. ")
+
+        with patch.object(bar, "_dock_area", return_value=bounds):
+            for _ in range(34):
+                editor.insertFromMimeData(mime)
+                QTest.qWait(20)
+                self.assertTrue(editor.viewport().rect().contains(editor.cursorRect()))
+            self.assertTrue(bar._draft_can_scroll)
+            self.assertEqual(bar.height(), bounds.height())
+
     @patch("desktop_agent.ui.quick_input.reduce_motion", return_value=False)
     def test_grabbing_bar_freezes_width_and_preserves_pointer_offset(self, _reduce_motion):
         window = ResponseWindow()
@@ -491,7 +516,8 @@ class VoiceTranscriptUiTests(unittest.TestCase):
         bar._begin_drag(point)
         bar.editor.clear()
         QTest.qWait(30)
-        self.assertEqual(bar.geometry(), original)
+        self.assertEqual(bar.pos(), original.topLeft())
+        self.assertEqual(bar.width(), original.width())
         self.assertEqual(animation.state(), animation.State.Stopped)
 
         moved = point + QPoint(25, 0)
@@ -530,8 +556,12 @@ class VoiceTranscriptUiTests(unittest.TestCase):
         bar = QuickInput(window)
         self.addCleanup(bar.close)
         bar.show_input()
+        scrollbar = bar.editor.verticalScrollBar()
+        self.assertFalse(scrollbar.isVisible())
         bar.editor.setPlainText("Line of text\n" * 250 + "Last line with descenders: gyp")
         self.app.processEvents()
+        self.assertTrue(scrollbar.isVisible())
+        self.assertEqual(scrollbar.width(), 6)
         bounds = bar._dock_area(bar._dock_screen)
         self.assertEqual(bar.geometry().bottom(), bounds.bottom())
         self.assertLess(bar.editor.geometry().bottom(), bar._controls.geometry().top())
@@ -540,22 +570,36 @@ class VoiceTranscriptUiTests(unittest.TestCase):
         bar.editor.moveCursor(QTextCursor.MoveOperation.End)
         self.assertGreater(bar.editor.verticalScrollBar().value(), 0)
         viewport = bar.editor.viewport().rect()
-        self.assertEqual((viewport.height() - 1) % bar.editor.fontMetrics().lineSpacing(), 0)
+        self.assertEqual((viewport.height() - 1) % bar.editor.fontMetrics().height(), 0)
         self.assertTrue(viewport.contains(bar.editor.cursorRect()))
 
         bar.editor.insertPlainText("\nAppended last line: gyp")
         self.app.processEvents()
         self.assertTrue(bar.editor.viewport().rect().contains(bar.editor.cursorRect()))
         scrollbar = bar.editor.verticalScrollBar()
-        scrollbar.setValue(scrollbar.minimum())
-        self.app.processEvents()
-        self.assertEqual(scrollbar.value(), scrollbar.minimum())
+        for value, edge_opacity in (
+            (scrollbar.minimum(), (255, 0)),
+            ((scrollbar.minimum() + scrollbar.maximum()) // 2, (0, 0)),
+            (scrollbar.maximum(), (0, 255)),
+        ):
+            scrollbar.setValue(value)
+            self.app.processEvents()
+            self.assertEqual(scrollbar.value(), value)
+            self.assertTrue(bar._editor_fade.isEnabled())
+            stops = bar._editor_fade.opacityMask().gradient().stops()
+            self.assertEqual((stops[0][1].alpha(), stops[-1][1].alpha()), edge_opacity)
 
         for dark in (True, False):
             window._dark = dark
             bar.show_input()
             selection = bar.editor.palette().color(QPalette.ColorRole.Highlight)
             self.assertEqual(selection, QColor(feature_color("quick_input_selection", dark)))
+            self.assertTrue(scrollbar.isVisible())
+
+        bar.editor.setPlainText("Short draft")
+        self.app.processEvents()
+        self.assertFalse(scrollbar.isVisible())
+        self.assertFalse(bar._editor_fade.isEnabled())
 
     def test_text_request_stops_from_the_send_button(self):
         window = ResponseWindow()

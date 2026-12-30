@@ -43,6 +43,7 @@ class Spacing:
     quick_input_width: int = 310
     quick_input_expanded_width: int = 356
     quick_input_wrap_headroom: int = 12
+    quick_input_scroll_fade: int = 14
     quick_input_left_padding: int = 8
     quick_input_padding: int = 6
     quick_input_panel_inset: int = 10
