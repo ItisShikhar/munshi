@@ -42,6 +42,7 @@ from desktop_agent.ui.input_action_toast import (
 from desktop_agent.ui.mouse_trail import MouseTrail
 from desktop_agent.ui.response_window import ResponseWindow
 from desktop_agent.ui.settings_window import SettingsWindow
+from desktop_agent.ui.floating_reply import FloatingReply
 from desktop_agent.ui.quick_input import QuickInput
 from desktop_agent.ui.system_tray import MunshiSystemTray
 from desktop_agent.ui.target_highlight import TargetHighlight
@@ -468,6 +469,10 @@ def main(*, require_elevation: bool = True) -> int:
         steering_inbox=steering_inbox,
     )
     quick_input = QuickInput(response_window)
+    floating_reply = FloatingReply(quick_input)
+    screen_answer = CompanionMessage()
+    pinned_answer = CompanionMessage()
+    screen_answer.set_app_font(response_window.font())
     configure_dialogs(response_window, quick_input, companion_message)
     request_controller = VoiceRequestController(
         service=voice_request_service,
@@ -535,6 +540,7 @@ def main(*, require_elevation: bool = True) -> int:
     hotkey_started = False
     quick_input.text_submitted.connect(lambda text: request_controller.handle_text_request(text, floating=True))
     quick_input.microphone_requested.connect(request_controller.handle_floating_microphone_request)
+    quick_input.dictation_send_requested.connect(request_controller.handle_floating_dictation_send)
     application.aboutToQuit.connect(quick_input.close)
     response_window._system_tray = MunshiSystemTray(
         application,
@@ -677,8 +683,118 @@ def main(*, require_elevation: bool = True) -> int:
     request_controller.activity_received.connect(update_companion_activity)
     request_controller.companion_activity.connect(update_companion_activity)
     request_controller.clarification_requested.connect(companion_message.show_message)
-    request_controller.screen_answer_requested.connect(companion_message.show_screen_answer)
+    request_controller.screen_answer_requested.connect(screen_answer.show_screen_answer)
+    request_controller.floating_reply_requested.connect(floating_reply.show_reply)
+
+    def pin_answer(card):
+        pinned_answer.set_app_font(response_window.font())
+        pinned_answer.show_pinned_answer(card)
+        card.dismiss()
+
+    def open_answer_in_chat(card, location):
+        if response_window.open_overlay_reply(location) and card is not pinned_answer:
+            card.dismiss()
+
+    pinned_answer.pin_requested.connect(pinned_answer.keep_pinned)
+    for card in (floating_reply, screen_answer):
+        card.pin_requested.connect(lambda source=card: pin_answer(source))
+    for card in (floating_reply, screen_answer, pinned_answer):
+        card.chat_requested.connect(lambda location, source=card: open_answer_in_chat(source, location))
+        application.aboutToQuit.connect(card.close)
+    quick_input.text_submitted.connect(floating_reply.dismiss)
     request_controller.microphone_error.connect(companion_message.show_message)
+
+    from desktop_agent.domain.interaction import InteractionState
+    from desktop_agent.ui.reply_reader import ReplyReader
+    from desktop_agent.ui.reply_speech import ReplySpeech
+    from desktop_agent.ui.voice_shortcuts import VoiceShortcuts
+
+    wake = VoiceShortcuts(response_window)
+    speech = ReplySpeech(response_window)
+    reader = None
+    reading_card = None
+    current_answer = None
+
+    def read_reply(text, card=None):
+        nonlocal reading_card
+        if reading_card is not None and reading_card is not card:
+            reading_card.set_reading(False)
+        reading_card = card
+        speech.read(text)
+        if card is not None:
+            card.set_reading(speech.speaking)
+
+    def on_reading_changed(active):
+        if reading_card is not None:
+            reading_card.set_reading(active)
+        wake.set_reading(active)
+
+    def open_reader(text, anchor):
+        nonlocal reader
+        if reader is not None:
+            reader.close()
+        reader = ReplyReader(text, dark=response_window._dark, anchor=anchor)
+        reader.finished.connect(clear_reader)
+        reader.show()
+        reader.raise_()
+
+    def clear_reader(_result):
+        nonlocal reader
+        reader = None
+
+    def handle_reply_control(command):
+        if command in {"quiet", "shush"}:
+            speech.stop()
+        elif reader is not None:
+            reader.reject()
+        elif current_answer is not None and current_answer.isVisible():
+            current_answer.dismiss()
+        elif pinned_answer.isVisible():
+            pinned_answer.dismiss()
+
+    def on_reply_received(text):
+        nonlocal current_answer
+        current_answer = next((card for card in (screen_answer, floating_reply) if card.isVisible() and card._source_message == text.strip()), None)
+        if settings_repository.load().voice_read_replies:
+            read_reply(text, current_answer)
+
+    def on_wake(audio):
+        quick_input.show_input(activate=False)
+        request_controller.handle_activation(voice_only=True, floating=True, captured_audio=audio)
+
+    def wake_status(active, unavailable):
+        window.set_wake_status(active, unavailable)
+        label = translate("Munshi · Listening for Hey Munshi") if active else PRODUCT_NAME
+        response_window._system_tray.icon.setToolTip(label)
+
+    def update_voice_state(state):
+        idle = state == InteractionState.IDLE.value and not window.microphone_test_is_running()
+        wake.set_idle(idle)
+        if state in (InteractionState.PREPARING.value, InteractionState.LISTENING.value):
+            speech.stop()
+
+    def apply_voice_preferences():
+        wake.set_enabled(settings_repository.load().voice_wake_enabled)
+
+    for card in (floating_reply, screen_answer, pinned_answer):
+        card.read_requested.connect(lambda text, source=card: read_reply(text, source))
+        card.stop_reading_requested.connect(speech.stop)
+        card.open_reader_requested.connect(open_reader)
+    speech.speaking_changed.connect(on_reading_changed)
+    speech.unavailable.connect(lambda: quick_input.show_voice_notice("No system voice is available to read this reply."))
+    wake.status_changed.connect(wake_status)
+    wake.wake_requested.connect(on_wake)
+    wake.reply_control_requested.connect(handle_reply_control)
+    request_controller.voice_control_requested.connect(handle_reply_control)
+    request_controller.reply_received.connect(on_reply_received)
+    request_controller.interaction_state_changed.connect(update_voice_state)
+    window.microphone_level_meter.running_changed.connect(
+        lambda _active: update_voice_state(request_controller._state.value)
+    )
+    window.voice_preferences_saved.connect(apply_voice_preferences)
+    application.aboutToQuit.connect(speech.stop)
+    application.aboutToQuit.connect(wake.close)
+    apply_voice_preferences()
 
     def record_companion_message(message):
         if request_id := request_controller._active_request_id:
@@ -688,6 +804,7 @@ def main(*, require_elevation: bool = True) -> int:
             )
 
     companion_message.message_shown.connect(record_companion_message)
+    screen_answer.message_shown.connect(record_companion_message)
 
     def notify_companion_search():
         if request_id := request_id_context.get():

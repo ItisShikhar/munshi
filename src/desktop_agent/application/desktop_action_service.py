@@ -400,6 +400,7 @@ class DesktopActionService:
         pointer_window: PointerWindowContext,
         session: WindowToolSession | None,
         selected_region: tuple[int, int, int, int] | None = None,
+        *, pointer_question: bool = False,
     ) -> tuple[dict[str, object] | None, tuple[CapturedScreen, ...]]:
         """Encode the window and a readable crop from the same native frame."""
         try:
@@ -424,11 +425,13 @@ class DesktopActionService:
                         hit = self._observer.element_at_point((x, y))
                         if hit:
                             context["accessible_control_at_pointer"] = {
-                                key: hit[key] for key in ("name", "role", "automation_id") if key in hit
+                                key: hit[key] for key in ("name", "role", "automation_id", "help_text") if key in hit
                             }
                 except Exception:
                     pass
-                return context, ()
+                control = context.get("accessible_control_at_pointer", {})
+                if not pointer_question or control.get("name") or control.get("help_text"):
+                    return context, ()
             image, bounds = self._screen_capture.capture_native_window(identity[0])
             with image:
                 left, top, right, bottom = bounds
@@ -448,7 +451,7 @@ class DesktopActionService:
                 x1, y1, x2, y2 = region
                 with image.crop((x1 - left, y1 - top, x2 - left, y2 - top)) as crop:
                     detail = self._screen_capture.encode_native_image(crop, region)
-                full = self._screen_capture.encode_native_image(image, bounds)
+                full = None if pointer_question else self._screen_capture.encode_native_image(image, bounds)
             current = self._window_manager.agent_window_info(identity)
             if (
                 current.get("state") not in {"foreground", "background"}
@@ -470,10 +473,11 @@ class DesktopActionService:
             if session is not None:
                 context["window_id"] = session.register(identity)
                 session.hovered_identity = identity
-            return context, (
-                replace(full, label="Window containing the user's selection" if selected_region else "Window under the user's pointer"),
-                replace(detail, label="Exact area selected by the user" if selected_region else "Detail around the user's pointer"),
-            )
+            detail = replace(detail, label="Exact area selected by the user" if selected_region else "Detail around the user's pointer")
+            if full is None:
+                return context, (detail,)
+            full = replace(full, label="Window containing the user's selection" if selected_region else "Window under the user's pointer")
+            return context, (full, detail)
         except Exception:
             return None, ()
 
@@ -892,7 +896,10 @@ class DesktopActionService:
             environment["platform_capabilities"] = capability_context
 
         session = window_tool_session.get()
-        referring_to_screen = bool(
+        from desktop_agent.domain.streaming_voice import is_pointer_question
+
+        pointer_question = is_pointer_question(transcript)
+        referring_to_screen = pointer_question or bool(
             re.search(r"\b(?:this|that|here|these|those)\b", transcript, re.I)
         )
         initial_screens = ()
@@ -910,7 +917,9 @@ class DesktopActionService:
                 raise ValueError("The selected area is no longer available. Please select it again.")
         if selected_evidence is None and (referring_to_screen or selected_region is not None) and pointer_window is not None:
             if selected_region is None:
-                hovered, initial_screens = self._hovered_window_evidence(pointer_window, session)
+                hovered, initial_screens = self._hovered_window_evidence(
+                    pointer_window, session, pointer_question=pointer_question,
+                )
             else:
                 hovered, initial_screens = self._hovered_window_evidence(pointer_window, session, selected_region)
             if selected_region is not None and not initial_screens:

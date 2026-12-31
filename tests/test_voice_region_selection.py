@@ -65,6 +65,33 @@ class VoiceRegionSelectionTests(unittest.TestCase):
         self.assertEqual((images[1].width, images[1].height), (100, 100))
         self.assertEqual(images[1].screen_bounds, (200, 250, 300, 350))
 
+    def test_pointer_question_uses_uia_first_and_captures_only_a_crop_on_a_miss(self):
+        service = object.__new__(DesktopActionService)
+        service._window_manager = Mock()
+        service._window_manager.agent_window_info.return_value = {"state": "foreground", "title": "Editor"}
+        service._tool_registry = Mock()
+        service._observer = Mock()
+        service._observer.element_at_point.return_value = {"name": "Run", "role": "Button", "help_text": "Runs the script"}
+        service._screen_capture = Mock()
+        point = PointerWindowContext((300, 300), (42, 7))
+        session = Mock()
+        context, images = service._hovered_window_evidence(point, session, pointer_question=True)
+        self.assertEqual(context["accessible_control_at_pointer"]["help_text"], "Runs the script")
+        self.assertEqual(images, ())
+        service._screen_capture.capture_native_window.assert_not_called()
+
+        service._observer.element_at_point.return_value = {"name": "", "role": "Custom"}
+        service._screen_capture.capture_native_window.return_value = (
+            Image.new("RGB", (500, 500), "white"), (0, 0, 500, 500),
+        )
+        service._screen_capture.window_capture_bounds.return_value = (0, 0, 500, 500)
+        service._screen_capture.encode_native_image.side_effect = lambda image, bounds: CapturedScreen(
+            "detail", "detail.jpg", b"image", "image/jpeg", *image.size, bounds,
+        )
+        _context, images = service._hovered_window_evidence(point, session, pointer_question=True)
+        self.assertEqual(len(images), 1)
+        self.assertEqual(images[0].screen_bounds, (140, 140, 460, 460))
+
     def test_selection_outside_target_window_is_rejected(self):
         service = object.__new__(DesktopActionService)
         service._window_manager = Mock()

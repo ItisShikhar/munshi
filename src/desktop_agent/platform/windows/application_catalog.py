@@ -227,6 +227,7 @@ class WindowsApplicationCatalog:
     _AFTER_EFFECTS_LABEL = re.compile(
         r"(?:adobe )?after effects(?: (?:cc|cs\d+|\d+(?:\.\d+)*|x64|64-bit|\(x64\)|\(64-bit\)))*"
     )
+    _CHROME_NAMES = frozenset({"chrome", "google chrome"})
     _PAINT_APP_ID = "microsoft.paint_8wekyb3d8bbwe!app"
 
     def __init__(
@@ -352,6 +353,14 @@ class WindowsApplicationCatalog:
         return "available"
 
     def _product_matches(self, normalized: str) -> tuple[WindowsApplication, ...] | None:
+        if normalized in self._CHROME_NAMES:
+            matches = tuple(
+                app for app in self._applications.values()
+                if self._normalize_name(app.name) in self._CHROME_NAMES
+                and any(ntpath.basename(target.destination).casefold() == "chrome.exe" for target in app.targets)
+            )
+            if matches:
+                return matches
         """Resolve common spoken names using product identity and the installed catalog."""
         if normalized in self._PAINT_NAMES:
             return tuple(
@@ -380,7 +389,7 @@ class WindowsApplicationCatalog:
     def find_launch_mention(self, text: str) -> tuple[str, str] | None:
         """Find one exact catalog name and return the text around that name."""
         if self._launch_mentions is None:
-            names = self._aliases.keys() | self._PAINT_NAMES | self._AFTER_EFFECTS_NAMES
+            names = self._aliases.keys() | self._PAINT_NAMES | self._AFTER_EFFECTS_NAMES | self._CHROME_NAMES
             alternatives = "|".join(re.escape(name) for name in sorted(names, key=lambda name: (-len(name), name)))
             # Japanese and Korean particles can adjoin the name without spaces.
             word = r"[^\W\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3]"

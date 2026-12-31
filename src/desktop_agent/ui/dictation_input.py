@@ -6,11 +6,13 @@ from difflib import SequenceMatcher
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QPlainTextEdit
 
+from desktop_agent.i18n import translate
+
 
 class DictationInput(QPlainTextEdit):
     """A text editor that merges live speech revisions with the user's edits."""
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, *, placeholder: str) -> None:
         super().__init__(parent)
         self._dictation_range: tuple[int, int] | None = None
         self._last_transcript = ""
@@ -18,6 +20,37 @@ class DictationInput(QPlainTextEdit):
         self._dictation_edited = False
         self._updating_dictation = False
         self.document().contentsChange.connect(self._track_dictation_edit)
+        self._placeholder = placeholder
+        self._transcribing = False
+        self.textChanged.connect(self._refresh_placeholder)
+        self._refresh_placeholder()
+
+    def set_transcribing(self, active: bool) -> None:
+        self._transcribing = active
+        self._refresh_placeholder()
+
+    def _refresh_placeholder(self, *, focused: bool | None = None) -> None:
+        if focused is None:
+            focused = self.hasFocus()
+        if self._transcribing:
+            placeholder = "" if focused or not self.document().isEmpty() else translate("Transcribing…")
+        else:
+            placeholder = translate(self._placeholder)
+        self.setPlaceholderText(placeholder)
+
+    def focusInEvent(self, event) -> None:
+        super().focusInEvent(event)
+        self._refresh_placeholder(focused=True)
+
+    def focusOutEvent(self, event) -> None:
+        super().focusOutEvent(event)
+        self._refresh_placeholder(focused=False)
+
+    def has_dictated_text(self) -> bool:
+        return self._dictation_range is not None and bool(self._last_transcript.strip())
+
+    def can_send_dictation(self) -> bool:
+        return self._dictation_range == (0, self.document().characterCount() - 1) and not self._dictation_edited
 
     def begin_dictation(self) -> None:
         end = self.document().characterCount() - 1

@@ -71,6 +71,7 @@
 
 - [ ] Record requested action, input dispatch, expected effect, observed effect, and goal status separately.
 - [ ] Use local APIs or control state when they can confirm the result reliably.
+- [ ] Verify that Windows launch readiness uses UI Automation events first and that MobileNet runs only when UIA cannot confirm readiness. Check launch traces for both paths.
 - [ ] Use visual verification when local evidence is missing or ambiguous.
 - [ ] Return unexpected or partial outcomes to the model before selecting another action.
 - [ ] Do not report success from an accepted input event alone.

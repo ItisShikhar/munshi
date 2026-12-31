@@ -10,6 +10,7 @@ from collections import deque
 from PySide6.QtCore import QThread, Signal
 
 from desktop_agent.domain.audio_device import AudioInputDevice
+from desktop_agent.domain.speech_endpoint import Endpoint, SpeechEndpoint
 from desktop_agent.platform.windows.audio_devices import (
     SelectedAudioDeviceUnavailable,
     resolve_input_device_index,
@@ -33,7 +34,6 @@ class AudioCaptureWorker(QThread):
     _BLOCK_FRAMES = 512
     _PRE_SPEECH_SECONDS = 0.75
     _INITIAL_SILENCE_SECONDS = 5.0
-    _END_OF_SPEECH_SILENCE_SECONDS = 4.0
     _MIN_SPEECH_SECONDS = 0.3
     _RMS_THRESHOLD = 280.0
 
@@ -45,7 +45,10 @@ class AudioCaptureWorker(QThread):
         self._selection_active = threading.Event()
         self._manual_finish = False
         self._live_transcription = False
+        self._endpoint = SpeechEndpoint()
+        self.endpoint: Endpoint | None = None
         self.speech_detected = False
+        self.speech_active = False
 
     def set_live_transcription(self, enabled: bool) -> None:
         """Retain the full recording until the live transcript confirms speech."""
@@ -54,6 +57,9 @@ class AudioCaptureWorker(QThread):
     def set_manual_finish(self, enabled: bool) -> None:
         """Keep recording until Stop when the composer is available."""
         self._manual_finish = enabled
+
+    def set_live_transcript(self, text: str) -> None:
+        self._endpoint.update_transcript(text)
 
     def set_selection_active(self, active: bool) -> None:
         if active:
@@ -108,7 +114,6 @@ class AudioCaptureWorker(QThread):
         sample_rate = supported_input_sample_rate(sd, device_index, self._SAMPLE_RATE)
         started_at = time.monotonic()
         speech_started_at: float | None = None
-        silence_started_at: float | None = None
         noise_levels: list[float] = []
         audio_blocks: list[object] = []
         live_blocks: list[object] = []
@@ -145,7 +150,9 @@ class AudioCaptureWorker(QThread):
                                 self._RMS_THRESHOLD,
                                 min(float(np.median(noise_levels)) * 2.5, 1_000.0),
                             )
-                    if rms >= threshold:
+                    self.speech_active = rms >= threshold
+                    if self.speech_active:
+                        self._endpoint.observe(now, voiced=True, level=rms)
                         speech_started_at = now
                         audio_blocks.extend(pre_roll)
                         speech_frames += block.shape[0]
@@ -157,12 +164,15 @@ class AudioCaptureWorker(QThread):
                     continue
 
                 audio_blocks.append(block.copy())
-                if rms >= threshold:
+                self.speech_active = rms >= threshold
+                if self.speech_active:
                     speech_frames += block.shape[0]
-                    silence_started_at = None
-                elif silence_started_at is None:
-                    silence_started_at = now
-                elif not self._manual_finish and now - silence_started_at >= self._END_OF_SPEECH_SILENCE_SECONDS and not self._selection_active.is_set():
+                decision = self._endpoint.observe(now, voiced=self.speech_active, level=rms)
+                if (
+                    decision is not None and not self._manual_finish
+                    and not self._selection_active.is_set() and not self._finish_requested.is_set()
+                ):
+                    self.endpoint = decision
                     break
 
         if stream_audio and not self._cancel_requested.is_set():

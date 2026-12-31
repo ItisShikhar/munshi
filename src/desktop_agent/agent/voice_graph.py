@@ -19,6 +19,7 @@ from desktop_agent.application.request_steering import (
 from desktop_agent.application.usage_context import conversation_history_context, request_id_context
 from desktop_agent.domain.desktop_action import RequestIntent, RequestPlan
 from desktop_agent.domain.screen_answer import DrawScreenAnswer
+from desktop_agent.domain.streaming_voice import is_pointer_question
 from desktop_agent.domain.transcript_quality import unusable_transcript_reason
 from desktop_agent.domain.voice_request import LocalDesktopCommand, PointerWindowContext
 from desktop_agent.i18n import translate
@@ -229,7 +230,10 @@ def build_voice_request_graph(
                     return {"answer": reply, "transcript": transcript}
         if predicted is not None and predicted.can_route:
             local_intent_context.set(predicted)
-        if conversation_router is not None and selected_region is None and selected_evidence is None:
+        if (
+            conversation_router is not None and selected_region is None and selected_evidence is None
+            and not (pointer_window is not None and is_pointer_question(transcript))
+        ):
             answer = conversation_router.answer_if_conversational(transcript, api_key, model_id)
             check_cancelled()
             if answer is ConversationRoute.DESKTOP_HANDOFF:

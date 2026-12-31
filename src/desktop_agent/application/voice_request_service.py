@@ -1,6 +1,7 @@
 """Preflight and execute action-only voice or text requests."""
 
 import time
+from dataclasses import replace
 
 from desktop_agent.application.conversation_store import ConversationStore, HistoryStorageError
 from desktop_agent.application.errors import SettingsError, VoiceRequestError
@@ -98,6 +99,33 @@ class VoiceRequestService:
         resolve = getattr(type(self._desktop_action_handler), "resolve_explicit_local_command", None)
         return resolve(self._desktop_action_handler, text) if callable(resolve) else None
 
+    def capture_spoken_pointer_target(self):
+        if self._settings_repository.load().voice_pointer_questions:
+            return self.capture_request_target().pointer_window
+        return None
+
+    def resolve_streaming_launch(self, text: str):
+        from desktop_agent.domain.streaming_voice import early_launch_prefix
+
+        resolve = getattr(type(self._desktop_action_handler), "resolve_explicit_local_command", None)
+        if callable(resolve):
+            return early_launch_prefix(text, lambda prefix: resolve(self._desktop_action_handler, prefix))
+        return None
+
+    def start_streaming_launch(self, profile, request_id, command, cancelled):
+        from desktop_agent.application.usage_context import check_request_cancelled, request_id_context
+
+        token = request_id_context.set(request_id)
+        try:
+            with provider_request(profile.provider, cancelled):
+                check_request_cancelled()
+                self._diagnostics.record_event(request_id, "streaming_launch_started")
+                reply = self._desktop_action_handler.execute_explicit_local_command(command, profile.pointer_window)
+                self._diagnostics.record_event(request_id, "streaming_launch_completed")
+                return reply
+        finally:
+            request_id_context.reset(token)
+
     def can_dispatch_local_text(self, text: str) -> bool:
         return self._resolve_local_command(text, warm_only=True) is not None
 
@@ -176,6 +204,7 @@ class VoiceRequestService:
         request_id: str,
         *,
         live_transcript: str | None = None,
+        streaming_launch=None,
     ) -> VoiceAnswer:
         """Transcribe audio, then route the request through the client-side agent graph."""
         return self._process_request(
@@ -184,6 +213,7 @@ class VoiceRequestService:
             audio_wav=audio_wav,
             transcript=None,
             live_transcript=live_transcript,
+            streaming_launch=streaming_launch,
         )
 
     def process_text(
@@ -219,6 +249,7 @@ class VoiceRequestService:
         audio_wav: bytes | None,
         transcript: str | None,
         live_transcript: str | None = None,
+        streaming_launch=None,
     ) -> VoiceAnswer:
         """Validate current settings and invoke the audio or direct-text graph entry."""
         if (audio_wav is None) == (transcript is None):
@@ -240,6 +271,25 @@ class VoiceRequestService:
             except HistoryStorageError:
                 conversation_id = None
                 history_error = "Could not load or save conversation history."
+        full_transcript = None
+        if streaming_launch is not None:
+            from desktop_agent.domain.streaming_voice import remaining_speech
+
+            prefix, launch_result = streaming_launch
+            full_transcript = live_transcript or prefix
+            reply = launch_result.result()
+            transcript = remaining_speech(full_transcript, prefix)
+            if not transcript:
+                self._diagnostics.save_transcript(request_id, full_transcript)
+                self._diagnostics.save_answer(request_id, reply)
+                return self._answer_for_result(conversation_id, history_error, request_id, audio_wav, {
+                    "transcript": full_transcript, "answer": reply,
+                })
+            previous_turns = (*previous_turns, ("user", prefix), ("assistant", reply))
+            profile = replace(
+                profile, foreground_identity=self._desktop_action_handler.capture_foreground_identity(),
+            )
+            self._diagnostics.record_event(request_id, "streaming_continuation_applied")
         local_command = None
         if transcript is not None and profile.selected_region is None and profile.selected_evidence is None:
             local_command = self._resolve_local_command(transcript)
@@ -264,6 +314,11 @@ class VoiceRequestService:
                 "Provider settings changed during the request. Use your activation gesture to retry."
             )
 
+        if audio_wav is not None and not settings.voice_pointer_questions and profile.selected_region is None:
+            from desktop_agent.domain.streaming_voice import is_pointer_question
+
+            if is_pointer_question(live_transcript or ""):
+                profile = replace(profile, pointer_window=None)
         api_key = ""
         if not local_text:
             try:
@@ -352,9 +407,7 @@ class VoiceRequestService:
                 "agent_graph_built",
                 duration_ms=round((time.perf_counter() - graph_started) * 1000),
             )
-            graph_input = (
-                {"audio_wav": audio_wav} if audio_wav is not None else {"transcript": transcript}
-            )
+            graph_input = {"transcript": transcript} if transcript is not None else {"audio_wav": audio_wav}
             factory = getattr(type(self._desktop_action_handler), "create_request_session", None)
             with provider_request(profile.provider, self._cancel_requested):
                 if callable(factory):
@@ -386,6 +439,12 @@ class VoiceRequestService:
 
             raise VoiceRequestError(translate(request_error_key(exc))) from None
 
+        if full_transcript is not None:
+            self._diagnostics.save_transcript(request_id, full_transcript)
+            result["transcript"] = full_transcript
+        return self._answer_for_result(conversation_id, history_error, request_id, audio_wav, result)
+
+    def _answer_for_result(self, conversation_id, history_error, request_id, audio_wav, result):
         if conversation_id is not None:
             try:
                 self._conversation_history.append_turn(

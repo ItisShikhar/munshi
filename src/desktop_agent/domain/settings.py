@@ -106,6 +106,9 @@ class AppSettings(BaseModel):
     launch_readiness_cycles: int = Field(ge=1, le=8)
     activation_hotkey: Literal["double-left-ctrl", "hold-left-ctrl", "disabled"]
     auto_download_updates: bool = True
+    voice_pointer_questions: bool = True
+    voice_wake_enabled: bool = False
+    voice_read_replies: bool = False
     sounds_enabled: bool
     activation_sound_enabled: bool
     pointer_animation_enabled: bool

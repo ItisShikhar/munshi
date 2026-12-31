@@ -242,6 +242,7 @@ class RealtimeTranscriptionTests(unittest.IsolatedAsyncioTestCase):
         controller._live_worker = live
         live.completed.connect(controller._on_live_completed)
 
+        controller._finishing_recording = True
         controller._on_audio_captured(b"audio")
         response.begin_activity.assert_not_called()
         live.completed.emit("Open Calculator")
@@ -268,6 +269,7 @@ class RealtimeTranscriptionTests(unittest.IsolatedAsyncioTestCase):
         live = Mock(has_connection=False)
         controller._live_worker = live
 
+        controller._finishing_recording = True
         controller._on_audio_captured(b"quiet recording")
 
         live.cancel.assert_called_once()

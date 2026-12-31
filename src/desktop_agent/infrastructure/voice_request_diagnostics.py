@@ -12,6 +12,7 @@ from threading import Condition, Lock, RLock
 from time import perf_counter
 from uuid import uuid4
 
+from desktop_agent.domain.sensitive_text import redact_payload, redact_secrets
 from desktop_agent.infrastructure.paths import diagnostics_root_path
 
 
@@ -64,7 +65,7 @@ class LocalVoiceRequestDiagnostics:
     def _publish_activity(self, request_id: str, payload: dict) -> None:
         if self._activity_listener is not None:
             try:
-                self._activity_listener(request_id, payload)
+                self._activity_listener(request_id, redact_payload(payload))
             except Exception:
                 logging.getLogger(__name__).exception("Could not publish request activity")
 
@@ -94,7 +95,7 @@ class LocalVoiceRequestDiagnostics:
             ),
             **details,
         }
-        encoded = json.dumps(entry, ensure_ascii=True, default=str) + "\n"
+        encoded = json.dumps(redact_payload(entry), ensure_ascii=True, default=lambda value: redact_secrets(str(value))) + "\n"
         path = self._request_directory(request_id) / "events.jsonl"
         if not self._recording(request_id):
             if event in self._TERMINAL_EVENTS:
@@ -483,7 +484,7 @@ class LocalVoiceRequestDiagnostics:
                     "error": error,
                 }
                 path.write_text(
-                    json.dumps(exchange, ensure_ascii=False, indent=2) + "\n",
+                    json.dumps(redact_payload(exchange), ensure_ascii=False, indent=2) + "\n",
                     encoding="utf-8",
                 )
             return path
@@ -519,7 +520,7 @@ class LocalVoiceRequestDiagnostics:
                 "error": error,
             }
             path.write_text(
-                json.dumps(exchange, ensure_ascii=False, indent=2, default=str) + "\n",
+                json.dumps(redact_payload(exchange), ensure_ascii=False, indent=2, default=lambda value: redact_secrets(str(value))) + "\n",
                 encoding="utf-8",
             )
             return path
@@ -777,5 +778,5 @@ class LocalVoiceRequestDiagnostics:
                 return None
             path = self._request_directory(request_id) / file_name
             with self._lock:
-                path.write_text(content, encoding="utf-8")
+                path.write_text(redact_secrets(content), encoding="utf-8")
             return path

@@ -413,6 +413,7 @@ class SettingsWindow(QMainWindow):
     local_diagnostics_saved = Signal(bool)
     activation_hotkey_saved = Signal(str)
     auto_download_updates_saved = Signal(bool)
+    voice_preferences_saved = Signal()
     approval_mode_saved = Signal(str)
     decision_model_status = Signal(str, str, str)
     model_warmup_status = Signal(str, str)
@@ -1380,6 +1381,23 @@ class SettingsWindow(QMainWindow):
             self.transcription_model_combo,
         )
 
+        page_layouts["Voice"].addSpacing(_SETTINGS_SECTION_GAP)
+        voice_heading = QLabel(translate("Voice and pointer"))
+        voice_heading.setObjectName("settingsSectionHeading")
+        page_layouts["Voice"].addWidget(voice_heading)
+        page_layouts["Voice"].addSpacing(_SETTINGS_ROW_GAP)
+        voice_preferences = add_form("Voice")
+        self.voice_pointer_checkbox = _SettingsSwitch(translate("Use my pointer for questions"))
+        self.voice_wake_checkbox = _SettingsSwitch(translate("Wake with Hey Munshi"))
+        self.voice_read_checkbox = _SettingsSwitch(translate("Read replies aloud"))
+        self.voice_wake_checkbox.setEnabled(sys.platform == "win32")
+        for switch in (self.voice_pointer_checkbox, self.voice_wake_checkbox, self.voice_read_checkbox):
+            voice_preferences.addRow(switch)
+        self.voice_wake_status = QLabel()
+        self.voice_wake_status.setWordWrap(True)
+        self.voice_wake_status.hide()
+        voice_preferences.addRow(self.voice_wake_status)
+
         def add_pointer_section(title: str, *, first: bool = False) -> QFormLayout:
             if not first:
                 page_layouts["Pointer"].addSpacing(_SETTINGS_SECTION_GAP)
@@ -2263,6 +2281,9 @@ class SettingsWindow(QMainWindow):
         if hotkey_index >= 0:
             self.hotkey_combo.setCurrentIndex(hotkey_index)
         self.auto_download_updates_checkbox.setChecked(self._settings.auto_download_updates)
+        self.voice_pointer_checkbox.setChecked(self._settings.voice_pointer_questions)
+        self.voice_wake_checkbox.setChecked(self._settings.voice_wake_enabled)
+        self.voice_read_checkbox.setChecked(self._settings.voice_read_replies)
         self.sounds_enabled_checkbox.setChecked(self._settings.sounds_enabled)
         self.sound_checkbox.setChecked(self._settings.activation_sound_enabled)
         self.sound_checkbox.setEnabled(self._settings.sounds_enabled)
@@ -3182,6 +3203,9 @@ class SettingsWindow(QMainWindow):
                     "llm_retry_delay_seconds": self.llm_retry_delay.value(),
                     "activation_hotkey": self.hotkey_combo.currentData(),
                     "auto_download_updates": self.auto_download_updates_checkbox.isChecked(),
+                    "voice_pointer_questions": self.voice_pointer_checkbox.isChecked(),
+                    "voice_wake_enabled": self.voice_wake_checkbox.isChecked(),
+                    "voice_read_replies": self.voice_read_checkbox.isChecked(),
                     "sounds_enabled": self.sounds_enabled_checkbox.isChecked(),
                     "activation_sound_enabled": self.sound_checkbox.isChecked(),
                     "auto_correct_spelling": self.auto_correct_checkbox.isChecked(),
@@ -3252,10 +3276,20 @@ class SettingsWindow(QMainWindow):
         self.local_diagnostics_saved.emit(updated.local_diagnostics_enabled)
         self.activation_hotkey_saved.emit(updated.activation_hotkey)
         self.auto_download_updates_saved.emit(updated.auto_download_updates)
+        self.voice_preferences_saved.emit()
         self.approval_mode_saved.emit(updated.approval_mode)
         self._update_microphone_status()
         self._set_save_error("settings")
         return True
+
+    def set_wake_status(self, active: bool, unavailable: bool) -> None:
+        message = ""
+        if unavailable:
+            message = translate("Wake word needs a Windows speech recognizer and microphone.")
+        elif active:
+            message = translate("Listening locally for Hey Munshi.")
+        self.voice_wake_status.setText(message)
+        self.voice_wake_status.setVisible(bool(message))
 
     @Slot()
     def refresh_token_usage(self) -> None:

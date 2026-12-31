@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from pydantic import Field, model_validator
 
+from desktop_agent.application.errors import ActionTargetChanged
 from desktop_agent.application.input_checks import (
     input_window_is_current,
     text_already_present,
@@ -511,16 +512,24 @@ def register_sequence_actions(registry: ToolRegistry, service: object) -> None:
         ):
             raise SequenceInputNotStarted("sequence_text_not_authorized")
         try:
-            focused(ctx, args.window_id)
+            current = focused(ctx, args.window_id)
         except Exception as exc:
             raise SequenceInputNotStarted("sequence_focus_unconfirmed") from exc
-        current = focused(ctx, args.window_id)
         already_present = text_already_present(args.mode, current.get("value"), text)
         sent = 0
         if not already_present:
-            sent = registry.call(
-                "type_text", {"text": text, "mode": args.mode}
-            ).characters_sent
+            if current.get("native_handle") is not None:
+                try:
+                    sent = service._screenshot_grounder._dispatch_focused_text(
+                        text, ctx.plan.text_edit_mode, current,
+                        lambda: focused(ctx, args.window_id), lambda: True,
+                    )
+                except (ActionTargetChanged, ValueError) as exc:
+                    raise SequenceInputNotStarted("sequence_focus_unconfirmed") from exc
+            else:
+                sent = registry.call(
+                    "type_text", {"text": text, "mode": args.mode}
+                ).characters_sent
         ctx.typed_text = text if args.mode == "update" else None
         ctx.typed_unverified = True
         ctx.typed_sent = True

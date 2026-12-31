@@ -37,15 +37,19 @@ from desktop_agent.ui.sidebar_metrics import sidebar_item_height
 from desktop_agent.ui.theme import BLACK, NAV_OVERLAY_ALPHA, WHITE, feature_color, settings_color, theme_for
 
 
-def _continuous_rect(rect: QRectF, radius: float = CORNERS.squircle) -> QPainterPath:
-    span = min(radius, rect.height() / 2, rect.width() / 2)
+def _continuous_corner(span: float) -> QPainterPath:
     corner = QPainterPath()
     corner.moveTo(0, 0)
     # Two cubic curves share a tangent at the midpoint. The outer control
     # points stay on the straight edges so curvature starts and ends at zero.
     corner.cubicTo(0.33 * span, 0, 0.588 * span, 0, 0.794 * span, 0.206 * span)
     corner.cubicTo(span, 0.412 * span, span, 0.67 * span, span, span)
+    return corner
 
+
+def _continuous_rect(rect: QRectF, radius: float = CORNERS.squircle) -> QPainterPath:
+    span = min(radius, rect.height() / 2, rect.width() / 2)
+    corner = _continuous_corner(span)
     left, top, right, bottom = rect.left(), rect.top(), rect.right(), rect.bottom()
     outline = QPainterPath()
     outline.moveTo(left + span, top)

@@ -10,6 +10,7 @@ from hashlib import sha256
 
 from desktop_agent.application.usage_context import check_request_cancelled, request_id_context
 from desktop_agent.domain.desktop_action import ControlTarget, DesktopObservation, WindowObservation
+from desktop_agent.domain.sensitive_text import redact_secrets
 
 
 class UIAutomationObservationError(RuntimeError):
@@ -88,6 +89,9 @@ class WindowsUIAutomation:
     _MAX_CONTROLS = 300
     _MAX_NODES_TO_INSPECT = 1_800
     _MAX_LABEL_LENGTH = 160
+    _SCI_GET_LENGTH = 2006
+    _SCI_GET_READ_ONLY = 2140
+    _SCI_GET_DOCUMENT = 2357
     _FOCUS_ROLES = frozenset({"Edit", "ComboBox"})
     _ACTIONABLE_ROLES = frozenset(
         {"Button", "MenuItem", "TabItem", "CheckBox", "RadioButton", "ListItem", "Hyperlink"}
@@ -446,11 +450,9 @@ class WindowsUIAutomation:
             return None
         return self._visible_surface_identity(win32gui.GetWindow(identity[0], win32con.GW_OWNER))
 
-    def keyboard_surface_identity(self) -> tuple[int, int] | None:
-        """Read the native focus window from the foreground input queue."""
+    @staticmethod
+    def _native_keyboard_focus_handle() -> int | None:
         from ctypes import wintypes
-
-        import win32gui
 
         class GuiThreadInfo(ctypes.Structure):
             _fields_ = [
@@ -472,10 +474,70 @@ class WindowsUIAutomation:
         info = GuiThreadInfo(size=ctypes.sizeof(GuiThreadInfo))
         if not query(0, ctypes.byref(info)) or not info.focus:
             return None
-        return self._visible_surface_identity(win32gui.GetAncestor(info.focus, 2))
+        return int(info.focus)
+
+    def keyboard_surface_identity(self) -> tuple[int, int] | None:
+        """Read the native focus window from the foreground input queue."""
+        import win32gui
+
+        handle = self._native_keyboard_focus_handle()
+        return self._visible_surface_identity(win32gui.GetAncestor(handle, 2)) if handle else None
+
+    def _focused_scintilla(self, identity, point=None) -> dict[str, object] | None:
+        """Prove keyboard focus using the Scintilla HWND and scalar editor state."""
+        import pywintypes
+        import win32gui
+
+        try:
+            handle = self._native_keyboard_focus_handle()
+            if (
+                not handle
+                or win32gui.GetClassName(handle).casefold() != "scintilla"
+                or win32gui.GetAncestor(handle, 2) != identity[0]
+                or self.foreground_identity() != identity
+                or self._process_id_for_window(handle) != identity[1]
+                or not win32gui.IsWindowVisible(handle)
+                or not win32gui.IsWindowEnabled(handle)
+            ):
+                return None
+            bounds = win32gui.GetWindowRect(handle)
+            if point is not None and (
+                not (bounds[0] <= point[0] < bounds[2] and bounds[1] <= point[1] < bounds[3])
+                or win32gui.WindowFromPoint(point) != handle
+            ):
+                return None
+            # SCI_GETREADONLY and SCI_GETLENGTH take no pointers and read no document text.
+            delivered, read_only = win32gui.SendMessageTimeout(handle, self._SCI_GET_READ_ONLY, 0, 0, 2, 150)
+            if not delivered or read_only:
+                return None
+            delivered, length = win32gui.SendMessageTimeout(handle, self._SCI_GET_LENGTH, 0, 0, 2, 150)
+            if not delivered or length < 0:
+                return None
+            # SCI_GETDOCPOINTER is used only as an opaque local tab identity.
+            delivered, document = win32gui.SendMessageTimeout(handle, self._SCI_GET_DOCUMENT, 0, 0, 2, 150)
+            if (
+                not delivered or not document
+                or self._native_keyboard_focus_handle() != handle
+                or self.foreground_identity() != identity
+            ):
+                return None
+            return {
+                "native_handle": handle,
+                "native_document": document,
+                "document_length": length,
+                "value": "" if length == 0 else None,
+                "rectangle": bounds,
+                "process_id": identity[1],
+                "role": "Edit",
+            }
+        except (pywintypes.error, OSError):
+            return None
 
     def focused_surface_edit(self, identity: tuple[int, int]) -> dict[str, object] | None:
         """Verify that the native focus and the UIA edit both belong to the surface."""
+        native = self._focused_scintilla(identity)
+        if native is not None:
+            return native
         if self.keyboard_surface_identity() != identity:
             return None
         control = focused_uia_control()
@@ -824,7 +886,10 @@ class WindowsUIAutomation:
             words = set(_control_label(control.name)) | set(_control_label(control.automation_id))
             return len(words & wanted)
 
-        enabled = [control for control in observation.controls if control.enabled]
+        enabled = [
+            control for control in observation.controls
+            if control.enabled and (control.name or control.automation_id)
+        ]
         ordered = sorted(enabled, key=relevance, reverse=True)[:64]
         result = []
         for control in ordered:
@@ -835,14 +900,48 @@ class WindowsUIAutomation:
                 for _ in range(4):
                     if parent is None or parent.process_id != control.process_id:
                         break
-                    if parent.control_type in {"Group", "Pane", "ToolBar", "Menu", "List"} and parent.name:
-                        group = str(parent.name)[:80]
+                    if parent.control_type in {"Group", "Pane", "ToolBar", "Menu", "List"}:
+                        group = parent.control_type
                         break
                     parent = parent.parent
             except Exception:
                 pass
             result.append((control, group))
         return result
+
+    @staticmethod
+    def _exports_uia_label(info, *, include_text=False) -> bool:
+        """Keep control labels out of document, editor, and container metadata."""
+        try:
+            role = info.control_type
+            if role not in {"Button", "MenuItem", "TabItem", "CheckBox", "RadioButton",
+                            "ListItem", "Hyperlink", "ComboBox", "Edit", "Text"}:
+                return False
+            if role == "Text" and not include_text:
+                return False
+            current = info
+            for _ in range(64):
+                if current is None:
+                    return True
+                class_name = str(current.class_name or "").casefold()
+                if class_name == "scintilla" or current.control_type == "Document":
+                    return False
+                if role == "TabItem" and class_name == "notepad++":
+                    return False
+                if current is not info and current.control_type == "Edit":
+                    return False
+                current = current.parent
+        except Exception:
+            pass
+        return False
+
+    def _diagnostic_uia_labels(self, info) -> tuple[str, str]:
+        if not self._exports_uia_label(info, include_text=True):
+            return "", ""
+        return (
+            redact_secrets(str(info.name or "").strip())[: self._MAX_LABEL_LENGTH],
+            redact_secrets(str(info.automation_id or ""))[: self._MAX_LABEL_LENGTH],
+        )
 
     def observe_foreground(
         self, identity: tuple[int, int] | None = None, *, control_tree_only: bool = False,
@@ -898,12 +997,14 @@ class WindowsUIAutomation:
             try:
                 element = control.element_info
                 if processes is not None and (
-                    element.process_id not in processes or element.control_type not in self._ACTIONABLE_ROLES | self._FOCUS_ROLES
+                    element.process_id not in processes
+                    or element.control_type not in self._ACTIONABLE_ROLES | self._FOCUS_ROLES
+                    or not self._exports_uia_label(element)
                 ):
                     continue
                 name = str(
                     self._timed("element_name", lambda element=element: element.name, node_index=index) or ""
-                ).strip()[: self._MAX_LABEL_LENGTH]
+                ).strip()
                 control_type = str(
                     self._timed(
                         "element_control_type", lambda element=element: element.control_type, node_index=index
@@ -924,7 +1025,7 @@ class WindowsUIAutomation:
                 automation_id = str(
                     self._timed("automation_id", lambda element=element: element.automation_id, node_index=index)
                     or ""
-                )[: self._MAX_LABEL_LENGTH]
+                )
                 enabled = bool(self._timed("is_enabled", control.is_enabled, node_index=index))
                 try:
                     focused = bool(
@@ -937,6 +1038,8 @@ class WindowsUIAutomation:
                 current_value = None
                 if not control_tree_only and focused and control_type in {"Edit", "ComboBox"}:
                     try:
+                        if element.element.CurrentIsPassword:
+                            continue
                         value = self._timed(
                             "current_value",
                             lambda control=control: control.iface_value.CurrentValue,
@@ -949,17 +1052,19 @@ class WindowsUIAutomation:
                 target_id = self._target_id(
                     handle,
                     process_id.value,
-                    name,
+                    name[: self._MAX_LABEL_LENGTH],
                     control_type,
-                    automation_id,
+                    automation_id[: self._MAX_LABEL_LENGTH],
                     bounds,
                 )
                 controls.append(
                     ControlTarget(
                         target_id=target_id,
-                        name=name,
+                        name=(redact_secrets(name) if control_tree_only else name)[: self._MAX_LABEL_LENGTH],
                         control_type=control_type,
-                        automation_id=automation_id,
+                        automation_id=(
+                            redact_secrets(automation_id) if control_tree_only else automation_id
+                        )[: self._MAX_LABEL_LENGTH],
                         enabled=enabled,
                         rectangle=bounds,
                         focused=focused,
@@ -1263,11 +1368,12 @@ class WindowsUIAutomation:
             try:
                 info = control.element_info
                 rect = self._rectangle(control.rectangle())
+                name, automation_id = self._diagnostic_uia_labels(info)
                 result.append(
                     {
-                        "name": str(info.name or "")[: self._MAX_LABEL_LENGTH],
+                        "name": name,
                         "role": str(info.control_type or "")[:64],
-                        "automation_id": str(info.automation_id or "")[: self._MAX_LABEL_LENGTH],
+                        "automation_id": automation_id,
                         "rectangle": rect,
                         "process_id": int(getattr(info, "process_id", 0) or 0),
                         "enabled": bool(control.is_enabled()),
@@ -1332,6 +1438,9 @@ class WindowsUIAutomation:
         self, point: tuple[int, int], identity: tuple[int, int]
     ) -> dict[str, object] | None:
         """Read the focused editable control only when it contains the clicked point."""
+        native = self._focused_scintilla(identity, point)
+        if native is not None:
+            return native
         if self.foreground_identity() != identity:
             return None
         control = focused_uia_control()
@@ -1349,6 +1458,7 @@ class WindowsUIAutomation:
                 )
             )
             or not control.is_enabled()
+            or info.element.CurrentIsPassword
             or not (rect[0] <= point[0] < rect[2] and rect[1] <= point[1] < rect[3])
         ):
             return None
@@ -1360,12 +1470,15 @@ class WindowsUIAutomation:
 
     def focused_text_control(self, identity: tuple[int, int]) -> dict[str, object] | None:
         """Read only the focused editable control belonging to the foreground target."""
+        native = self._focused_scintilla(identity)
+        if native is not None:
+            return native
         if self.foreground_identity() != identity:
             return None
         control = focused_uia_control()
         info = control.element_info
         process_id = int(info.process_id or 0)
-        if str(info.control_type or "") not in {"Edit", "ComboBox"}:
+        if str(info.control_type or "") not in {"Edit", "ComboBox"} or info.element.CurrentIsPassword:
             return None
         if process_id != identity[1]:
             return None
@@ -1386,10 +1499,19 @@ class WindowsUIAutomation:
         control = Desktop(backend="uia").from_point(*point)
         info = control.element_info
         bounds = self._rectangle(control.rectangle())
+        name, automation_id = self._diagnostic_uia_labels(info)
+        try:
+            help_text = (
+                redact_secrets(str(info.element.CurrentHelpText or ""))[: self._MAX_LABEL_LENGTH]
+                if name and info.control_type not in {"Edit", "ComboBox", "Text"} else ""
+            )
+        except Exception:
+            help_text = ""
         return {
-            "name": str(info.name or "")[: self._MAX_LABEL_LENGTH],
+            "help_text": help_text,
+            "name": name,
             "role": str(info.control_type or "")[:64],
-            "automation_id": str(info.automation_id or "")[: self._MAX_LABEL_LENGTH],
+            "automation_id": automation_id,
             "rectangle": bounds,
             "process_id": int(getattr(info, "process_id", 0) or 0),
             "enabled": bool(control.is_enabled()),

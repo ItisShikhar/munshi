@@ -374,6 +374,27 @@ class ScreenshotActionGrounder:
             return field
         return None
 
+    def _dispatch_focused_text(self, text, mode, initial_focus, read_focus, can_type):
+        if initial_focus.get("native_handle") is None:
+            return self._tool_registry.call("type_text", {"text": text, "mode": mode.value}).characters_sent
+
+        from desktop_agent.application.usage_context import check_request_cancelled
+
+        def verify_editor():
+            check_request_cancelled()
+            current = read_focus()
+            if (
+                current is None
+                or not can_type()
+                or any(current.get(field) != initial_focus.get(field)
+                       for field in ("native_handle", "native_document", "document_length", "rectangle"))
+                or (mode.value == "update" and current.get("document_length") != 0)
+            ):
+                raise ActionTargetChanged("native_editor_focus_or_document_changed")
+
+        verify_editor()
+        return self._text_input.type_text(text, mode=mode, preflight=verify_editor)
+
     def _automation_limit(self, name: str):
         if self._automation_limits_provider is None:
             from desktop_agent.domain.settings import AutomationLimits
@@ -2943,9 +2964,9 @@ class ScreenshotActionGrounder:
                         if not text_already_present(
                             plan.text_edit_mode.value, focus.get("value"), text
                         ):
-                            self._tool_registry.call(
-                                "type_text",
-                                {"text": text, "mode": plan.text_edit_mode.value},
+                            self._dispatch_focused_text(
+                                text, plan.text_edit_mode, focus, read_focus,
+                                lambda: self._keyboard_target_is_current(decision),
                             )
                             completed_steps.append(
                                 "Typed the requested text into the verified hovered field."

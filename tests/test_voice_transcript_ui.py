@@ -15,6 +15,7 @@ from PySide6.QtGui import QColor, QCursor, QFont, QPalette, QTextCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
+from desktop_agent.domain.interaction import InteractionState
 from desktop_agent.domain.providers import Provider
 from desktop_agent.infrastructure.conversation_history import ConversationHistory
 from desktop_agent.infrastructure.voice_request_diagnostics import LocalVoiceRequestDiagnostics
@@ -215,13 +216,14 @@ class VoiceTranscriptUiTests(unittest.TestCase):
         self.assertEqual(bar._mic.property("munshiTooltip"), "Stop dictation")
         self.assertEqual(bar._mic.property("munshiTooltipShortcut"), "Esc")
         self.assertFalse(bar._mic.icon().isNull())
-        capture.set_manual_finish.assert_called_once_with(True)
+        capture.set_manual_finish.assert_called_once_with(False)
         partial = _PartialTranscript()
         partial.partial.connect(controller._on_live_partial)
         controller._live_worker = partial
         partial.partial.emit("draft a short")
         partial.partial.emit("draft a short email about tomorrow's meeting " * 4)
-        controller._live_worker = None
+        partial.partial.emit("")
+        self.assertTrue(bar.editor.toPlainText().startswith("Please draft a short email"))
         bar._width_animation.setCurrentTime(bar._width_animation.duration())
         self.app.processEvents()
         self.assertTrue(bar.editor.toPlainText().startswith("Please draft a short email"))
@@ -229,13 +231,18 @@ class VoiceTranscriptUiTests(unittest.TestCase):
         self.assertGreater(bar.width(), bar_size.width())
         self.assertEqual(bar.y(), dock_position.y())
         self.assertAlmostEqual(bar.x() + bar.width() / 2, dock_center, delta=0.5)
-        self.assertFalse(bar._send.isEnabled())
+        self.assertTrue(bar._send.isEnabled())
         bar.editor.setFocus()
         QTest.keyClick(bar.editor, Qt.Key.Key_Escape)
         capture.finish.assert_called_once()
+        self.assertFalse(bar._send.isEnabled())
         self.assertTrue(bar.isVisible())
         self.assertFalse(bar._mic.isEnabled())
+        partial.partial.emit("")
+        self.assertTrue(bar.editor.toPlainText().startswith("Please draft a short email"))
+        self.assertEqual(bar.editor.placeholderText(), "")
 
+        controller._live_worker = None
         audio = sample_recording()
         controller._on_audio_captured(audio)
         review.assert_called_once_with(controller._service, profile, audio)
@@ -256,6 +263,117 @@ class VoiceTranscriptUiTests(unittest.TestCase):
         self.assertEqual(QCursor.pos(), cursor_position)
         self.assertEqual(submitted, [])
         self.assertEqual(cursor_session.mock_calls, [])
+
+    def test_bar_send_finishes_dictation_and_submits_final_words_once(self):
+        for draft, transcription_failed in (("", False), ("Please ", False), ("", True)):
+            with self.subTest(draft=draft, transcription_failed=transcription_failed):
+                window = ResponseWindow()
+                window._exit_requested = True
+                self.addCleanup(window.close)
+                bar = QuickInput(window)
+                self.addCleanup(bar.close)
+                bar.editor.setPlainText(draft)
+                bar.show_input(activate=False)
+                controller = VoiceRequestController(
+                    service=Mock(), cursor_session=Mock(), response_window=window,
+                    settings_window=Mock(), diagnostics=Mock(), pointer_input=Mock(),
+                    audio_capture_worker_factory=Mock(), quick_input=bar,
+                )
+                bar.dictation_send_requested.connect(controller.handle_floating_dictation_send)
+                typed_submit = Mock()
+                bar.text_submitted.connect(typed_submit)
+                controller._start_review_transcription = Mock()
+                controller._start_voice_processing = Mock()
+                profile = SimpleNamespace(provider=Provider.OPENAI)
+                controller._active_profile = profile
+                controller._active_request_id = "voice-request"
+                controller._capture_worker = Mock(speech_detected=True)
+                controller._floating_voice = True
+                controller._review_voice = True
+                controller._state = InteractionState.LISTENING
+                bar.begin_voice_dictation()
+                controller._sync_request_ui()
+                self.assertFalse(bar._send.isEnabled())
+
+                partial = _PartialTranscript()
+                partial.partial.connect(controller._on_live_partial)
+                controller._live_worker = partial
+                partial.partial.emit("open the")
+                controller._live_worker = None
+                self.assertTrue(bar._send.isEnabled())
+                self.assertTrue(bar._send.isVisible())
+
+                QTest.mouseClick(bar._send, Qt.MouseButton.LeftButton)
+                QTest.mouseClick(bar._send, Qt.MouseButton.LeftButton)
+                controller._capture_worker.finish.assert_called_once()
+                self.assertFalse(bar._send.isEnabled())
+                self.assertEqual(bar.editor.toPlainText(), draft + "open the")
+                audio = sample_recording()
+                controller._on_audio_captured(audio)
+                controller._start_voice_processing.assert_not_called()
+                typed_submit.assert_not_called()
+
+                if transcription_failed:
+                    controller._review_transcription_failed("Could not transcribe")
+                    self.assertEqual(bar.editor.toPlainText(), "open the")
+                    self.assertTrue(bar._send.isEnabled())
+                    controller._start_voice_processing.assert_not_called()
+                else:
+                    controller._finish_voice_review("open the Calculator")
+                    controller._start_voice_processing.assert_called_once_with(
+                        profile, audio, "voice-request", draft + "open the Calculator",
+                    )
+                    self.assertEqual(bar.editor.toPlainText(), "")
+                    self.assertTrue(bar._spinner.isVisible())
+                    self.assertTrue(controller._floating_text_running)
+                self.assertFalse(window.isVisible())
+
+    def test_silence_sends_finalized_dictation_in_either_composer(self):
+        for floating, draft in ((True, ""), (False, ""), (True, "Keep this draft")):
+            with self.subTest(floating=floating, draft=draft):
+                window = ResponseWindow()
+                window._exit_requested = True
+                bar = QuickInput(window)
+                self.addCleanup(window.close)
+                self.addCleanup(bar.close)
+                controller = VoiceRequestController(
+                    service=Mock(), cursor_session=Mock(), response_window=window,
+                    settings_window=Mock(), diagnostics=Mock(), pointer_input=Mock(),
+                    audio_capture_worker_factory=Mock(), quick_input=bar,
+                )
+                controller._start_review_transcription = Mock()
+                controller._start_voice_processing = Mock()
+                profile = SimpleNamespace(provider=Provider.OPENAI)
+                controller._active_profile = profile
+                controller._active_request_id = "voice-request"
+                controller._floating_voice = floating
+                controller._review_voice = True
+                controller._state = InteractionState.LISTENING
+
+                composer = bar if floating else window
+                editor = bar.editor if floating else window.request_input
+                editor.setPlainText(draft)
+                if floating:
+                    bar.begin_voice_dictation()
+                controller._sync_request_ui()
+                composer.set_voice_transcript("Open Calc")
+                audio = sample_recording()
+                controller._on_audio_captured(audio)
+                self.assertTrue(editor.toPlainText().endswith("Open Calc"))
+                self.assertEqual(editor.placeholderText(), "")
+                controller._start_voice_processing.assert_not_called()
+                controller._finish_voice_review("Open Calculator")
+
+                if draft:
+                    controller._start_voice_processing.assert_not_called()
+                    self.assertEqual(editor.toPlainText(), "Keep this draft Open Calculator")
+                else:
+                    controller._start_voice_processing.assert_called_once_with(
+                        profile, audio, "voice-request", "Open Calculator",
+                    )
+                    self.assertFalse(editor.toPlainText())
+                    self.assertEqual(controller._floating_text_running, floating)
+                    self.assertEqual(self.visible_messages(window), ["Open Calculator"])
 
     def test_bar_send_appears_with_a_draft_and_preserves_multiline_shortcuts(self):
         window = ResponseWindow()
@@ -324,6 +442,32 @@ class VoiceTranscriptUiTests(unittest.TestCase):
         self.app.processEvents()
         animation.setCurrentTime(animation.duration())
         self.assertEqual(bar.width(), SPACING.quick_input_idle_width)
+
+    @patch("desktop_agent.ui.quick_input.reduce_motion", return_value=False)
+    def test_bar_buttons_work_without_resizing_on_mouse_press(self, _reduce_motion):
+        window = ResponseWindow()
+        window._exit_requested = True
+        window._microphone_available = True
+        self.addCleanup(window.close)
+        bar = QuickInput(window)
+        self.addCleanup(bar.close)
+        voice_requests = []
+        bar.microphone_requested.connect(lambda: voice_requests.append(bar.width()))
+        bar.show_input(activate=False)
+        bar.activateWindow()
+        QTest.qWait(30)
+
+        for button in (bar._mic, bar._close):
+            with self.subTest(button=button.accessibleName()):
+                self.assertEqual(bar.width(), SPACING.quick_input_idle_width)
+                self.assertFalse(bar.editor.hasFocus())
+                QTest.mousePress(button, Qt.MouseButton.LeftButton)
+                QTest.qWait(40)
+                self.assertEqual(bar.width(), SPACING.quick_input_idle_width)
+                QTest.mouseRelease(button, Qt.MouseButton.LeftButton)
+
+        self.assertEqual(voice_requests, [SPACING.quick_input_idle_width])
+        self.assertFalse(bar.isVisible())
 
     @patch("desktop_agent.ui.quick_input.reduce_motion", return_value=False)
     def test_bar_expands_before_wrapping_and_shrinks_for_short_text(self, _reduce_motion):

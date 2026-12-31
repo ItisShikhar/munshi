@@ -138,6 +138,7 @@ class _SendSpinner(QWidget):
 
 class QuickInput(QWidget):
     text_submitted = Signal(str)
+    dictation_send_requested = Signal()
     microphone_requested = Signal()
 
     def __init__(self, owner):
@@ -155,6 +156,7 @@ class QuickInput(QWidget):
         self._backdrop_retry.timeout.connect(self._restore_host_backdrop)
         self.setCursor(Qt.CursorShape.ArrowCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setAccessibleName(translate("Ask with text"))
         self._theme = theme_for(owner._dark)
         self._dock_screen = None
@@ -179,7 +181,7 @@ class QuickInput(QWidget):
         self._spring.finished.connect(self._update_editor)
         QGuiApplication.instance().screenRemoved.connect(self._screen_removed)
 
-        self.editor = _QuickEditor(self)
+        self.editor = _QuickEditor(self, placeholder="Control your computer")
         self.editor.setObjectName("quickInputEditor")
         self.editor.setAccessibleName(translate("Ask with text"))
         self.editor.setCursor(Qt.CursorShape.IBeamCursor)
@@ -248,6 +250,9 @@ class QuickInput(QWidget):
         controls = QHBoxLayout(self._controls)
         controls.setContentsMargins(0, 0, 0, 0)
         controls.setSpacing(SPACING.related)
+        for button in (self._send, self._mic, self._close):
+            # Keep keyboard navigation without moving editor focus during a click.
+            button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         for button in (self._send, self._spinner, self._mic, self._close):
             controls.addWidget(button)
         layout.addWidget(self._controls, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
@@ -309,6 +314,10 @@ class QuickInput(QWidget):
             self._redock()
         self._update_editor()
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, not activate)
+        if not activate and not self.isVisible() and self._panel is None:
+            # A click can activate the window before the button receives its release.
+            # Restore focus to the bar itself so activation does not resize the editor.
+            self.setFocus(Qt.FocusReason.OtherFocusReason)
         self.show()
         self.raise_()
         if activate:
@@ -764,7 +773,7 @@ class QuickInput(QWidget):
         localized_label = translate(label)
         self._mic.setAccessibleName(localized_label)
         self._owner._tooltip_controller.update_tooltip(self._mic, localized_label, shortcut)
-        self.editor.setPlaceholderText(translate("Transcribing…" if self._transcribing else "Control your computer"))
+        self.editor.set_transcribing(self._transcribing)
 
     def _update_editor(self) -> None:
         composer_available = self._panel is None
@@ -772,7 +781,7 @@ class QuickInput(QWidget):
         has_draft = bool(self.editor.toPlainText().strip())
         self._spinner.setVisible(show_spinner)
         self._send.setVisible(has_draft and not show_spinner)
-        self._send.setEnabled(composer_available and not self._dictating and not self._text_pending and has_draft)
+        self._send.setEnabled(has_draft and self._can_submit())
         self._mic.setEnabled(composer_available and (
             self._recording if self._dictating else not self._owner._task_active and not self._owner._stopping
         ))
@@ -788,14 +797,23 @@ class QuickInput(QWidget):
                 self._panel.setFixedHeight(panel_height)
         self._place_panel()
 
+    def _can_submit(self) -> bool:
+        return self._panel is None and not self._text_pending and (
+            not self._dictating or (self._recording and self.editor.has_dictated_text())
+        )
+
     def _submit(self) -> None:
         text = self.editor.toPlainText()
-        if text.strip() and self._panel is None and not self._dictating and not self._text_pending:
-            self.editor.clear()
-            self.hide()
-            self.text_submitted.emit(text)
-            if self._text_pending and not self.isVisible():
-                self.show_input(activate=False)
+        if not text.strip() or not self._can_submit():
+            return
+        if self._dictating:
+            self.dictation_send_requested.emit()
+            return
+        self.editor.clear()
+        self.hide()
+        self.text_submitted.emit(text)
+        if self._text_pending and not self.isVisible():
+            self.show_input(activate=False)
 
     def _start_voice(self) -> None:
         if self._panel is None:

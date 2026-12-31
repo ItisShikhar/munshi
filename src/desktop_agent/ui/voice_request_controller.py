@@ -2,7 +2,9 @@
 
 import logging
 from collections.abc import Callable
+from concurrent.futures import Future
 from dataclasses import replace
+from threading import Event, Thread
 from time import monotonic
 from uuid import uuid4
 
@@ -13,6 +15,8 @@ from desktop_agent.application.errors import SettingsError, VoiceRequestError, r
 from desktop_agent.application.ports import DesktopPointerInput, VoiceRequestDiagnostics
 from desktop_agent.application.voice_request_service import VoiceRequestService
 from desktop_agent.domain.interaction import InteractionState
+from desktop_agent.domain.speech_endpoint import Endpoint, permits_automatic_send
+from desktop_agent.domain.streaming_voice import is_pointer_question, remaining_speech
 from desktop_agent.domain.text_limits import MAX_REQUEST_CHARACTERS
 from desktop_agent.domain.voice_request import RequestTarget, VoiceAnswer, VoiceRequestProfile
 from desktop_agent.i18n import translate
@@ -64,8 +68,10 @@ class _ProcessWorker(QThread):
         request_id: str,
         live_transcript: str | None = None,
         model_overrides=None,
+        streaming_launch=None,
     ) -> None:
         super().__init__()
+        self._streaming_launch = streaming_launch
         self._service = service
         self._profile = profile
         self._audio_wav = audio_wav
@@ -77,6 +83,8 @@ class _ProcessWorker(QThread):
         token = model_overrides_context.set(self._model_overrides)
         try:
             kwargs = {"live_transcript": self._live_transcript} if self._live_transcript is not None else {}
+            if self._streaming_launch is not None:
+                kwargs["streaming_launch"] = self._streaming_launch
             self.completed.emit(self._service.process(self._profile, self._audio_wav, self._request_id, **kwargs))
         except VoiceRequestError as exc:
             self.failed.emit(str(exc))
@@ -172,7 +180,10 @@ class VoiceRequestController(QObject):
     activity_received = Signal(str, object)
     companion_activity = Signal(str, object)
     clarification_requested = Signal(str)
-    screen_answer_requested = Signal(str, object)
+    screen_answer_requested = Signal(str, object, object)
+    floating_reply_requested = Signal(str, object)
+    reply_received = Signal(str)
+    voice_control_requested = Signal(str)
     microphone_error = Signal(str)
     interaction_state_changed = Signal(str)
     pending_changed = Signal()
@@ -199,6 +210,7 @@ class VoiceRequestController(QObject):
         self._key_prompt_open = False
         self._floating_text_ids: set[str] = set()
         self._floating_text_running = False
+        self._voice_shortcut_from_tray = False
         self._cancel_event = cancel_event
         self._steering_inbox = steering_inbox
         self._cursor_session = cursor_session
@@ -214,6 +226,19 @@ class VoiceRequestController(QObject):
         self._capture_worker: object | None = None
         self._live_worker = None
         self._pending_live_audio = None
+        self._wake_audio = b""
+        self._spoken_request = None
+        self._voice_endpoint: Endpoint | None = None
+        self._streaming_launch = None
+        self._launch_job = None
+        self._launch_cancel = Event()
+        self._launch_candidate = None
+        self._spoken_pointer_captured = False
+        self._spoken_pointer_target = None
+        self._launch_timer = QTimer(self)
+        self._launch_timer.setSingleShot(True)
+        self._launch_timer.setInterval(550)
+        self._launch_timer.timeout.connect(self._commit_stable_launch)
         self._live_failed = False
         self._capture_detected_speech = True
         self._finishing_recording = False
@@ -282,6 +307,10 @@ class VoiceRequestController(QObject):
         elif self._state is InteractionState.LISTENING:
             self._auto_run_queue = False
             self._record_diagnostic("cancel_requested", stage="microphone")
+            if self._cancel_event is not None:
+                self._cancel_event.set()
+            self._launch_timer.stop()
+            self._launch_cancel.set()
             self._state = InteractionState.CANCELLING
             self._sync_request_ui()
             self._response_window.dismiss_voice_capture()
@@ -310,6 +339,17 @@ class VoiceRequestController(QObject):
             self.handle_finish_recording()
         elif self._state is InteractionState.IDLE:
             self.handle_activation(voice_only=True, floating=True)
+
+    @Slot()
+    def handle_floating_dictation_send(self) -> None:
+        if (
+            self._floating_voice
+            and self._state is InteractionState.LISTENING
+            and self._capture_worker is not None
+            and not self._finishing_recording
+        ):
+            self._review_send_pending = True
+            self.handle_finish_recording()
 
     def set_voice_region_selector(self, selector) -> None:
         self._voice_region_selector = selector
@@ -384,12 +424,13 @@ class VoiceRequestController(QObject):
         ):
             return
         self._finishing_recording = True
+        self._launch_timer.stop()
         self._record_diagnostic("recording_finish_requested")
         self._sync_request_ui()
         self._capture_worker.finish()
 
     @Slot()
-    def handle_activation(self, *, voice_only: bool = False, floating: bool = False) -> None:
+    def handle_activation(self, *, voice_only: bool = False, floating: bool = False, captured_audio: bytes = b"") -> None:
         """Start, finish, or cancel a request according to its current state."""
         if self._key_prompt_open:
             return
@@ -474,6 +515,7 @@ class VoiceRequestController(QObject):
             )
         self._last_activation_at = monotonic()
         self._selected_region = None
+        self._wake_audio = captured_audio
         self._floating_voice = floating and self._quick_input is not None
         if self._floating_voice:
             self._quick_input.begin_voice_dictation()
@@ -741,6 +783,14 @@ class VoiceRequestController(QObject):
                 else "Windows default"
             ),
         )
+        wake_audio, self._wake_audio = self._wake_audio, b""
+        if wake_audio:
+            self._active_profile = profile
+            self._live_worker = None
+            self._live_failed = False
+            self._finishing_recording = False
+            self._on_audio_captured(wake_audio)
+            return
         worker = self._audio_capture_worker_factory(profile.audio_input_device)
         live_factory = getattr(type(self._service), "create_live_transcription_worker", None)
         try:
@@ -764,7 +814,7 @@ class VoiceRequestController(QObject):
             worker.set_live_transcription(True)
             live.start()
         if callable(getattr(worker, "set_manual_finish", None)):
-            worker.set_manual_finish(self._review_voice)
+            worker.set_manual_finish(False)
         self._capture_worker = worker
         self._finishing_recording = False
         self._sync_request_ui()
@@ -848,6 +898,21 @@ class VoiceRequestController(QObject):
             return
         if self._selected_region is not None:
             profile = replace(profile, selected_region=self._selected_region, pointer_window=self._selected_region_window)
+        elif self._spoken_pointer_captured:
+            profile = replace(profile, pointer_window=self._spoken_pointer_target)
+        stopped_manually = self._finishing_recording
+        endpoint = getattr(self._capture_worker, "endpoint", None)
+        self._voice_endpoint = endpoint if not stopped_manually and isinstance(endpoint, Endpoint) else None
+        if self._voice_endpoint is not None:
+            self._record_diagnostic("voice_endpoint", outcome=self._voice_endpoint.value)
+        if self._voice_endpoint is not None and not self._review_voice:
+            self._review_voice = True
+            if self._quick_input is not None:
+                self._floating_voice = True
+                self._quick_input.begin_voice_dictation()
+            else:
+                self._response_window.request_input.begin_dictation()
+        self._launch_timer.stop()
         self._state = InteractionState.PROCESSING
         self._response_window.dismiss_voice_capture()
         self._finishing_recording = False
@@ -861,7 +926,14 @@ class VoiceRequestController(QObject):
             self._diagnostics.queue_audio_recording(request_id, audio_wav)
         except (OSError, ValueError, RuntimeError):
             logging.getLogger(__name__).warning("Could not queue audio diagnostics")
-        if self._capture_detected_speech and not self._review_voice:
+        if self._review_voice:
+            editor = self._dictation_editor()
+            send_from_bar = self._floating_voice and self._review_send_pending
+            if send_from_bar or (
+                not stopped_manually and self._voice_endpoint is not Endpoint.REVIEW and editor.can_send_dictation()
+            ):
+                self._spoken_request = (profile, audio_wav, request_id)
+        elif self._capture_detected_speech:
             self._response_window.begin_activity(request_id, audio_wav=audio_wav)
         live = self._live_worker
         if live is not None and live.isRunning() and not self._live_failed:
@@ -893,6 +965,9 @@ class VoiceRequestController(QObject):
             )
         self._start_voice_processing(profile, audio_wav, request_id)
 
+    def _dictation_editor(self):
+        return self._quick_input.editor if self._floating_voice else self._response_window.request_input
+
     def _start_review_transcription(self, profile, audio_wav):
         self._pending_live_audio = None
         self._record_diagnostic("draft_transcription_started")
@@ -907,6 +982,7 @@ class VoiceRequestController(QObject):
     @Slot(str)
     def _review_transcription_failed(self, message):
         self._record_diagnostic("draft_transcription_failed")
+        self._spoken_request = None
         self._review_send_pending = False
         floating = self._floating_voice
         self._finish_voice_review(self._review_partial)
@@ -923,17 +999,54 @@ class VoiceRequestController(QObject):
             self._show_processing_cancelled()
             return
         self._pending_live_audio = None
-        text = text.strip()
+        finalized = text.strip()
+        text = finalized or self._review_partial.strip()
+        if self._handle_voice_control(text):
+            self._finish_cycle()
+            return
         if not text:
             self._review_voice = False
             self._on_no_speech()
             return
         self._record_diagnostic("draft_transcription_completed", character_count=len(text))
+        request, self._spoken_request = self._spoken_request, None
+        if request is not None and is_pointer_question(text) and not self._spoken_pointer_captured:
+            profile, audio, request_id = request
+            capture = getattr(type(self._service), "capture_spoken_pointer_target", None)
+            if profile.selected_region is None and callable(capture):
+                request = replace(profile, pointer_window=capture(self._service)), audio, request_id
+        if request is not None:
+            if self._floating_voice and self._review_send_pending:
+                self._quick_input.finish_voice_transcript(text)
+                text = self._quick_input.editor.toPlainText().strip()
+                if text:
+                    self._send_spoken_request(*request, text, requested=True)
+                    return
+            elif self._dictation_editor().can_send_dictation() and permits_automatic_send(
+                self._voice_endpoint, finalized, self._review_partial,
+            ):
+                self._send_spoken_request(*request, text)
+                return
         if self._floating_voice:
             self._quick_input.finish_voice_transcript(text)
+            if self._voice_endpoint is not None:
+                self._quick_input.show_input(activate=False)
         else:
             self._response_window.finish_voice_transcript(text)
+            if self._voice_endpoint is not None and not self._response_window.isVisible():
+                self._response_window.restore_from_tray()
             self._review_ready = True
+        if self._streaming_launch is not None and self._active_profile is not None and self._active_request_id:
+            prefix, _result = self._streaming_launch
+            editor = self._dictation_editor()
+            draft = editor.toPlainText()
+            remainder = remaining_speech(draft, prefix)
+            if remainder is not None:
+                editor.setPlainText(remainder)
+            self._send_spoken_request(
+                self._active_profile, b"", self._active_request_id, prefix,
+            )
+            return
         send = self._review_send_pending
         self._review_voice = False
         self._review_send_pending = False
@@ -941,6 +1054,33 @@ class VoiceRequestController(QObject):
         if send:
             # Wait for the cooldown to finish before invoking the normal composer path.
             QTimer.singleShot(self._COOLDOWN_MILLISECONDS + 100, self._submit_review)
+
+    def _send_spoken_request(self, profile, audio_wav, request_id, transcript, *, requested=False):
+        editor = self._dictation_editor()
+        if requested:
+            editor.clear()
+        else:
+            editor.end_dictation(keep=False)
+        self._review_voice = False
+        self._review_send_pending = False
+        if self._floating_voice:
+            self._floating_voice = False
+            self._floating_text_running = True
+            self._cursor_session.activate()
+        self._response_window.begin_activity(request_id, audio_wav=audio_wav or None)
+        self._response_window.update_live_voice_transcript(request_id, transcript)
+        self._record_diagnostic("voice_sent_from_floating_bar" if requested else "voice_sent_after_pause")
+        self._sync_request_ui()
+        self._start_voice_processing(profile, audio_wav, request_id, transcript)
+
+    def _handle_voice_control(self, transcript: str) -> bool:
+        command = transcript.strip().rstrip(".!?").casefold()
+        if command == "stop listening":
+            return True
+        if command in {"quiet", "shush", "done reading", "hide the output"}:
+            self.voice_control_requested.emit(command)
+            return True
+        return False
 
     def _submit_review(self):
         if self._review_ready and self._state is InteractionState.IDLE:
@@ -951,7 +1091,10 @@ class VoiceRequestController(QObject):
 
     def _start_voice_processing(self, profile, audio_wav, request_id, live_transcript=None) -> None:
         self._pending_live_audio = None
-        worker = _ProcessWorker(self._service, profile, audio_wav, request_id, live_transcript, self._voice_model_overrides)
+        kwargs = {"streaming_launch": self._streaming_launch} if self._streaming_launch is not None else {}
+        worker = _ProcessWorker(
+            self._service, profile, audio_wav, request_id, live_transcript, self._voice_model_overrides, **kwargs,
+        )
         self._process_worker = worker
         worker.completed.connect(self._on_request_completed)
         worker.failed.connect(self._on_request_failed)
@@ -967,16 +1110,79 @@ class VoiceRequestController(QObject):
 
     @Slot(str)
     def _on_live_partial(self, text: str) -> None:
-        if self.sender() is not self._live_worker:
+        if self.sender() is not self._live_worker or not text.strip():
             return
-        if self._review_voice:
-            self._review_partial = text
+        self._review_partial = text
+        if self._capture_worker is not None and self._state is InteractionState.LISTENING:
+            update_endpoint = getattr(self._capture_worker, "set_live_transcript", None)
+            if callable(update_endpoint):
+                update_endpoint(text)
         if self._floating_voice and self._state in (InteractionState.LISTENING, InteractionState.PROCESSING):
             self._quick_input.set_voice_transcript(text)
-        elif self._state is InteractionState.LISTENING:
+        elif self._review_voice or self._state is InteractionState.LISTENING:
             self._response_window.set_voice_transcript(text)
         elif not self._review_voice and self._active_request_id and self._state is InteractionState.PROCESSING:
             self._response_window.update_live_voice_transcript(self._active_request_id, text)
+        if self._state is InteractionState.LISTENING and not self._finishing_recording:
+            if not self._spoken_pointer_captured and is_pointer_question(text):
+                capture = getattr(type(self._service), "capture_spoken_pointer_target", None)
+                if callable(capture):
+                    self._spoken_pointer_captured = True
+                    self._spoken_pointer_target = capture(self._service)
+            self._consider_streaming_launch(text)
+
+    def _consider_streaming_launch(self, text: str) -> None:
+        self._launch_timer.stop()
+        self._launch_candidate = None
+        capture = self._capture_worker
+        if capture is None:
+            return
+        if self._streaming_launch is not None or self._selected_region is not None:
+            return
+        if self._review_voice and not self._dictation_editor().can_send_dictation():
+            return
+        resolve = getattr(type(self._service), "resolve_streaming_launch", None)
+        if callable(resolve) and (candidate := resolve(self._service, text)) is not None:
+            self._launch_candidate = candidate
+            if candidate[2]:
+                self._commit_streaming_launch()
+            else:
+                self._launch_timer.start()
+
+    def _commit_stable_launch(self) -> None:
+        if self._state is not InteractionState.LISTENING or self._finishing_recording:
+            return
+        if getattr(self._capture_worker, "speech_active", False) is True:
+            self._launch_timer.start()
+            return
+        self._commit_streaming_launch()
+
+    def _commit_streaming_launch(self) -> None:
+        if (
+            self._state is not InteractionState.LISTENING or self._finishing_recording
+            or self._selected_region is not None or self._streaming_launch is not None
+            or self._launch_candidate is None or self._active_profile is None or not self._active_request_id
+            or (self._review_voice and not self._dictation_editor().can_send_dictation())
+        ):
+            return
+        prefix, command, _has_continuation = self._launch_candidate
+        profile, request_id = self._active_profile, self._active_request_id
+        result = Future()
+        self._streaming_launch = (prefix, result)
+        self._launch_job = result
+        self._launch_cancel = request_cancel = Event()
+        self._response_window.begin_activity(request_id)
+
+        def execute() -> None:
+            try:
+                def cancelled():
+                    return request_cancel.is_set() or bool(self._cancel_event and self._cancel_event.is_set())
+
+                result.set_result(self._service.start_streaming_launch(profile, request_id, command, cancelled))
+            except Exception as exc:
+                result.set_exception(exc)
+
+        Thread(target=execute, name="munshi-streaming-launch", daemon=True).start()
 
     @Slot(object)
     def _on_live_usage(self, usage) -> None:
@@ -1000,9 +1206,13 @@ class VoiceRequestController(QObject):
             self._show_processing_cancelled()
         elif self._pending_live_audio is not None:
             profile, audio_wav, request_id = self._pending_live_audio
+            if not self._review_voice and self._handle_voice_control(text):
+                self._response_window.discard_live_voice(request_id)
+                self._finish_cycle()
+                return
             if self._review_voice:
                 if text.strip() or not self._capture_detected_speech:
-                    self._finish_voice_review(text or self._review_partial)
+                    self._finish_voice_review(text)
                 else:
                     self._start_review_transcription(profile, audio_wav)
                 return
@@ -1073,16 +1283,29 @@ class VoiceRequestController(QObject):
             },
         )
         self._record_diagnostic("request_completed")
-        self._response_window.show_answer(answer)
+        window = self._response_window
+        floating_reply = self._floating_text_running or (
+            answer.input_mode == "voice" and (
+                self._voice_shortcut_from_tray or not window.isVisible() or window.isMinimized()
+            )
+        )
+        self._response_window.show_answer(answer, present=not floating_reply)
         if answer.screen_answer_style is not None and not answer.failure_stage:
-            self.screen_answer_requested.emit(answer.answer, answer.screen_answer_style)
-        if answer.needs_clarification:
+            self.screen_answer_requested.emit(answer.answer, answer.screen_answer_style, window.current_reply_location())
+        elif floating_reply:
+            self.floating_reply_requested.emit(translate(answer.answer), window.current_reply_location())
+        if answer.needs_clarification and not floating_reply:
             self.clarification_requested.emit(answer.answer)
+        if not answer.failure_stage:
+            self.reply_received.emit(translate(answer.answer))
         self._finish_cycle()
 
     def _on_no_speech(self) -> None:
         if self._live_worker is not None:
             self._live_worker.cancel()
+        if self._review_voice and self._review_partial.strip():
+            composer = self._quick_input if self._floating_voice else self._response_window
+            composer.finish_voice_transcript(self._review_partial)
         self._response_window.discard_live_voice(self._active_request_id)
         self._response_window.dismiss_voice_capture()
         self._record_diagnostic("no_speech_detected")
@@ -1181,7 +1404,16 @@ class VoiceRequestController(QObject):
                 self._queued_text_requests.append((uuid4().hex, text))
             if remaining_steering and not (self._cancel_event and self._cancel_event.is_set()):
                 self._auto_run_queue = True
+        self._wake_audio = b""
         self._floating_text_running = False
+        self._spoken_request = None
+        self._voice_endpoint = None
+        self._review_send_pending = False
+        self._streaming_launch = None
+        self._launch_candidate = None
+        self._spoken_pointer_captured = False
+        self._spoken_pointer_target = None
+        self._launch_timer.stop()
         floating = self._floating_voice
         self._floating_voice = False
         if floating:
@@ -1194,9 +1426,13 @@ class VoiceRequestController(QObject):
 
     def _return_to_idle(self) -> None:
         if self._state is InteractionState.COOLDOWN:
-            if self._process_worker is not None and self._process_worker.isRunning():
+            if (
+                (self._process_worker is not None and self._process_worker.isRunning())
+                or (self._launch_job is not None and not self._launch_job.done())
+            ):
                 QTimer.singleShot(100, self._return_to_idle)
                 return
+            self._launch_job = None
             self._state = InteractionState.IDLE
             self._settings_window.set_text_request_enabled(True)
             self._sync_request_ui()

@@ -42,6 +42,7 @@ from desktop_agent.application.usage_context import (
     request_id_context,
 )
 from desktop_agent.application.window_tool_session import window_tool_session
+from desktop_agent.domain.sensitive_text import redact_payload
 from desktop_agent.domain.conditional_plan import (
     OCR_DECISION_TOOLS,
     PLAN_TERMINALS,
@@ -817,6 +818,13 @@ class LangChainActionPlanner:
             )
         else:
             messages.insert(0, ("system", _MODEL_LANGUAGE_POLICY + "\n\n" + CSV_EVIDENCE_POLICY))
+        for index, message in enumerate(messages):
+            if isinstance(message, tuple):
+                messages[index] = redact_payload(message)
+            else:
+                content = redact_payload(message.content)
+                if content != message.content:
+                    messages[index] = message.model_copy(update={"content": content})
         exchange_request = self._serialize_messages(messages)
         image_count = sum(
             1

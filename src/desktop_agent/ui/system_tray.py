@@ -3,7 +3,7 @@
 from PySide6.QtCore import QObject, QTimer
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
-from desktop_agent.i18n import translate
+from desktop_agent.i18n import PRODUCT_NAME, translate
 from desktop_agent.ui.wordmark import application_icon
 
 
@@ -16,8 +16,7 @@ class MunshiSystemTray(QObject):
         self._window = window
         self._gesture_provider = gesture_provider or (lambda: "double-left-ctrl")
         self.icon = QSystemTrayIcon(application_icon(), self)
-        # Windows owns tray icon tooltips and cannot render Munshi's custom style.
-        self.icon.setToolTip("")
+        self.icon.setToolTip(PRODUCT_NAME)
         self.menu = QMenu(window)
         self.open_action = self.menu.addAction(translate("Open Munshi"))
         self.open_action.triggered.connect(window.restore_from_tray)

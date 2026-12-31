@@ -46,6 +46,7 @@ from PySide6.QtGui import (
     QPalette,
     QPixmap,
     QTextCursor,
+    QTextDocumentFragment,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -108,6 +109,7 @@ from desktop_agent.ui.settings_controls import (
     _paint_control_surface,
     _paint_lucide,
 )
+from desktop_agent.ui.reply_text import markdown_document
 from desktop_agent.ui.send_button import SendButton
 from desktop_agent.ui.sidebar_mascot import SidebarBrand
 from desktop_agent.ui.sidebar_metrics import sidebar_item_height
@@ -150,9 +152,15 @@ class _SelectableLabel(QLabel):
         )
         self.setCursor(Qt.CursorShape.IBeamCursor)
 
+    def _select_all(self):
+        text = self.text()
+        if self.textFormat() == Qt.TextFormat.RichText:
+            text = QTextDocumentFragment.fromHtml(text).toPlainText()
+        self.setSelection(0, len(text.encode("utf-16-le")) // 2)
+
     def keyPressEvent(self, event):
         if event.matches(QKeySequence.StandardKey.SelectAll):
-            self.setSelection(0, len(self.text().encode("utf-16-le")) // 2)
+            self._select_all()
             event.accept()
             return
         super().keyPressEvent(event)
@@ -166,7 +174,7 @@ class _SelectableLabel(QLabel):
         if action is copy:
             QApplication.clipboard().setText(self.selectedText())
         elif action is select_all:
-            self.setSelection(0, len(self.text().encode("utf-16-le")) // 2)
+            self._select_all()
 
 
 class _MessageBubble(_SelectableLabel):
@@ -612,31 +620,10 @@ class _ComposerInput(DictationInput):
     submitted = Signal()
 
     def __init__(self) -> None:
-        super().__init__()
+        super().__init__(placeholder="Ask Munshi to help with a task...")
         self.document().setDocumentMargin(0)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._transcribing = False
-
-    def set_transcribing(self, transcribing: bool) -> None:
-        self._transcribing = transcribing
-        self._refresh_placeholder(focused=self.hasFocus())
-
-    def _refresh_placeholder(self, *, focused: bool) -> None:
-        if self._transcribing:
-            # The native placeholder shares the caret's text origin.
-            text = "" if focused else translate("Transcribing…")
-        else:
-            text = translate("Ask Munshi to help with a task...")
-        self.setPlaceholderText(text)
-
-    def focusInEvent(self, event) -> None:
-        super().focusInEvent(event)
-        self._refresh_placeholder(focused=True)
-
-    def focusOutEvent(self, event) -> None:
-        super().focusOutEvent(event)
-        self._refresh_placeholder(focused=False)
 
     def configure_text_viewport(self) -> None:
         self.setViewportMargins(8, 4, 8, 2)
@@ -1345,10 +1332,12 @@ class _TooltipController(QObject):
             bounds.left(),
             min(anchor.x() - self.popup.width() // 2, bounds.right() - self.popup.width() + 1),
         )
-        y = anchor.y() - self.popup.height() - 7
-        if y < bounds.top():
-            y = anchor.y() + target.height() + 7
-        self.popup.move(x, y)
+        above = anchor.y() - self.popup.height() - 7
+        below = anchor.y() + target.height() + 7
+        below_fits = below + self.popup.height() <= bounds.bottom() + 1
+        prefer_below = target.property("munshiTooltipBelow")
+        y = below if (prefer_below and below_fits) or above < bounds.top() else above
+        self.popup.move(x, max(bounds.top(), min(y, bounds.bottom() + 1 - self.popup.height())))
         self.popup.show()
         self.popup.raise_()
 
@@ -3210,8 +3199,8 @@ class ResponseWindow(QDialog):
             self._refresh_wordmark()
         return result
 
-    def show_answer(self, result: VoiceAnswer) -> None:
-        """Update the response window and show it without blocking the app loop."""
+    def show_answer(self, result: VoiceAnswer, *, present: bool = True) -> None:
+        """Update the conversation and optionally bring its window forward."""
         self._apply_appearance()
         settings_open = self._settings_page is not None and self._page_stack.currentWidget() is self._settings_page
         self.setWindowTitle(PRODUCT_NAME)
@@ -3222,7 +3211,7 @@ class ResponseWindow(QDialog):
         )
         self.transcript_label.setText(f"{request_label}: {result.transcript}")
         self.transcript_label.show()
-        self.answer_text.setPlainText(translate(result.answer))
+        self.answer_text.setPlainText(markdown_document(translate(result.answer)).toPlainText())
         if self._conversation_history is not None:
             if self._refresh_conversations() and not result.history_error:
                 self._display_current_conversation()
@@ -3241,14 +3230,52 @@ class ResponseWindow(QDialog):
             if result.needs_clarification and result.clarification_options:
                 self._add_clarification_options(self._latest_assistant_message, result.clarification_options)
         self._set_diagnostics_directory(result.diagnostics_directory)
-        if settings_open:
-            return
-        if self._hidden_to_tray:
+        if not present or settings_open or self._hidden_to_tray:
             return
         self.show()
         self.workspace_presented.emit()
         self.raise_()
         self.activateWindow()
+
+    def current_reply_location(self):
+        if self._latest_assistant_message is not None:
+            return self._activity_conversation(), self._latest_assistant_message.property("messageIndex")
+        return None
+
+    def open_overlay_reply(self, location) -> bool:
+        conversation, index = location
+        if conversation != self._activity_conversation() and self._conversation_history is not None:
+            if self._busy_guard():
+                self.restore_from_tray()
+                self.show_notice(
+                    "Request in progress",
+                    "Wait for the current request to finish before switching conversations.",
+                )
+                return False
+            try:
+                if not self._conversation_history.select(conversation):
+                    return False
+            except HistoryStorageError:
+                self.restore_from_tray()
+                self.show_notice("Conversation history", "Could not open this conversation.")
+                return False
+            self._refresh_conversations()
+            self._display_current_conversation()
+
+        self.show_workspace()
+        if self.isHidden() or self.isMinimized():
+            self.restore_from_tray()
+        else:
+            self.raise_()
+            self.activateWindow()
+        self.workspace_presented.emit()
+        for row_index in range(self.message_layout.count()):
+            row = self.message_layout.itemAt(row_index).widget()
+            if row is not None and row.property("assistantMessageIndex") == index:
+                self._follow_latest = False
+                QTimer.singleShot(0, row, lambda: self.message_scroll.ensureWidgetVisible(row, 0, SPACING.related))
+                return True
+        return False
 
     def _add_clarification_options(self, response, options) -> None:
         choices = QWidget(response)
@@ -4095,25 +4122,38 @@ class ResponseWindow(QDialog):
             foreground = feature_color("user_message_text", self._dark)
             if voice_record is not None:
                 label = _VoiceMessageBubble(content, voice_record["voice_waveform"], background, foreground)
+            elif role == "user":
+                label = _MessageBubble(content, background)
+                label.setObjectName("userMessage")
             else:
-                label = _MessageBubble(content, background) if role == "user" else _SelectableLabel(content)
-                label.setObjectName("userMessage" if role == "user" else "assistantMessage")
+                label = _SelectableLabel()
+                label.setObjectName("assistantMessage")
+                reply = markdown_document(content, label.font(), link_color=feature_color("link", self._dark))
+                label.setTextFormat(Qt.TextFormat.RichText)
+                label.setText(reply.toHtml())
+                label.setOpenExternalLinks(True)
+                label.setTextInteractionFlags(
+                    label.textInteractionFlags()
+                    | Qt.TextInteractionFlag.LinksAccessibleByMouse
+                    | Qt.TextInteractionFlag.LinksAccessibleByKeyboard
+                )
             if role == "user" and voice_record is None:
                 label.setStyleSheet(
                     f"background: transparent; color: {foreground}; padding: {WINDOW.user_message_vertical}px {WINDOW.user_message_horizontal}px;"
                 )
             if isinstance(label, QLabel):
-                label.setTextFormat(Qt.TextFormat.PlainText)
                 label.setWordWrap(True)
             if role != "user":
                 label.setMaximumWidth(
-                    min(680, max(150, self.fontMetrics().horizontalAdvance(content) + 40))
+                    min(680, max(150, self.fontMetrics().horizontalAdvance(reply.toPlainText()) + 40))
                 )
             if role == "user":
                 row_layout.addWidget(_UserMessage(self, label, content, timestamp))
             else:
                 response = _AssistantMessage(label, self._dark, timestamp)
                 self._latest_assistant_message = response
+                response.setProperty("messageIndex", index)
+                row.setProperty("assistantMessageIndex", index)
                 response._diagnostics_record = matched_record if matched_record is not None else {}
                 if timestamp and index > 0 and messages[index - 1][0] == "user":
                     response._diagnostics_record.setdefault("lookup", (messages[index - 1][1], content, timestamp))
