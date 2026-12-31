@@ -342,7 +342,7 @@ class VoiceRequestService:
             if not voice_key:
                 raise VoiceRequestError(f"Save an {voice_provider.display_name} API key in Settings first.")
 
-        transcriber = None if local_text else self._transcribers[voice_provider]
+        transcriber = self._transcribers[voice_provider] if audio_wav is not None and live_transcript is None else None
         transcription_model = profile.transcription_model
         if live_transcript is not None:
             class CompletedLiveTranscriber:

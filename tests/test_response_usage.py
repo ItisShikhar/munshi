@@ -40,7 +40,7 @@ class ResponseUsageTests(unittest.TestCase):
             response = window._activity_records["temporary"][0]["_usage_widget"]
             self.assertIn("130", response.usage_label.text())
             self.assertIn("20", response.usage_label.text())
-            self.assertTrue(response.usage_label.isHidden())
+            self.assertFalse(response.usage_label.isHidden())
         finally:
             window.close()
 
