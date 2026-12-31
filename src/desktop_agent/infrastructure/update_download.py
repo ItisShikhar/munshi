@@ -12,6 +12,7 @@ from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from desktop_agent.infrastructure.release_signing import MAX_MANIFEST_BYTES, verify_manifest_envelope
 from desktop_agent.product_metadata import REPOSITORY_URL
 
 _REPOSITORY = urlsplit(REPOSITORY_URL).path.strip("/")
@@ -40,6 +41,7 @@ class Release:
     url: str
     size: int
     sha256: str
+    signed_manifest: str | None = None
 
 
 def _allowed_url(url: str) -> bool:
@@ -127,13 +129,28 @@ finally { $sha.Dispose() }
         raise UpdateError("Installer signature is invalid or belongs to a different publisher")
 
 
-def verify_installer(path: Path, release: Release, pin: str, *, verify_signature=verify_authenticode):
+def verify_installer(path: Path, release: Release, pin: str | bytes, *, verify_signature=verify_authenticode):
+    if isinstance(pin, bytes):
+        try:
+            manifest = verify_manifest_envelope(release.signed_manifest, pin)
+        except ValueError as exc:
+            raise UpdateError("Could not authenticate the installer manifest") from exc
+        tag = f"v{release.version}"
+        base_name = f"Munshi-Setup-{release.version}-win-x64"
+        expected_url = f"https://github.com/{_REPOSITORY}/releases/download/{tag}/{release.name}"
+        entry = {"name": release.name, "size": release.size, "sha256": release.sha256}
+        entries = manifest.get("installers")
+        if (manifest.get("tag") != tag or release.url != expected_url
+                or release.name not in {base_name + ".exe", base_name + "-slim.exe"}
+                or not isinstance(entries, list) or entry not in entries):
+            raise UpdateError("The signed manifest does not authorize this installer")
     if path.stat().st_size != release.size:
         raise UpdateError("Installer size does not match the release")
     with path.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != release.sha256:
             raise UpdateError("Installer digest does not match the release")
-    verify_signature(path, pin)
+    if isinstance(pin, str):
+        verify_signature(path, pin)
 
 
 def _remember_release(directory: Path, release: Release) -> None:
@@ -145,12 +162,12 @@ def _remember_release(directory: Path, release: Release) -> None:
         temp.unlink(missing_ok=True)
 
 
-def cached_installer(current: str, directory: Path, pin: str, *, verify=verify_installer):
+def cached_installer(current: str, directory: Path, pin: str | bytes, *, verify=verify_installer):
     """Recover a ready installer while offline, verifying the bytes and signer again."""
     try:
         manifest = directory / "ready.json"
         with manifest.open("rb") as stream:
-            candidate = Release(**json.loads(stream.read(4096)))
+            candidate = Release(**json.loads(stream.read(2 * MAX_MANIFEST_BYTES + 4096)))
         expected_name = f"Munshi-Setup-{candidate.version}-win-x64.exe"
         names = {expected_name, expected_name.removesuffix(".exe") + "-slim.exe"}
         if (version_key(candidate.version) <= version_key(current) or candidate.name not in names
@@ -169,7 +186,7 @@ def cached_installer(current: str, directory: Path, pin: str, *, verify=verify_i
         return None
 
 
-def download_installer(release: Release, directory: Path, pin: str, *,
+def download_installer(release: Release, directory: Path, pin: str | bytes, *,
                        open_url=_open, verify_signature=verify_authenticode, cancelled=lambda: False) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / release.name

@@ -5,6 +5,7 @@ param(
     [string]$OutputDirectory = 'dist\windows-installer',
     [switch]$PayloadOnly,
     [string]$SigningCertificateThumbprint,
+    [string]$ReleaseKeyFile,
     [string]$SignTool = 'signtool.exe',
     [switch]$ModelOnly,
     [int]$ModelSequence = 0,
@@ -21,9 +22,28 @@ function Invoke-BuildTool {
     }
 }
 
+function Publish-ModelManifest {
+    param([string]$Python, [string]$WorkDirectory, [string]$Output, [string]$Tag, [switch]$ModelOnly)
+    $manifestArgs = @('scripts/build_model_packs.py', 'manifest', $WorkDirectory, '--output', $Output, '--tag', $Tag)
+    if ($ModelOnly) { $manifestArgs += '--model-only' }
+    if ($ReleaseKeyFile) {
+        Invoke-BuildTool $Python ($manifestArgs + @('--release-key', $ReleaseKeyFile))
+        Write-Output (Join-Path $Output 'munshi_release_manifest.json')
+        return
+    }
+    Invoke-BuildTool $Python $manifestArgs
+    $manifest = Join-Path $Output 'munshi_release_manifest.ps1'
+    Set-AuthenticodeSignature -FilePath $manifest -Certificate $certificate -HashAlgorithm SHA256 -TimestampServer 'http://timestamp.digicert.com' | Out-Null
+    if ((Get-AuthenticodeSignature -FilePath $manifest).Status -ne 'Valid') {
+        throw 'The release manifest signature failed verification.'
+    }
+    Write-Output $manifest
+}
+
 Push-Location (Split-Path -Parent $PSScriptRoot)
 $previousStandard = $env:MUNSHI_BUILD_STANDARD
 $previousUpdateSigner = $env:MUNSHI_UPDATE_SIGNER_FILE
+$previousReleasePublicKey = $env:MUNSHI_RELEASE_PUBLIC_KEY_FILE
 $previousModelRequirements = $env:MUNSHI_MODEL_REQUIREMENTS
 $previousFullSetupScratch = $env:MUNSHI_FULL_SETUP_SCRATCH
 $work = $null
@@ -59,7 +79,18 @@ try {
     New-Item -ItemType Directory -Path $work | Out-Null
     Write-Output "Build scratch: $work"
     Remove-Item Env:MUNSHI_UPDATE_SIGNER_FILE -ErrorAction SilentlyContinue
-    if ($SigningCertificateThumbprint) {
+    Remove-Item Env:MUNSHI_RELEASE_PUBLIC_KEY_FILE -ErrorAction SilentlyContinue
+    if ($SigningCertificateThumbprint -and $ReleaseKeyFile) {
+        throw 'Select either Authenticode or the separate release manifest key.'
+    }
+    if ($ReleaseKeyFile) {
+        $ReleaseKeyFile = (Resolve-Path -LiteralPath $ReleaseKeyFile).Path
+        $publicKey = Invoke-BuildTool $Python @('scripts/release_key.py', 'public', $ReleaseKeyFile)
+        if ($publicKey -notmatch '^[0-9a-f]{64}$') { throw 'Invalid release public key.' }
+        $env:MUNSHI_RELEASE_PUBLIC_KEY_FILE = Join-Path $work 'release_public_key_ed25519.txt'
+        Set-Content -LiteralPath $env:MUNSHI_RELEASE_PUBLIC_KEY_FILE -Value $publicKey -Encoding Ascii
+        Write-Output 'Installers are unsigned. Updates use the signed release manifest.'
+    } elseif ($SigningCertificateThumbprint) {
         if ($SigningCertificateThumbprint -notmatch '^[0-9a-fA-F]{40}$') {
             throw 'Pass the Windows certificate store thumbprint of the code-signing certificate.'
         }
@@ -78,8 +109,8 @@ try {
         Write-Warning 'Unsigned build: background updates are disabled for this installer.'
     }
     if (-not $PayloadOnly) {
-        if ($ModelOnly -and (-not $SigningCertificateThumbprint -or $ModelSequence -lt 1)) {
-            throw 'Model-only releases need a code-signing certificate and a positive model sequence.'
+        if ($ModelOnly -and ((-not $SigningCertificateThumbprint -and -not $ReleaseKeyFile) -or $ModelSequence -lt 1)) {
+            throw 'Model-only releases need a release signing key or certificate and a positive model sequence.'
         }
         Invoke-BuildTool $Python (@('scripts/build_model_packs.py', 'packs', $work,
             '--version', $version, '--sequence', $ModelSequence, '--retire') + $RetireModel)
@@ -87,14 +118,7 @@ try {
     }
     if ($ModelOnly) {
         Copy-Item -Path (Join-Path $work 'model_packs\*.zip') -Destination $output -Force
-        Invoke-BuildTool $Python @('scripts/build_model_packs.py', 'manifest', $work,
-            '--output', $output, '--tag', "v$version-models.$ModelSequence", '--model-only')
-        $manifest = Join-Path $output 'munshi_release_manifest.ps1'
-        Set-AuthenticodeSignature -FilePath $manifest -Certificate $certificate -HashAlgorithm SHA256 -TimestampServer 'http://timestamp.digicert.com' | Out-Null
-        if ((Get-AuthenticodeSignature -FilePath $manifest).Status -ne 'Valid') {
-            throw 'The release manifest signature failed verification.'
-        }
-        Write-Output $manifest
+        Publish-ModelManifest $Python $work $output "v$version-models.$ModelSequence" -ModelOnly
         return
     }
     $bundleRoot = Join-Path $work 'payload'
@@ -188,15 +212,8 @@ VSVersionInfo(
         '--version', $version, '--sequence', $ModelSequence, '--retire') + $RetireModel)
     Move-Item -Path (Join-Path $work 'model_packs\*.zip') -Destination $output -Force
 
-    if ($SigningCertificateThumbprint) {
-        Invoke-BuildTool $Python @('scripts/build_model_packs.py', 'manifest', $work,
-            '--output', $output, '--tag', "v$version")
-        $manifest = Join-Path $output 'munshi_release_manifest.ps1'
-        Set-AuthenticodeSignature -FilePath $manifest -Certificate $certificate -HashAlgorithm SHA256 -TimestampServer 'http://timestamp.digicert.com' | Out-Null
-        if ((Get-AuthenticodeSignature -FilePath $manifest).Status -ne 'Valid') {
-            throw 'The release manifest signature failed verification.'
-        }
-        Write-Output $manifest
+    if ($SigningCertificateThumbprint -or $ReleaseKeyFile) {
+        Publish-ModelManifest $Python $work $output "v$version"
     }
 } finally {
     if ($work -and -not $PayloadOnly -and (Test-Path -LiteralPath $work)) {
@@ -209,6 +226,7 @@ VSVersionInfo(
     }
     $env:MUNSHI_BUILD_STANDARD = $previousStandard
     $env:MUNSHI_UPDATE_SIGNER_FILE = $previousUpdateSigner
+    $env:MUNSHI_RELEASE_PUBLIC_KEY_FILE = $previousReleasePublicKey
     $env:MUNSHI_MODEL_REQUIREMENTS = $previousModelRequirements
     $env:MUNSHI_FULL_SETUP_SCRATCH = $previousFullSetupScratch
     Pop-Location

@@ -1,7 +1,7 @@
 """Discover signed app and model releases and stage only the required changes."""
 
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -13,7 +13,11 @@ from desktop_agent.infrastructure.update_download import (
     legacy_release, verify_installer, version_key,
 )
 
-_MANIFEST = "munshi_release_manifest.ps1"
+from desktop_agent.infrastructure.release_signing import (
+    MANIFEST_NAME, MAX_MANIFEST_BYTES, verify_manifest_envelope,
+)
+
+_LEGACY_MANIFEST = "munshi_release_manifest.ps1"
 
 
 @dataclass(frozen=True)
@@ -114,13 +118,23 @@ def _discover(current, pin, cache, url, open_url, verify):
         if not body or body.get("draft") or body.get("prerelease") or body.get("tag_name") != f"v{version}":
             raise UpdateError("The app release required by the model update is unavailable")
         tag, marker = body["tag_name"], ""
-    if not any(asset.get("name") == _MANIFEST for asset in body.get("assets", [])):
-        if marker:
-            raise UpdateError("Model release is missing its signed manifest")
-        return legacy_release(body, current)
-    manifest = _asset(body, version, _MANIFEST, 128 * 1024)
-    data = _download(manifest, cache, ".ps1", open_url, lambda: False,
-                     lambda path: _manifest(path, manifest, pin, verify))
+    envelope = None
+    if isinstance(pin, bytes):
+        manifest = _asset(body, version, MANIFEST_NAME, MAX_MANIFEST_BYTES)
+        try:
+            envelope = _download(manifest, cache, ".json", open_url, lambda: False,
+                                 lambda path: path.read_text(encoding="utf-8"))
+            data = verify_manifest_envelope(envelope, pin)
+        except (UnicodeError, ValueError) as exc:
+            raise UpdateError("Could not authenticate the release manifest") from exc
+    else:
+        if not any(asset.get("name") == _LEGACY_MANIFEST for asset in body.get("assets", [])):
+            if marker:
+                raise UpdateError("Model release is missing its signed manifest")
+            return legacy_release(body, current)
+        manifest = _asset(body, version, _LEGACY_MANIFEST, MAX_MANIFEST_BYTES)
+        data = _download(manifest, cache, ".ps1", open_url, lambda: False,
+                         lambda path: _manifest(path, manifest, pin, verify))
     if data.get("schema") != 1 or data.get("tag") != tag:
         raise UpdateError("The signed manifest does not match the release")
     plan = ModelPlan.parse(data["models"])
@@ -141,7 +155,7 @@ def _discover(current, pin, cache, url, open_url, verify):
         asset = _asset(body, version, name, _MAX_INSTALLER_SIZE)
         if {"name": name, "size": asset.size, "sha256": asset.sha256} not in entries:
             raise UpdateError("The installer does not match the signed manifest")
-        installers.append(asset)
+        installers.append(replace(asset, signed_manifest=envelope))
     return ReleaseOffer(plan, *(installers or [None, None]), packs)
 
 

@@ -16,6 +16,7 @@ from desktop_agent.infrastructure.model_packs import (
 from desktop_agent.infrastructure.model_releases import (
     ReleaseOffer, discover_compatible_offer, discover_offer, stage_offer, stage_pack,
 )
+from desktop_agent.infrastructure.release_signing import trusted_public_key
 from desktop_agent.infrastructure.update_download import (
     cached_installer, download_installer, latest_release, trusted_certificate, verify_installer,
 )
@@ -35,7 +36,12 @@ class UpdateController(QObject):
         from desktop_agent.infrastructure.windows_installation import existing_installation
 
         version, location = existing_installation()
-        pin = trusted_certificate(Path(__file__).parents[1] / "update_signer_sha256.txt")
+        package = Path(__file__).parents[1]
+        public_key_file = package / "release_public_key_ed25519.txt"
+        pin = (
+            trusted_public_key(public_key_file) if public_key_file.exists()
+            else trusted_certificate(package / "update_signer_sha256.txt")
+        )
         if not version or not location or not pin:
             return None
         if (location / "Munshi.exe").resolve() != Path(sys.executable).resolve():

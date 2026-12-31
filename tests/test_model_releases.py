@@ -1,19 +1,24 @@
 """Mock signed releases and model-store transactions."""
 
 import base64
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import hashlib
 import io
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from unittest.mock import patch
 from zipfile import ZipFile
 
 from desktop_agent.infrastructure.model_packs import MODEL_FILES, ModelPack, ModelPlan, ModelStore
 from desktop_agent.infrastructure.model_releases import discover_offer, stage_offer, stage_pack
-from desktop_agent.infrastructure.update_download import _REPOSITORY, UpdateError, verify_installer
+from desktop_agent.infrastructure.release_signing import MANIFEST_NAME, SIGNING_CONTEXT
+from desktop_agent.infrastructure.update_download import (
+    _REPOSITORY, UpdateError, cached_installer, download_installer, verify_installer,
+)
 
 
 def sha(data):
@@ -49,7 +54,7 @@ class ModelReleaseTests(unittest.TestCase):
             archive.write_bytes(data)
             self.store.stage(archive, pack)
 
-    def mock_release(self, plan, packs, *, model_only=False):
+    def mock_release(self, plan, packs, *, model_only=False, key=None):
         tag = f"v{plan.app_version}"
         if model_only:
             tag += f"-models.{plan.sequence}"
@@ -64,9 +69,17 @@ class ModelReleaseTests(unittest.TestCase):
         manifest = {"schema": 1, "tag": tag, "models": asdict(plan), "installers": [
             {"name": name, "size": len(data), "sha256": sha(data)} for name, data in installers.items()
         ]}
-        assets["munshi_release_manifest.ps1"] = (
-            b"# MUNSHI-RELEASE " + base64.b64encode(json.dumps(manifest).encode()) + b"\r\n"
-        )
+        payload = json.dumps(manifest).encode("utf-8")
+        if key is None:
+            assets["munshi_release_manifest.ps1"] = (
+                b"# MUNSHI-RELEASE " + base64.b64encode(payload) + b"\r\n"
+            )
+        else:
+            envelope = {
+                "payload": base64.b64encode(payload).decode("ascii"),
+                "signature": base64.b64encode(key.sign(SIGNING_CONTEXT + payload)).decode("ascii"),
+            }
+            assets[MANIFEST_NAME] = json.dumps(envelope).encode("ascii")
         self.release = {"tag_name": tag, "assets": [
             {"name": name, "state": "uploaded", "browser_download_url": prefix + name,
              "size": len(data), "digest": f"sha256:{sha(data)}"} for name, data in assets.items()
@@ -154,6 +167,78 @@ class ModelReleaseTests(unittest.TestCase):
         with self.assertRaises(UpdateError):
             self.offer(verify=reject)
         self.assertFalse(any(url.endswith(".zip") for url in self.urls))
+
+    def test_unsigned_installer_auto_downloads_and_launches_from_signed_mock_release(self):
+        from PySide6.QtWidgets import QPushButton, QWidget
+        from desktop_agent.ui.update_controller import UpdateController
+        from test_windows_updates import wait_until
+
+        self.install_old()
+        signing_key = Ed25519PrivateKey.generate()
+        public_key = signing_key.public_key().public_bytes_raw()
+        changed = make_pack("dekho", "3" * 16)
+        packs = [entry for entry in self.old_packs if entry[0].model_id != "dekho"] + [changed]
+        plan = ModelPlan("1.0.1", 0, tuple(pack for pack, _ in packs))
+        self.mock_release(plan, packs, key=signing_key)
+        window = QWidget()
+        window._title_bar = unittest.mock.Mock(update_button=QPushButton(window))
+        window._dark = True
+        launch = unittest.mock.Mock()
+        quit_app = unittest.mock.Mock()
+
+        def discover(current):
+            return discover_offer(current, public_key, self.cache, open_url=self.opened)
+
+        def download(release, cache, pin, *, cancelled):
+            return download_installer(release, cache, pin, open_url=self.opened, cancelled=cancelled)
+
+        def mock_stage(offer, store, cache, cancelled, **options):
+            with patch("desktop_agent.infrastructure.model_releases.stage_pack",
+                       side_effect=lambda offer, model_id, store, cache, cancelled: stage_pack(
+                           offer, model_id, store, cache, cancelled, open_url=self.opened)):
+                return stage_offer(offer, store, cache, cancelled, **options)
+
+        settings = unittest.mock.Mock(auto_download_updates=True)
+        controller = UpdateController(window, self.cache, "1.0.0", public_key, lambda: settings,
+                                      lambda: True, lambda: False, quit_app, discover=discover,
+                                      download=download, start_installer=launch,
+                                      model_store=self.store, model_plan=self.old)
+        try:
+            with patch("desktop_agent.ui.update_controller.stage_offer", side_effect=mock_stage):
+                controller.check()
+                wait_until(lambda: controller.path is not None)
+            self.assertIsNone(controller.dialog)
+            self.assertTrue(controller.path.name.endswith("-slim.exe"))
+            self.assertEqual([url for url in self.urls if url.endswith(".zip")],
+                             [url for url in self.assets if url.endswith(changed[0].name)])
+            self.assertEqual(cached_installer("1.0.0", self.cache, public_key)[1], controller.path)
+            controller.open_dialog()
+            controller.dialog.content.confirm.click()
+            wait_until(lambda: launch.called)
+            launch.assert_called_once_with([str(controller.path), "--update-from", "1.0.0"], cwd=self.cache)
+            quit_app.assert_called_once()
+        finally:
+            controller.stop()
+            if controller.dialog:
+                controller.dialog.close()
+            window.close()
+
+    def test_detached_manifest_rejects_wrong_key_and_unsigned_metadata(self):
+        signing_key = Ed25519PrivateKey.generate()
+        plan = ModelPlan("1.0.1", 0, self.old.packs)
+        self.mock_release(plan, self.old_packs, key=signing_key)
+        wrong_key = Ed25519PrivateKey.generate().public_key().public_bytes_raw()
+        public_key = signing_key.public_key().public_bytes_raw()
+        with self.assertRaises(UpdateError):
+            discover_offer("1.0.0", wrong_key, self.cache, open_url=self.opened)
+        offer = discover_offer("1.0.0", public_key, self.cache, open_url=self.opened)
+        forged = replace(offer.slim, sha256=sha(b"untrusted bytes"), size=len(b"untrusted bytes"))
+        with self.assertRaises(UpdateError):
+            download_installer(forged, self.cache, public_key, open_url=lambda _: io.BytesIO(b"untrusted bytes"))
+        self.assertIsNone(cached_installer("1.0.0", self.cache, public_key))
+        self.mock_release(plan, self.old_packs)
+        with self.assertRaises(UpdateError):
+            discover_offer("1.0.0", public_key, self.cache, open_url=self.opened)
 
     def test_unchanged_models_require_no_download(self):
         self.install_old()

@@ -62,6 +62,10 @@ update_pin = os.environ.get("MUNSHI_UPDATE_SIGNER_FILE")
 if not use_uiaccess and update_pin:
     assets.append((update_pin, "desktop_agent"))
 
+manifest_public_key = os.environ.get("MUNSHI_RELEASE_PUBLIC_KEY_FILE")
+if not use_uiaccess and manifest_public_key:
+    assets.append((manifest_public_key, "desktop_agent"))
+
 if not use_uiaccess:
     if model_requirements:
         assets.append((model_requirements, "desktop_agent"))

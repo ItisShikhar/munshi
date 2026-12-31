@@ -1,22 +1,32 @@
 # Windows update releases
 
-Munshi checks the stable GitHub release channel from signed Windows installations. The two installers share one app payload. The full installer includes all current model packs for offline installation. The slim installer reuses the verified model packs already staged on the machine.
+Munshi checks the stable GitHub release channel from installed Windows builds with a trusted release key. The full installer includes the current model packs. The slim installer reuses model packs already staged on the machine.
+
+The Windows installers can be unsigned. Munshi embeds the Ed25519 public release key and verifies the signed manifest. The manifest binds the release tag to both installers and every model archive by size and SHA-256. Munshi verifies cached downloads again before use.
+
+## Create the release key
+
+Create this key once and keep using it for releases served to the installed versions.
+
+```powershell
+$releaseKey = Join-Path $env:LOCALAPPDATA 'MunshiReleaseSigning\release-v1.dpapi'
+.\.venv\Scripts\python.exe scripts/release_key.py generate $releaseKey
+```
+
+The command prints the public key. Windows DPAPI protects the private key for the signing account. Keep the private key outside the repository and maintain a backup that preserves access to that Windows account. If the key is lost, users will need to install a build with a new trust key manually.
 
 ## Publish an app release
 
-1. Update the version in `pyproject.toml`. Create the matching GitHub tag, for example `v0.1.1`.
-2. Build with `scripts/build_windows_installer.ps1 -SigningCertificateThumbprint <thumbprint>`. The certificate must be trusted for Authenticode signing and accessible from the current user's certificate store. Use `-SignTool` or `-Iscc` if the tools are outside their default locations.
-3. In one stable GitHub release, upload `Munshi-Setup-<version>-win-x64.exe`, `Munshi-Setup-<version>-win-x64-slim.exe`, `munshi_release_manifest.ps1`, and the model archives referenced by that manifest. Publish when all assets are uploaded. The manifest is signed data and is never executed by Munshi.
-4. Test a clean offline install using the full installer and an upgrade from the previous signed release using the updater. Include a custom installation folder and a paused request queue.
-
-Munshi verifies the signer and release integrity before preparing an update. The updater stages new revisions of installed models and fetches a required pack if missing. It reuses matching local files and then downloads the slim installer. The current revisions stay available while the update is being prepared. Explicit model retirements apply after the new app or model plan is active. A previous revision can remain on disk until the pack is removed.
+1. Set the version in `pyproject.toml` and build with `.\scripts\build_windows_installer.ps1 -ReleaseKeyFile $releaseKey`. Pass `-Iscc` if the compiler is outside the default location.
+2. Upload both EXEs, `munshi_release_manifest.json`, the referenced model archives, and the checksums to the matching stable tag. Compare the uploaded asset hashes with the signed manifest before publishing.
+3. Test a clean offline install with the full installer and an upgrade from the previous release. Include a custom installation folder and a paused request queue.
 
 ## Publish models without rebuilding the app
 
-Build with `-ModelOnly -ModelSequence <positive integer> -SigningCertificateThumbprint <thumbprint>`. Keep the app version unchanged and increment the sequence for each model-only release of that version. Publish the signed manifest and its referenced archives under `v<app-version>-models.<sequence>`. Set it as the latest stable release. Treat the app release tag as the baseline for clients upgrading from an older app.
+Build with `-ModelOnly -ModelSequence <positive integer> -ReleaseKeyFile $releaseKey`. Keep the app version and raise the sequence for each model-only release of that version. Publish the signed manifest and all referenced archives under `v<app-version>-models.<sequence>`. Keep the base app release available for older clients.
 
-Include unchanged packs in the release assets using the identical generated archives. Their names are derived from their contents, so installed copies remain reusable. To retire an optional pack, pass its identifier in `-RetireModel`. Keep previous retirements listed until you intentionally reintroduce that model. Local intent is required. Dekho, UI-TAG and MobileNet can be removed individually.
+For an optional model retirement, pass its identifier in `-RetireModel`. Keep previous retirements listed until you intentionally reintroduce a model. Local intent is required. Dekho, UI-TAG and MobileNet can be installed or removed individually. Identical packs reuse their existing files.
 
-If automatic downloads are off, the user can select **Download** in the updater. **Restart to update** applies the staged models or starts the verified slim installer and reopens Munshi. Use **Settings > Models & providers > Local model packs** for individual downloads and removals. Restart Munshi after making an individual model change.
+Auto-download is on by default. If disabled, use **Download** in the update dialog. **Restart to update** applies the verified changes and reopens Munshi. Manage individual models under **Settings → Models & providers → Local model packs**.
 
-The first signed build with the updater must be installed manually. Plan certificate renewal before changing signers because installed builds trust the embedded publisher certificate.
+Legacy Authenticode builds can continue to use `-SigningCertificateThumbprint` and their signed PowerShell manifest. Builds with the Ed25519 key require the signed JSON manifest.
