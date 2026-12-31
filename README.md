@@ -13,7 +13,8 @@
   <a href="#privacy-and-docs">Documentation</a> |
   <a href="#get-started">Get Started</a> |
   <a href="https://github.com/ItisShikhar/munshi/releases">Releases</a> |
-  <a href="#what-you-can-do">Features</a>
+  <a href="#what-you-can-do">Features</a> |
+  <a href="TODO.md">Roadmap</a>
 </p>
 
 <p>
