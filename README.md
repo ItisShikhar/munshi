@@ -61,6 +61,10 @@ Ask what's on your screen, learn your way around an app, or have Munshi click an
 
 [Request graph](src/desktop_agent/agent/voice_graph.py) · [Tool registry and local plans](docs/tool-registry-and-local-plans.md) · [Retry defaults](src/desktop_agent/domain/default_settings.json)
 
+[![Munshi request flowchart](docs/diagrams/agent_request_flow.svg)](docs/diagrams/agent_request_flow.svg)
+
+[Editable Excalidraw source](docs/diagrams/agent_request_flow.excalidraw)
+
 ## Where Munshi stays
 
 - **System tray.** Closing the main window keeps Munshi in the tray. Use the tray icon to reopen the app or quit.

@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1338" height="1461" viewBox="0 0 1338 1461" role="img" aria-labelledby="title desc">
+<title id="title">How Munshi handles a request</title>
+<desc id="desc">Voice and text converge on a shared request graph. Desktop actions try UI Automation before OCR or UI-TAG and Dekho. The executor verifies results and either returns, retries with fresh evidence, or stops.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" markerWidth="8" markerHeight="8" refX="9" refY="5" orient="auto"><path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="#25252d" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect width="1338" height="1461" rx="20" fill="#fff"/>
+<path d="M430.00 144.00 L430.00 173.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M818.00 144.00 L818.00 173.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M430.00 251.00 L430.00 303.00 Q430.00 327.00 445.00 327.00 L475.00 327.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M818.00 251.00 L818.00 303.00 Q818.00 327.00 803.00 327.00 L773.00 327.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M624.00 366.00 L624.00 390.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M464.00 429.00 L343.00 429.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M190.00 468.00 L190.00 492.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M624.00 468.00 L624.00 492.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M464.00 531.00 L343.00 531.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M624.00 570.00 L479.00 594.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M479.00 672.00 L479.00 703.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M319.00 633.00 L271.00 633.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M479.00 781.00 L479.00 811.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M344.00 742.00 L299.33 742.00 Q277.00 742.00 277.00 766.00 L277.00 1041.00 Q277.00 1065.00 293.33 1065.00 L326.00 1065.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M479.00 889.00 L479.00 1026.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M614.00 850.00 L850.00 850.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M1010.00 889.00 L887.00 912.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M1010.00 889.00 L1133.00 912.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M887.00 990.00 L1010.00 1026.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M1133.00 990.00 L1010.00 1026.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M850.00 1065.00 L632.00 1065.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M1010.00 1104.00 L1010.00 1240.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M479.00 1104.00 L479.00 1133.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M479.00 1211.00 L479.00 1230.50" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M479.00 1327.50 L479.00 1358.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M675.00 1279.00 L819.00 1279.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M1201.00 1279.00 L1274.00 1279.00 Q1298.00 1279.00 1298.00 1255.00 L1298.00 657.00 Q1298.00 633.00 1274.00 633.00 L639.00 633.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M1010.00 1318.00 L1010.00 1358.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<path d="M479.00 1327.50 L588.57 1351.80 Q612.00 1357.00 635.27 1362.89 L746.73 1391.11 Q770.00 1397.00 790.33 1397.00 L831.00 1397.00" fill="none" stroke="#25252d" stroke-width="2" stroke-linecap="round" marker-end="url(#arrow)"/>
+<rect x="306.0" y="89.0" width="248" height="50" rx="14" fill="#f0ebff" stroke="#25252d" stroke-width="2"/>
+<rect x="694.0" y="89.0" width="248" height="50" rx="14" fill="#f0ebff" stroke="#25252d" stroke-width="2"/>
+<rect x="286.0" y="178.0" width="288" height="68" rx="14" fill="#f0ebff" stroke="#25252d" stroke-width="2"/>
+<rect x="653.0" y="178.0" width="330" height="68" rx="14" fill="#f0ebff" stroke="#25252d" stroke-width="2"/>
+<rect x="480.0" y="293.0" width="288" height="68" rx="14" fill="#f5f1ff" stroke="#25252d" stroke-width="2"/>
+<rect x="469.0" y="395.0" width="310" height="68" rx="14" fill="#f5f1ff" stroke="#25252d" stroke-width="2"/>
+<rect x="42.0" y="395.0" width="296" height="68" rx="14" fill="#f5f1ff" stroke="#25252d" stroke-width="2"/>
+<rect x="469.0" y="497.0" width="310" height="68" rx="14" fill="#f5f1ff" stroke="#25252d" stroke-width="2"/>
+<rect x="42.0" y="497.0" width="296" height="68" rx="14" fill="#f1f3f5" stroke="#25252d" stroke-width="2"/>
+<rect x="324.0" y="599.0" width="310" height="68" rx="14" fill="#f5f1ff" stroke="#25252d" stroke-width="2"/>
+<rect x="50.0" y="607.0" width="216" height="52" rx="14" fill="#f1f3f5" stroke="#25252d" stroke-width="2"/>
+<rect x="349.0" y="708.0" width="260" height="68" rx="14" fill="#e8f4ff" stroke="#25252d" stroke-width="2"/>
+<rect x="349.0" y="816.0" width="260" height="68" rx="14" fill="#e8f4ff" stroke="#25252d" stroke-width="2"/>
+<rect x="855.0" y="816.0" width="310" height="68" rx="14" fill="#fff1dc" stroke="#25252d" stroke-width="2"/>
+<rect x="797.0" y="917.0" width="180" height="68" rx="14" fill="#fff1dc" stroke="#25252d" stroke-width="2"/>
+<rect x="1019.0" y="917.0" width="228" height="68" rx="14" fill="#fff1dc" stroke="#25252d" stroke-width="2"/>
+<rect x="855.0" y="1031.0" width="310" height="68" rx="14" fill="#fff1dc" stroke="#25252d" stroke-width="2"/>
+<rect x="331.0" y="1031.0" width="296" height="68" rx="14" fill="#e8f4ff" stroke="#25252d" stroke-width="2"/>
+<rect x="331.0" y="1138.0" width="296" height="68" rx="14" fill="#f5f1ff" stroke="#25252d" stroke-width="2"/>
+<rect x="288.0" y="1235.5" width="382" height="87" rx="14" fill="#e7f6ed" stroke="#25252d" stroke-width="2"/>
+<rect x="369.0" y="1363.0" width="220" height="68" rx="14" fill="#f1f3f5" stroke="#25252d" stroke-width="2"/>
+<rect x="824.0" y="1245.0" width="372" height="68" rx="14" fill="#fff1dc" stroke="#25252d" stroke-width="2"/>
+<rect x="836.0" y="1363.0" width="348" height="68" rx="14" fill="#f1f3f5" stroke="#25252d" stroke-width="2"/>
+<text x="625" y="49.56" text-anchor="middle" font-family="Arial" font-size="34" font-weight="bold" fill="#25252d">How Munshi handles a request</text>
+<text x="430" y="120.8" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Voice</text>
+<text x="818" y="120.8" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Text</text>
+<text x="430" y="206.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Transcribe audio</text>
+<text x="430" y="231.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Endpoint or review draft</text>
+<text x="818" y="206.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Send from chat or floating bar</text>
+<text x="818" y="231.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Attach selected context</text>
+<text x="624" y="321.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Shared request graph</text>
+<text x="624" y="346.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Final text + context</text>
+<text x="624" y="423.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Local command match?</text>
+<text x="624" y="448.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Intent model + catalog / rules</text>
+<text x="190" y="423.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Run approved local action</text>
+<text x="190" y="448.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Open, switch, scroll</text>
+<text x="624" y="525.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Conversation router</text>
+<text x="624" y="550.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Reply, draw, or hand off</text>
+<text x="190" y="525.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Return reply</text>
+<text x="190" y="550.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Chat or on-screen answer</text>
+<text x="479" y="627.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Desktop planner</text>
+<text x="479" y="652.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Select tools + validate plan</text>
+<text x="158" y="639.8" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Ask for clarification</text>
+<text x="479" y="748.8" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Local UIA lookup</text>
+<text x="479" y="844.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Planner selects a control</text>
+<text x="479" y="869.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">from a compact UIA tree</text>
+<text x="1010" y="844.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Capture target window</text>
+<text x="1010" y="869.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">or reuse scoped snapshot</text>
+<text x="887" y="945.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Windows OCR</text>
+<text x="887" y="970.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Text + bounds</text>
+<text x="1133" y="945.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">UI-TAG detect + crop</text>
+<text x="1133" y="970.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Dekho classifies icons</text>
+<text x="1010" y="1059.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Compact screen map</text>
+<text x="1010" y="1084.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Visual planner can use pixels</text>
+<text x="479" y="1059.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Revalidate target + approval</text>
+<text x="479" y="1084.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Window, bounds, focus</text>
+<text x="479" y="1166.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Execute approved batch</text>
+<text x="479" y="1191.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Invoke, click, type, or guide</text>
+<text x="479" y="1260.8" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Verify requested outcome</text>
+<text x="479" y="1285.8" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">UIA recheck, OCR, or screenshot</text>
+<text x="479" y="1310.8" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Up to 4 extra post-action OCR checks</text>
+<text x="479" y="1403.8" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Return result</text>
+<text x="1010" y="1273.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Retry or replan within budget</text>
+<text x="1010" y="1298.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Refresh evidence, keep progress</text>
+<text x="1010" y="1391.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">Stop or ask for clarification</text>
+<text x="1010" y="1416.3" text-anchor="middle" font-family="Arial" font-size="20" font-weight="bold" fill="#25252d">If unresolved or input is uncertain</text>
+<text x="405" y="416.78" text-anchor="middle" font-family="Arial" font-size="17" font-weight="normal" fill="#25252d">Matched</text>
+<text x="696" y="485.78" text-anchor="middle" font-family="Arial" font-size="17" font-weight="normal" fill="#25252d">Needs model</text>
+<text x="405" y="518.78" text-anchor="middle" font-family="Arial" font-size="17" font-weight="normal" fill="#25252d">Reply / draw</text>
+<text x="657" y="589.78" text-anchor="middle" font-family="Arial" font-size="17" font-weight="normal" fill="#25252d">Desktop handoff</text>
+<text x="517" y="801.78" text-anchor="middle" font-family="Arial" font-size="17" font-weight="normal" fill="#25252d">Miss</text>
+<text x="210" y="900.78" text-anchor="middle" font-family="Arial" font-size="17" font-weight="normal" fill="#25252d">Local match</text>
+<text x="554" y="958.78" text-anchor="middle" font-family="Arial" font-size="17" font-weight="normal" fill="#25252d">Control found</text>
+<text x="727" y="836.78" text-anchor="middle" font-family="Arial" font-size="17" font-weight="normal" fill="#25252d">Insufficient UIA evidence</text>
+<text x="738" y="1051.78" text-anchor="middle" font-family="Arial" font-size="17" font-weight="normal" fill="#25252d">Grounded target</text>
+<text x="1092" y="1177.78" text-anchor="middle" font-family="Arial" font-size="17" font-weight="normal" fill="#25252d">No safe target</text>
+<text x="419" y="1343.78" text-anchor="middle" font-family="Arial" font-size="17" font-weight="normal" fill="#25252d">Goal met</text>
+<text x="738" y="1265.78" text-anchor="middle" font-family="Arial" font-size="17" font-weight="normal" fill="#25252d">Unverified</text>
+<text x="1057" y="618.78" text-anchor="middle" font-family="Arial" font-size="17" font-weight="normal" fill="#25252d">Retryable failure / next step</text>
+<text x="1081" y="1343.78" text-anchor="middle" font-family="Arial" font-size="17" font-weight="normal" fill="#25252d">Cannot proceed</text>
+<text x="733" y="1353.78" text-anchor="middle" font-family="Arial" font-size="17" font-weight="normal" fill="#25252d">Uncertain input</text>
+</svg>
